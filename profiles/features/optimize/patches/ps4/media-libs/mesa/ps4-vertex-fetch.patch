@@ -2,11 +2,11 @@ diff --git a/src/amd/common/ac_gpu_info.c b/src/amd/common/ac_gpu_info.c
 index 84dc74d..3ef3885 100644
 --- a/src/amd/common/ac_gpu_info.c
 +++ b/src/amd/common/ac_gpu_info.c
-@@ -323,6 +323,7 @@ ac_fill_cu_info(struct radeon_info *info, struct drm_amdgpu_info_device *device_
+@@ -366,6 +366,7 @@ ac_fill_cu_info(struct radeon_info *info, struct drm_amdgpu_info_device *device_
     cu_info->has_gfx6_mrt_export_bug =
        info->family == CHIP_TAHITI || info->family == CHIP_PITCAIRN || info->family == CHIP_VERDE;
-    cu_info->has_vtx_format_alpha_adjust_bug = info->gfx_level <= GFX8 && info->family != CHIP_STONEY;
-+   cu_info->has_unaligned_vtx_fetch_bug = info->family == CHIP_LIVERPOOL || info->family == CHIP_GLADIUS;
+    out->has_vtx_format_alpha_adjust_bug = info->gfx_level <= GFX8 && info->family != CHIP_STONEY;
++   out->has_unaligned_vtx_fetch_bug = info->family == CHIP_LIVERPOOL || info->family == CHIP_GLADIUS;
  
     /* On GFX6-7, SMEM instructions access memory when num_records == 0 or offset >= num_records,
      * which causes VM faults when reading a page that isn't mapped. To prevent the VM faults:
@@ -14,11 +14,11 @@ diff --git a/src/amd/common/ac_gpu_info.h b/src/amd/common/ac_gpu_info.h
 index 2ed915b..7dde99f 100644
 --- a/src/amd/common/ac_gpu_info.h
 +++ b/src/amd/common/ac_gpu_info.h
-@@ -138,6 +138,7 @@ struct ac_cu_info {
-    bool has_gfx6_mrt_export_bug : 1;
+@@ -184,6 +184,7 @@ struct ac_cu_info {
+    uint32_t has_gfx6_mrt_export_bug : 1;
     /* Pre-GFX9: A bug where the alpha component of 10_10_10_2 formats is always unsigned.*/
-    bool has_vtx_format_alpha_adjust_bug : 1;
-+   bool has_unaligned_vtx_fetch_bug : 1;
+    uint32_t has_vtx_format_alpha_adjust_bug : 1;
++   uint32_t has_unaligned_vtx_fetch_bug : 1;
     /* GFX6-7: SMEM accesses memory even when it's out of bounds */
     bool has_smem_oob_access_bug : 1;
  };
@@ -97,14 +97,14 @@ diff --git a/src/amd/compiler/aco_ir.cpp b/src/amd/compiler/aco_ir.cpp
 index fcad723..2effa3d 100644
 --- a/src/amd/compiler/aco_ir.cpp
 +++ b/src/amd/compiler/aco_ir.cpp
-@@ -107,6 +107,7 @@ init_program(Program* program, Stage stage, const struct aco_shader_info* info,
+@@ -115,6 +115,7 @@ init_program(Program* program, Stage stage, const struct aco_shader_info* info,
  
-    program->dev.sram_ecc_enabled = options->cu_info->has_sram_ecc_enabled;
-    program->dev.has_point_sample_accel = options->cu_info->has_point_sample_accel;
-+   program->dev.unaligned_vtx_fetch_bug = options->cu_info->has_unaligned_vtx_fetch_bug;
-    program->dev.has_gfx6_mrt_export_bug = options->cu_info->has_gfx6_mrt_export_bug;
+    program->dev.sram_ecc_enabled = options->compiler_info->has_sram_ecc_enabled;
+    program->dev.has_point_sample_accel = options->compiler_info->has_point_sample_accel;
++   program->dev.unaligned_vtx_fetch_bug = options->compiler_info->has_unaligned_vtx_fetch_bug;
+    program->dev.has_gfx6_mrt_export_bug = options->compiler_info->has_gfx6_mrt_export_bug;
  
-    program->dev.has_fast_fma32 = options->cu_info->has_fast_fma32;
+    program->dev.has_fast_fma32 = options->compiler_info->has_fast_fma32;
 diff --git a/src/amd/compiler/aco_ir.h b/src/amd/compiler/aco_ir.h
 index 76ffc71..236cf1b 100644
 --- a/src/amd/compiler/aco_ir.h
@@ -121,7 +121,7 @@ diff --git a/src/amd/compiler/instruction_selection/aco_select_nir_intrinsics.cp
 index e6fd196..43b3b58 100644
 --- a/src/amd/compiler/instruction_selection/aco_select_nir_intrinsics.cpp
 +++ b/src/amd/compiler/instruction_selection/aco_select_nir_intrinsics.cpp
-@@ -1383,7 +1383,8 @@ mtbuf_load_callback(Builder& bld, const LoadEmitInfo& info, unsigned bytes_neede
+@@ -1353,7 +1353,8 @@ mtbuf_load_callback(Builder& bld, const LoadEmitInfo& info, unsigned bytes_neede
     /* Calculate maximum number of components loaded according to alignment. */
     unsigned max_fetched_components = bytes_needed / info.component_size;
     max_fetched_components =
