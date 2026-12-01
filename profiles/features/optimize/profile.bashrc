@@ -55,6 +55,16 @@ _apply_profile_patches() {
     local -a patch_dirs=( "${patch_base}/${PN}" )
     [[ "${P}" != "${PN}" ]] && patch_dirs+=( "${patch_base}/${P}" )
     [[ "${PF}" != "${P}" ]] && patch_dirs+=( "${patch_base}/${PF}" )
+
+    # Namespaced patches (e.g. patches/ps4/) when PROFILE_PATCH_NAMESPACE set.
+    if [[ -n "${PROFILE_PATCH_NAMESPACE:-}" ]]; then
+        local ns_base="${profile_dir}/patches/${PROFILE_PATCH_NAMESPACE}"
+        ns_base="${ns_base}/${CATEGORY}"
+        patch_dirs+=( "${ns_base}/${PN}" )
+        [[ "${P}" != "${PN}" ]] && patch_dirs+=( "${ns_base}/${P}" )
+        [[ "${PF}" != "${P}" ]] && patch_dirs+=( "${ns_base}/${PF}" )
+    fi
+
     local dir
     for dir in "${patch_dirs[@]}"; do
         if [[ -d "${dir}" ]]; then
@@ -67,7 +77,7 @@ _apply_profile_patches() {
                 einfo "Applying profile patches from ${dir}:"
                 local p
                 for p in "${patches[@]}"; do
-                    eapply "${p}"
+                    eapply "${p}" || die "Failed to apply profile patch ${p}"
                 done
             fi
         fi
