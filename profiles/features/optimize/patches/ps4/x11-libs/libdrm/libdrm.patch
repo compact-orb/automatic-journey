@@ -1,5 +1,7 @@
---- drm/data/amdgpu.ids	2026-10-04 06:08:38.098026211 -0400
-+++ drm-patch/data/amdgpu.ids	2026-10-04 06:10:34.762271617 -0400
+diff --git a/data/amdgpu.ids b/data/amdgpu.ids
+index 978e5f7..cdb0cf3 100644
+--- a/data/amdgpu.ids
++++ b/data/amdgpu.ids
 @@ -521,6 +521,10 @@
  699F,	C9,	AMD Radeon 540
  6FDF,	E7,	AMD Radeon RX 590 GME
