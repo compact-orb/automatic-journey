@@ -135,13 +135,14 @@ diff --git a/src/amd/llvm/ac_llvm_build.c b/src/amd/llvm/ac_llvm_build.c
 index 793c501..da1f75c 100644
 --- a/src/amd/llvm/ac_llvm_build.c
 +++ b/src/amd/llvm/ac_llvm_build.c
-@@ -1158,7 +1158,8 @@ LLVMValueRef ac_build_safe_tbuffer_load(struct ac_llvm_context *ctx, LLVMValueRe
+@@ -1158,7 +1158,9 @@ LLVMValueRef ac_build_safe_tbuffer_load(struct ac_llvm_context *ctx, LLVMValueRe
        const unsigned fetch_alignment = fetch_align_offset ? 1 << (ffs(fetch_align_offset) - 1) : align_mul;
  
        fetch_num_channels =
 -         ac_get_safe_fetch_size(ctx->gfx_level, vtx_info, fetch_const_offset,
-+         ac_get_safe_fetch_size(ctx->gfx_level, ctx->info->cu_info.has_unaligned_vtx_fetch_bug, vtx_info,
-+                                fetch_const_offset,
++         ac_get_safe_fetch_size(ctx->gfx_level,
++                                ctx->info->has_unaligned_vtx_fetch_bug,
++                                vtx_info, fetch_const_offset,
                                  max_channels - i, fetch_alignment, num_channels - i);
        const unsigned fetch_format = vtx_info->hw_format[fetch_num_channels - 1];
        LLVMValueRef fetch_voffset =
