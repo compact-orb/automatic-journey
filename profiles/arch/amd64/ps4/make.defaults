@@ -4,7 +4,7 @@ CXXFLAGS="${CXXFLAGS} -march=btver2 -mno-sse4a"
 FFLAGS="${FFLAGS} -march=btver2 -mno-sse4a"
 FCFLAGS="${FCFLAGS} -march=btver2 -mno-sse4a"
 
-RUSTFLAGS="${RUSTFLAGS} --codegen target-cpu=btver2"
+RUSTFLAGS="${RUSTFLAGS} --codegen target-cpu=btver2 --codegen target-feature=-sse4a"
 
 GOAMD64="v2"
 
