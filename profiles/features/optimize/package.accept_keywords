@@ -41,3 +41,5 @@ x11-drivers/nvidia-drivers ~amd64
 dev-vcs/fvs2 ~amd64
 # dependency required by "games-util/bottles-66.6-r1::guru[python_single_target_python3_14,-test]" [ebuild]
 dev-python/icoextract ~amd64
+# dependency required by "games-util/bottles-66.6-r1::guru[python_single_target_python3_14,-test]" [ebuild]
+dev-python/pathvalidate ~amd64
