@@ -43,3 +43,5 @@ dev-vcs/fvs2 ~amd64
 dev-python/icoextract ~amd64
 # dependency required by "games-util/bottles-66.6-r1::guru[python_single_target_python3_14,-test]" [ebuild]
 dev-python/pathvalidate ~amd64
+# dependency required by "games-util/bottles-66.6-r1::guru[-test,python_single_target_python3_14]" [ebuild]
+media-gfx/vkbasalt-cli ~amd64
