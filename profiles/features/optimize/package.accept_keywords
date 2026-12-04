@@ -37,5 +37,7 @@ sec-policy/apparmor-profiles ~amd64 ~arm64
 virtual/dist-kernel ~amd64 ~arm64
 x11-drivers/nvidia-drivers ~amd64
 
-# dependency required by "games-util/bottles-66.6-r1::guru[-test]"
+# dependency required by "games-util/bottles-66.6-r1::guru[-test]" [ebuild]
 dev-vcs/fvs2 ~amd64
+# dependency required by "games-util/bottles-66.6-r1::guru[python_single_target_python3_14,-test]" [ebuild]
+dev-python/icoextract ~amd64
