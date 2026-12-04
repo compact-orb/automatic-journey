@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>compact-orb@compact-orb.ovh</email>
+		<name>Compact Orb</name>
+	</maintainer>
+	<upstream>
+		<remote-id type="github">minecraft-linux/mcpelauncher-manifest</remote-id>
+	</upstream>
+</pkgmetadata>

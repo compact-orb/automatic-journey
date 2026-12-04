@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Update Minecraft Bedrock Launcher ebuilds from upstream qt6 tags.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+TARGET_PKG="${1:-all}"
+TARGET_TAG="${2:-}"
+
+update_pkg() {
+    local pkg_name="$1"
+    local upstream_repo="$2"
+    local overlay_dir="${REPO_ROOT}/games-util/${pkg_name}"
+    local tag="${TARGET_TAG}"
+
+    if [[ -z "${tag}" ]]; then
+        echo "Checking upstream for latest ${pkg_name} qt6 tag..."
+        tag="$(git ls-remote --refs --tags "${upstream_repo}.git" |
+            awk -F'refs/tags/' '
+                $2 ~ /^v[0-9]+(\.[0-9]+)+-qt6$/ { print $2 }
+            ' |
+            sort --version-sort |
+            tail --lines=1)"
+    fi
+
+    local ver="${tag#v}"
+    ver="${ver%-qt6}"
+
+    if [[ -z "${ver}" ]]; then
+        echo "Error: Could not determine version for ${pkg_name}." >&2
+        exit 1
+    fi
+
+    echo "${pkg_name}: target tag v${ver}-qt6 (version ${ver})"
+
+    local existing_ebuilds=("${overlay_dir}/${pkg_name}"-*.ebuild)
+    if [[ ! -e "${existing_ebuilds[0]}" ]]; then
+        echo "Error: No template ebuild found in ${overlay_dir}" >&2
+        exit 1
+    fi
+
+    local target_prefix="${overlay_dir}/${pkg_name}-${ver}"
+    local target_ebuild="${target_prefix}.ebuild"
+    local ebuild
+    for ebuild in "${existing_ebuilds[@]}"; do
+        if [[ "${ebuild}" == "${target_ebuild}" ||
+            "${ebuild}" == "${target_prefix}"-r*.ebuild ]]; then
+            echo "${pkg_name} is up to date (${ver})."
+            return 0
+        fi
+    done
+
+    local template_ebuild="${existing_ebuilds[0]}"
+    echo "Creating ${target_ebuild} from ${template_ebuild}..."
+    cp "${template_ebuild}" "${target_ebuild}"
+
+    local old_ebuild
+    for old_ebuild in "${existing_ebuilds[@]}"; do
+        echo "Removing old ebuild: $(basename "${old_ebuild}")"
+        rm --force "${old_ebuild}"
+    done
+
+    echo "Updated ${pkg_name} ebuild to ${ver}."
+}
+
+case "${TARGET_PKG}" in
+    all)
+        update_pkg "mcpelauncher" \
+            "https://github.com/minecraft-linux/mcpelauncher-manifest"
+        update_pkg "mcpelauncher-ui-qt" \
+            "https://github.com/minecraft-linux/mcpelauncher-ui-manifest"
+        ;;
+    mcpelauncher)
+        update_pkg "mcpelauncher" \
+            "https://github.com/minecraft-linux/mcpelauncher-manifest"
+        ;;
+    mcpelauncher-ui-qt)
+        update_pkg "mcpelauncher-ui-qt" \
+            "https://github.com/minecraft-linux/mcpelauncher-ui-manifest"
+        ;;
+    *)
+        echo "Usage: $0 [all|mcpelauncher|mcpelauncher-ui-qt] [tag]" >&2
+        exit 1
+        ;;
+esac

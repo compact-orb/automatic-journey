@@ -1,0 +1,78 @@
+# Copyright 2026 Gentoo Authors
+# Distributed under the terms of the BSD 3-Clause License
+
+EAPI=8
+
+inherit cmake flag-o-matic git-r3 toolchain-funcs
+
+DESCRIPTION="Minecraft Bedrock Launcher for Linux"
+HOMEPAGE="https://github.com/minecraft-linux/mcpelauncher-manifest"
+EGIT_REPO_URI="https://github.com/minecraft-linux/mcpelauncher-manifest.git"
+EGIT_COMMIT="v${PV}-qt6"
+SRC_URI="
+	https://github.com/nlohmann/json/releases/download/v3.7.3/include.zip
+		-> nlohmann-json-3.7.3.zip
+"
+
+LICENSE="MIT GPL-3"
+SLOT="0"
+KEYWORDS="-* ~amd64"
+
+BDEPEND="
+	app-arch/unzip
+	llvm-core/clang:*
+	llvm-core/llvm:*
+"
+DEPEND="
+	dev-libs/libevdev
+	dev-libs/libuv
+	dev-qt/qtbase:6
+	dev-qt/qtdeclarative:6
+	dev-qt/qtwebengine:6
+	media-libs/libpng
+	media-libs/libsdl3
+	net-misc/curl
+	sys-libs/zlib
+	x11-libs/libXi
+"
+RDEPEND="
+	${DEPEND}
+	games-util/mcpelauncher-ui-qt
+"
+
+QA_PREBUILT="usr/share/mcpelauncher/lib/*"
+QA_SONAME="usr/share/mcpelauncher/lib/*"
+
+src_unpack() {
+	git-r3_src_unpack
+	mkdir --parents "${WORKDIR}/json" || die
+	cd "${WORKDIR}/json" || die
+	unpack nlohmann-json-3.7.3.zip
+}
+
+src_configure() {
+	elog "Forcing Toolchain to Clang/LLD"
+	AR=llvm-ar
+	CC=${CHOST}-clang
+	CXX=${CHOST}-clang++
+	NM=llvm-nm
+	RANLIB=llvm-ranlib
+	append-cxxflags "-DNDEBUG"
+	append-ldflags "-fuse-ld=lld"
+	strip-unsupported-flags
+	append-flags "-D_FORTIFY_SOURCE=0"
+	export HOST_CC="$(tc-getBUILD_CC)"
+	export HOST_CXX="$(tc-getBUILD_CXX)"
+	tc-export CC CXX LD AR NM OBJDUMP RANLIB PKG_CONFIG
+	local mycmakeargs=(
+		-DBUILD_SHARED_LIBS=OFF
+		-DENABLE_DEV_PATHS=OFF
+		-DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON_EXT="${WORKDIR}/json"
+		-DGAMEWINDOW_SYSTEM=SDL3
+		-DSDL3_VENDORED=OFF
+		-DUSE_GAMECONTROLLERDB=OFF
+		-DUSE_OWN_CURL=OFF
+		-Wno-dev
+	)
+	cmake_src_configure
+}

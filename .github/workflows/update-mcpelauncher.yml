@@ -1,0 +1,33 @@
+name: Update Minecraft Bedrock Launcher
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 20 * * *'
+
+permissions:
+  contents: write
+
+jobs:
+  update-mcpelauncher:
+    name: Update Minecraft Bedrock Launcher
+    runs-on: ubuntu-26.04
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Update and Commit Packages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for pkg in mcpelauncher mcpelauncher-ui-qt; do
+            ./.scripts/update-mcpelauncher.sh "${pkg}"
+            ebuilds=("games-util/${pkg}/${pkg}"-*.ebuild)
+            version="${ebuilds[0]##*/${pkg}-}"
+            version="${version%.ebuild}"
+            ./.scripts/github-commit.sh \
+              "games-util/${pkg}" \
+              "games-util/${pkg}: update to ${version}"
+            git fetch origin "${GITHUB_REF_NAME}"
+            git reset --hard "origin/${GITHUB_REF_NAME}"
+          done

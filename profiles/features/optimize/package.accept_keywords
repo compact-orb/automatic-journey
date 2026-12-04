@@ -10,6 +10,8 @@ dev-util/antigravity-cli ~amd64 ~arm64
 dev-util/nvidia-cuda-toolkit ~amd64
 games-util/bottles ~amd64
 games-util/game-device-udev-rules ~amd64
+games-util/mcpelauncher ~amd64
+games-util/mcpelauncher-ui-qt ~amd64
 games-util/steam-launcher ~amd64
 gui-wm/labwc ~amd64 ~arm64
 media-fonts/intel-one-mono ~amd64 ~arm64
