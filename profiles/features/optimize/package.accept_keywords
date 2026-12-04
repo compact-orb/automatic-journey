@@ -45,3 +45,5 @@ dev-python/icoextract ~amd64
 dev-python/pathvalidate ~amd64
 # dependency required by "games-util/bottles-66.6-r1::guru[-test,python_single_target_python3_14]" [ebuild]
 media-gfx/vkbasalt-cli ~amd64
+# dependency required by "media-gfx/vkbasalt-cli-3.1.1::guru[-test]" [ebuild]
+media-gfx/vkBasalt ~amd64
