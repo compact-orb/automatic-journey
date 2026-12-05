@@ -85,7 +85,7 @@ with SWITCH_ON_EOI, the VGT flush for small instanced draws).
        if (ia_switch_on_eoi &&
 -          (sscreen->info.family == CHIP_HAWAII ||
 +          (sscreen->info.family == CHIP_HAWAII || sscreen->info.family == CHIP_GLADIUS ||
-            (sscreen->info.gfx_level == GFX8 && (key->u.uses_instancing || max_primgroup_in_wave != 2))))
+            (sscreen->info.gfx_level == GFX8 && (key->u.uses_gs || max_primgroup_in_wave != 2))))
           partial_vs_wave = true;
  
 @@ -1038,7 +1038,8 @@
