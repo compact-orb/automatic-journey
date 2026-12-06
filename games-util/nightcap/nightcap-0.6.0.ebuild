@@ -18,8 +18,7 @@ BDEPEND="
 	llvm-core/lld
 	virtual/pkgconfig
 "
-DEPEND="
-	dev-cpp/nlohmann_json
+COMMON_DEPEND="
 	dev-libs/capstone
 	dev-libs/elfutils
 	dev-libs/glib:2
@@ -37,11 +36,16 @@ DEPEND="
 	net-libs/libsoup:3.0
 	net-libs/webkit-gtk:6
 	net-misc/curl
-	sys-libs/zlib[minizip]
+	virtual/minizip
+	virtual/zlib:=
 "
 RDEPEND="
-	${DEPEND}
+	${COMMON_DEPEND}
 	x11-themes/hicolor-icon-theme
+"
+DEPEND="
+	${COMMON_DEPEND}
+	dev-cpp/nlohmann_json
 "
 
 src_configure() {
