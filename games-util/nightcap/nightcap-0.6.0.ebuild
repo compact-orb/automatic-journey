@@ -33,6 +33,7 @@ COMMON_DEPEND="
 	media-libs/libsdl3
 	media-libs/sdl3-ttf
 	media-libs/vulkan-loader
+	media-video/ffmpeg:=
 	net-libs/libsoup:3.0
 	net-libs/webkit-gtk:6
 	net-misc/curl
@@ -52,11 +53,12 @@ src_prepare() {
 	cmake_src_prepare
 	# glibc's _FORTIFY_SOURCE declares __vsprintf_chk/__vsnprintf_chk with
 	# throw(), conflicting with Bionic's unannotated ABI export shims.
+	# -D_FORTIFY_SOURCE=0 prevents Gentoo's fortify.h from re-enabling it.
 	cat <<- 'EOF' >> CMakeLists.txt || die
 
 		target_compile_options(
 			mocktail_bionic_abi_exports
-			PRIVATE -U_FORTIFY_SOURCE
+			PRIVATE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
 		)
 	EOF
 }
