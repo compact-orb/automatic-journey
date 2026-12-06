@@ -1,0 +1,52 @@
+# Copyright 2026 Gentoo Authors
+# Distributed under the terms of the GNU General Public License v2
+
+EAPI=8
+
+inherit cmake git-r3 xdg
+
+DESCRIPTION="Android x86-64 Roblox compatibility runtime for Linux"
+HOMEPAGE="https://github.com/CoderDayton/nightcap"
+EGIT_REPO_URI="https://github.com/CoderDayton/nightcap.git"
+EGIT_COMMIT="v${PV}"
+
+LICENSE="Apache-2.0"
+SLOT="0"
+KEYWORDS="-* ~amd64"
+
+BDEPEND="
+	llvm-core/lld
+	virtual/pkgconfig
+"
+DEPEND="
+	dev-cpp/nlohmann_json
+	dev-libs/capstone
+	dev-libs/elfutils
+	dev-libs/glib:2
+	dev-libs/libutf8proc
+	dev-libs/libyaml
+	dev-libs/openssl:=
+	gui-libs/gtk:4
+	gui-libs/libadwaita:1
+	media-libs/fontconfig
+	media-libs/libglvnd
+	media-libs/libplacebo
+	media-libs/libsdl3
+	media-libs/sdl3-ttf
+	media-libs/vulkan-loader
+	net-libs/libsoup:3.0
+	net-libs/webkit-gtk:6
+	net-misc/curl
+	sys-libs/zlib[minizip]
+"
+RDEPEND="
+	${DEPEND}
+	x11-themes/hicolor-icon-theme
+"
+
+src_configure() {
+	local mycmakeargs=(
+		-DBUILD_TESTING=OFF
+	)
+	cmake_src_configure
+}

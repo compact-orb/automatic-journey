@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>compact-orb@compact-orb.ovh</email>
+		<name>Compact Orb</name>
+	</maintainer>
+	<upstream>
+		<bugs-to>https://github.com/CoderDayton/nightcap/issues</bugs-to>
+		<remote-id type="github">CoderDayton/nightcap</remote-id>
+	</upstream>
+</pkgmetadata>
