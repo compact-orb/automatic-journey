@@ -48,6 +48,19 @@ DEPEND="
 	dev-cpp/nlohmann_json
 "
 
+src_prepare() {
+	cmake_src_prepare
+	# glibc's _FORTIFY_SOURCE declares __vsprintf_chk/__vsnprintf_chk with
+	# throw(), conflicting with Bionic's unannotated ABI export shims.
+	cat <<- 'EOF' >> CMakeLists.txt || die
+
+		target_compile_options(
+			mocktail_bionic_abi_exports
+			PRIVATE -U_FORTIFY_SOURCE
+		)
+	EOF
+}
+
 src_configure() {
 	local mycmakeargs=(
 		-DBUILD_TESTING=OFF
