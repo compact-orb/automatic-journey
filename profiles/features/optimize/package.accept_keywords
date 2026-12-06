@@ -12,6 +12,7 @@ games-util/bottles ~amd64
 games-util/game-device-udev-rules ~amd64
 games-util/mcpelauncher ~amd64
 games-util/mcpelauncher-ui-qt ~amd64
+games-util/nightcap ~amd64
 games-util/steam-launcher ~amd64
 games-util/umu-launcher ~amd64
 gui-wm/labwc ~amd64 ~arm64
