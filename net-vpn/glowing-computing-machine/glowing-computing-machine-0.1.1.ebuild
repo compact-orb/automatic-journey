@@ -26,7 +26,7 @@ RDEPEND="
 	net-misc/curl[ssl]
 	net-vpn/wireguard-tools
 	sys-apps/iproute2
-	sys-apps/systemd[resolvectl]
+	sys-apps/systemd
 "
 DEPEND="
 	${RDEPEND}
@@ -35,7 +35,6 @@ DEPEND="
 "
 BDEPEND="
 	test? ( dev-lang/python )
-	virtual/pkgconfig
 "
 
 src_compile() {
