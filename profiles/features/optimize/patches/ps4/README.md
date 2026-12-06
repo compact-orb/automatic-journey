@@ -8,3 +8,6 @@
   `0004-gladius-4se-ia-multi-vgt-param.patch`: from
   [blue0x1/ps4-multiboot](https://github.com/blue0x1/ps4-multiboot) (GPL-2.0;
   patched Mesa sources: MIT).
+- `0005-radv-ps4-no-compute-queue.patch`: local patch disabling RADV async
+  compute queues (`comp_1.x.y`) on Liverpool/Gladius to prevent GPU hangs under
+  DXVK/Vulkan (compute shaders fall back to the `gfx` queue).

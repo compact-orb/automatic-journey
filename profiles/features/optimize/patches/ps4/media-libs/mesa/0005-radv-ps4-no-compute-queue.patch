@@ -1,0 +1,19 @@
+PS4: disable RADV async compute queues on Liverpool/Gladius.
+
+Submitting Vulkan/DXVK work to the dedicated compute rings (comp_1.x.y) hangs
+the GPU and triggers a soft reset that hard-locks the console. Compute shaders
+still run on the graphics+compute queue (gfx ring), matching RADV's existing
+GFX6 workaround and RADV_QUEUE_DISABLE=compute.
+
+--- a/src/amd/vulkan/radv_physical_device.c
++++ b/src/amd/vulkan/radv_physical_device.c
+@@ -5,4 +5,9 @@
+    if (pdev->info.gfx_level == GFX6)
+       return false;
+ 
++   /* PS4 Liverpool/Gladius: async compute queues (comp_1.x.y) hang the GPU
++    * under DXVK/Vulkan submissions. */
++   if (pdev->info.family == CHIP_LIVERPOOL || pdev->info.family == CHIP_GLADIUS)
++      return false;
++
+    const struct radv_instance *instance = radv_physical_device_instance(pdev);
