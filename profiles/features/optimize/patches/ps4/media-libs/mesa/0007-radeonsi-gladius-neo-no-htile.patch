@@ -1,0 +1,12 @@
+--- a/src/gallium/drivers/radeonsi/si_texture.c
++++ b/src/gallium/drivers/radeonsi/si_texture.c
+@@ -249,7 +249,9 @@
+       if (!is_flushed_depth && is_depth) {
+          flags |= RADEON_SURF_ZBUFFER;
+ 
++         /* No HTILE on Gladius in Neo mode (4 SE): the DB addresses it differently (see RADV). */
+          if ((sscreen->debug_flags & DBG(NO_HYPERZ)) ||
++             (sscreen->info.family == CHIP_GLADIUS && sscreen->info.max_se == 4) ||
+              (ptex->bind & PIPE_BIND_SHARED) || is_imported) {
+             flags |= RADEON_SURF_NO_HTILE;
+          } else if (tc_compatible_htile &&

@@ -11,3 +11,9 @@
 - `0005-radv-ps4-no-compute-queue.patch`: local patch disabling RADV async
   compute queues (`comp_1.x.y`) on Liverpool/Gladius to prevent GPU hangs under
   DXVK/Vulkan (compute shaders fall back to the `gfx` queue).
+- `0006-gladius-neo-no-cmask-fast-clear.patch`,
+  `0007-radeonsi-gladius-neo-no-htile.patch`: from
+  [rtyker/ps4-linux-baikal](https://github.com/rtyker/ps4-linux-baikal)
+  (patched Mesa sources: MIT); disables CMASK fast clear and radeonsi HTILE on
+  Gladius in 4-SE (Neo) mode (RADV HTILE is already disabled by
+  `0002-radv-ps4-no-hiz.patch`).
