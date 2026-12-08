@@ -66,7 +66,9 @@ src_install() {
 		SYSCONFDIR="${EPREFIX}/etc" \
 		SYSCTL_CONFDIR="${EPREFIX}/etc/sysctl.d" \
 		SYSTEMD_UNITDIR="${EPREFIX}$(systemd_get_systemunitdir)" \
+		SYSUSERSDIR="${EPREFIX}/usr/lib/sysusers.d" \
 		install
+	rm -f "${ED}/usr/lib/sysusers.d/gcm-control.conf" || die
 	dodoc README.md
 }
 
@@ -90,5 +92,6 @@ pkg_postinst() {
 	elog "  3. For P2P, place bootstrap.secret and control.secret in ${EROOT}/etc/gcm/ (0600), then run: gcm p2p register --control-url <url>"
 	elog "  4. Enable & start tunnel: gcm connect"
 	elog "  5. Control server uses ${EROOT}/etc/gcm-control/{bootstrap,control}.secret and ${EROOT}/etc/gcm-control/config.env (0600)"
+	elog "  6. Optional early-boot lockdown: systemctl enable gcm-boot-killswitch.service (unlock with gcm disconnect)"
 	elog "Note: upgrades do not auto-restart active gcm services; restart gcm-tunnel / gcm-control manually when ready."
 }
