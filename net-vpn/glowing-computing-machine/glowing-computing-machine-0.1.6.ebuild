@@ -61,6 +61,7 @@ src_install() {
 		LIBDIR="${EPREFIX}/usr/lib/gcm" \
 		LOCALSTATEDIR="${EPREFIX}/var" \
 		NM_CONFDIR="${EPREFIX}/etc/NetworkManager/conf.d" \
+		NM_DISPATCHERDIR="${EPREFIX}/usr/lib/NetworkManager/dispatcher.d" \
 		PREFIX="${EPREFIX}/usr" \
 		SYSCONFDIR="${EPREFIX}/etc" \
 		SYSCTL_CONFDIR="${EPREFIX}/etc/sysctl.d" \
@@ -87,7 +88,7 @@ pkg_postinst() {
 	elog "  1. Edit ${EROOT}/etc/gcm/config.env and ${EROOT}/etc/gcm/excludes.cidr"
 	elog "  2. Authenticate Windscribe: gcm login (and gcm p2p login if WS_P2P_ENABLED=1)"
 	elog "  3. For P2P, place bootstrap.secret and control.secret in ${EROOT}/etc/gcm/ (0600), then run: gcm p2p register --control-url <url>"
-	elog "  4. Start tunnel: systemctl enable --now gcm-tunnel.service"
+	elog "  4. Enable & start tunnel: gcm connect"
 	elog "  5. Control server uses ${EROOT}/etc/gcm-control/{bootstrap,control}.secret and ${EROOT}/etc/gcm-control/config.env (0600)"
 	elog "Note: upgrades do not auto-restart active gcm services; restart gcm-tunnel / gcm-control manually when ready."
 }
