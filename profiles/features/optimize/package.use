@@ -7,7 +7,7 @@ media-fonts/fonts-meta emoji ms
 media-gfx/img2pdf -gui
 media-video/pipewire sound-server
 net-misc/networkmanager iwd
-sys-apps/fwupd nvme uefi
+sys-apps/fwupd uefi
 sys-apps/systemd boot cryptsetup
 sys-devel/gcc -pgo
 sys-kernel/installkernel systemd-boot
