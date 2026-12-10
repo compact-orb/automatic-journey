@@ -7,6 +7,7 @@ app-editors/antigravity-ide ~amd64 ~arm64
 app-editors/zed ~amd64 ~arm64
 app-emulation/virtiofsd ~amd64 ~arm64
 app-forensics/lynis ~amd64 ~arm64
+app-mobilephone/heimdall ~amd64 ~arm64
 dev-util/antigravity-cli ~amd64 ~arm64
 dev-util/nvidia-cuda-toolkit ~amd64
 games-util/bottles ~amd64
