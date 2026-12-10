@@ -1,0 +1,2 @@
+# fwupd's hsi (controlled by USE=tpm) is x86/x86_64-only
+sys-apps/fwupd -tpm
