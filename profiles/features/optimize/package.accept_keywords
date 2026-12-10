@@ -30,6 +30,7 @@ media-sound/helvum ~amd64 ~arm64
 media-video/shotcut ~amd64 ~arm64
 net-mail/mail-mcp ~amd64
 net-misc/moonlight ~amd64 ~arm64
+net-misc/remmina ~amd64 ~arm64
 net-misc/sunshine ~amd64 ~arm64
 net-vpn/amneziawg-modules ~amd64 ~arm64
 net-vpn/glowing-computing-machine ~amd64 ~arm64
