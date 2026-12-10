@@ -67,5 +67,7 @@ media-gfx/vkBasalt ~amd64
 media-libs/libsoundtouch ~amd64 ~arm64
 # dependency required by "net-misc/sunshine-2026.914.233613::gentoo" [ebuild]
 media-libs/nv-codec-headers ~amd64 ~arm64
+# dependency required by "media-sound/audacity-3.7.8::gentoo" [ebuild]
+media-libs/portsmf ~amd64 ~arm64
 # dependency required by "net-p2p/qbittorrent-5.3.1::gentoo" [ebuild]
 net-libs/libtorrent-rasterbar ~amd64 ~arm64
