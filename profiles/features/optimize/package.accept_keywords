@@ -22,6 +22,7 @@ games-util/umu-launcher ~amd64
 gui-wm/labwc ~amd64 ~arm64
 media-fonts/intel-one-mono ~amd64 ~arm64
 media-gfx/darktable ~amd64 ~arm64
+media-gfx/gimp ~amd64 ~arm64
 media-gfx/inkscape ~amd64 ~arm64
 media-libs/nvidia-vaapi-driver ~amd64
 media-sound/helvum ~amd64 ~arm64
