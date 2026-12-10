@@ -63,5 +63,7 @@ dev-python/pathvalidate ~amd64
 media-gfx/vkbasalt-cli ~amd64
 # dependency required by "media-gfx/vkbasalt-cli-3.1.1::guru[-test]" [ebuild]
 media-gfx/vkBasalt ~amd64
+# dependency required by "net-misc/sunshine-2026.914.233613::gentoo" [ebuild]
+media-libs/nv-codec-headers ~amd64 ~arm64
 # dependency required by "net-p2p/qbittorrent-5.3.1::gentoo" [ebuild]
 net-libs/libtorrent-rasterbar ~amd64 ~arm64
