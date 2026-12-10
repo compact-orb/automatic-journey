@@ -7,6 +7,7 @@ media-fonts/fonts-meta emoji ms
 media-gfx/img2pdf -gui
 media-video/pipewire sound-server
 net-misc/networkmanager iwd
+net-p2p/qbittorrent webui
 sys-apps/fwupd uefi
 sys-apps/systemd boot cryptsetup
 sys-devel/gcc -pgo
