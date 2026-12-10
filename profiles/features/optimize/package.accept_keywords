@@ -25,6 +25,7 @@ media-gfx/darktable ~amd64 ~arm64
 media-gfx/gimp ~amd64 ~arm64
 media-gfx/inkscape ~amd64 ~arm64
 media-libs/nvidia-vaapi-driver ~amd64
+media-sound/audacity ~amd64 ~arm64
 media-sound/helvum ~amd64 ~arm64
 media-video/shotcut ~amd64 ~arm64
 net-mail/mail-mcp ~amd64
