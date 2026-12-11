@@ -1,0 +1,4 @@
+# Masked due to severe RCE combined with extremely unprofessional upstream
+# (lack of) response. Bug #988247. Unmasked here because games-util/bottles
+# currently depends on it. Remove later.
+dev-python/orjson
