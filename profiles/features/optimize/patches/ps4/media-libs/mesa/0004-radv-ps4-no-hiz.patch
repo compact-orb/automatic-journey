@@ -1,0 +1,26 @@
+From 40652359dd583330b8df95dd113988b18cddd6f6 Mon Sep 17 00:00:00 2001
+From: compact-orb <compact-orb@compact-orb.ovh>
+Date: Sun, 13 Dec 2026 00:00:58 +0800
+Subject: [PATCH 04/10] radv: disable HiZ on PS4 Liverpool/Gladius
+
+Enabling HTILE/HiZ in RADV causes immediate gfx ring timeouts on PS4
+hardware. Disable it on Liverpool/Gladius (matching RADV_DEBUG=nohiz).
+
+Origin: blue0x1/ps4-multiboot (GPL-2.0; patched Mesa sources: MIT)
+
+diff --git a/src/amd/vulkan/radv_physical_device.c b/src/amd/vulkan/radv_physical_device.c
+index a59b99e..214775b 100644
+--- a/src/amd/vulkan/radv_physical_device.c
++++ b/src/amd/vulkan/radv_physical_device.c
+@@ -2697,7 +2697,10 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
+ 
+    pdev->force_64_byte_sampled_image = !pdev->use_fmask && instance->drirc.debug.force_64_byte_sampled_image;
+ 
+-   pdev->use_hiz = !(instance->debug_flags & RADV_DEBUG_NO_HIZ);
++   /* PS4 Liverpool/Gladius: HiZ (HTILE) hangs the gfx ring on the first frame
++    * ("ring gfx timeout"); radeonsi's HiZ works. Same as RADV_DEBUG=nohiz. */
++   pdev->use_hiz = !(instance->debug_flags & RADV_DEBUG_NO_HIZ) &&
++                   pdev->info.family != CHIP_LIVERPOOL && pdev->info.family != CHIP_GLADIUS;
+ 
+    if (pdev->info.gfx_level == GFX12) {
+       const char *gfx12_hiz_wa_str = instance->drirc.performance.gfx12_hiz_wa;

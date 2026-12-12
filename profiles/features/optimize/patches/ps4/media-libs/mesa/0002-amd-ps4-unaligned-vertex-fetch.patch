@@ -1,5 +1,17 @@
+From dad8f48a0ac44f869949673a7b2e7381a88d44af Mon Sep 17 00:00:00 2001
+From: compact-orb <compact-orb@compact-orb.ovh>
+Date: Sun, 13 Dec 2026 00:00:58 +0800
+Subject: [PATCH 02/10] amd: work around unaligned vertex fetch bug on PS4
+ Liverpool/Gladius
+
+Force typed vertex buffer fetches on Liverpool/Gladius to align to their
+element size (same hardware constraint as GFX6), preventing GPU hangs/faults
+on unaligned vertex attributes in ACO and LLVM.
+
+Origin: DionKill/ps4-video-archlinux (unspecified; patched Mesa sources: MIT)
+
 diff --git a/src/amd/common/ac_gpu_info.c b/src/amd/common/ac_gpu_info.c
-index 69f41b4..94cd732 100644
+index d3c6501..bef38ff 100644
 --- a/src/amd/common/ac_gpu_info.c
 +++ b/src/amd/common/ac_gpu_info.c
 @@ -365,6 +365,7 @@ ac_fill_compiler_info(struct radeon_info *info, const struct drm_amdgpu_info_dev

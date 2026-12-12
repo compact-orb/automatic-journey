@@ -1,0 +1,30 @@
+From 07dd470a1755b48a729ea7d89858cf662ac38c5c Mon Sep 17 00:00:00 2001
+From: compact-orb <compact-orb@compact-orb.ovh>
+Date: Sun, 13 Dec 2026 00:01:00 +0800
+Subject: [PATCH 10/10] amd: clamp PS4 Pro Gladius render backends to 8 (0xff)
+
+PS4 Pro (Gladius) physically has 8 render backends (32 ROPs), but some
+PS4 Linux kernels report num_rb_pipes=16 and enabled_rb_pipes_mask=0xffff.
+That makes RADV's occlusion query polling wait forever on nonexistent RBs
+8..15, starving UE4's RenderThread (<1 FPS) and causing gfx ring timeouts.
+
+Origin: local (Unlicense)
+
+diff --git a/src/amd/common/ac_gpu_info.c b/src/amd/common/ac_gpu_info.c
+index bef38ff..65b9f6b 100644
+--- a/src/amd/common/ac_gpu_info.c
++++ b/src/amd/common/ac_gpu_info.c
+@@ -1206,6 +1206,13 @@ void ac_fill_hw_info(struct radeon_info *info, const struct drm_amdgpu_info_devi
+    /* The value returned by the kernel driver was wrong. */
+    if (info->family == CHIP_KAVERI)
+       info->max_render_backends = 2;
++   /* PS4 Pro (Gladius) physically has 8 render backends (32 ROPs), not 16.
++    * Kernels reporting 16 RBs / 0xffff mask cause RADV occlusion queries
++    * (ZPASS_DONE) to wait forever on nonexistent RBs 8..15. */
++   if (info->family == CHIP_GLADIUS && info->max_render_backends > 8) {
++      info->max_render_backends = 8;
++      info->enabled_rb_mask &= 0xff;
++   }
+ 
+    info->clock_crystal_freq = device_info->gpu_counter_freq;
+    if (!info->clock_crystal_freq) {

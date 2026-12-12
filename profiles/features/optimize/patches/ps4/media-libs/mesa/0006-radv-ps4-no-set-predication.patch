@@ -1,0 +1,80 @@
+From 177ead6a9383df4eec66cbcdf5ad1f6616277fdb Mon Sep 17 00:00:00 2001
+From: compact-orb <compact-orb@compact-orb.ovh>
+Date: Sun, 13 Dec 2026 00:00:59 +0800
+Subject: [PATCH 06/10] radv: disable SET_PREDICATION and conditional rendering
+ on PS4
+
+The PS4 CP firmware hangs on SET_PREDICATION BOOL64 packets. Disable
+VK_EXT_conditional_rendering, skip predicating fast-clear eliminate
+passes, and no-op radv_emit_set_predication_state on Liverpool/Gladius.
+
+Origin: iHaiDeeZ/ps4-kit (0009, 0011) (MIT)
+
+diff --git a/src/amd/vulkan/meta/radv_meta_fast_clear.c b/src/amd/vulkan/meta/radv_meta_fast_clear.c
+index 4b6c22b..4ad9b86 100644
+--- a/src/amd/vulkan/meta/radv_meta_fast_clear.c
++++ b/src/amd/vulkan/meta/radv_meta_fast_clear.c
+@@ -354,7 +354,8 @@ radv_process_color_image(struct radv_cmd_buffer *cmd_buffer, struct radv_image *
+ 
+    switch (op) {
+    case FAST_CLEAR_ELIMINATE:
+-      pred_offset = image->fce_pred_offset;
++      pred_offset =
++         (pdev->info.family == CHIP_LIVERPOOL || pdev->info.family == CHIP_GLADIUS) ? 0 : image->fce_pred_offset;
+       break;
+    case FMASK_DECOMPRESS:
+       pred_offset = 0; /* FMASK_DECOMPRESS is never predicated. */
+diff --git a/src/amd/vulkan/radv_cmd_buffer.c b/src/amd/vulkan/radv_cmd_buffer.c
+index 39ea218..0b40ba5 100644
+--- a/src/amd/vulkan/radv_cmd_buffer.c
++++ b/src/amd/vulkan/radv_cmd_buffer.c
+@@ -16164,6 +16164,10 @@ radv_emit_set_predication_state(struct radv_cmd_buffer *cmd_buffer, bool draw_vi
+    struct radv_cmd_stream *cs = cmd_buffer->cs;
+    uint32_t op = 0;
+ 
++   /* PS4 Liverpool/Gladius: CP firmware hangs on SET_PREDICATION BOOL64. */
++   if (pdev->info.family == CHIP_LIVERPOOL || pdev->info.family == CHIP_GLADIUS)
++      return;
++
+    radeon_check_space(device->ws, cs->b, 4);
+ 
+    if (va) {
+diff --git a/src/amd/vulkan/radv_image.c b/src/amd/vulkan/radv_image.c
+index 4dd653f..fb1cc0f 100644
+--- a/src/amd/vulkan/radv_image.c
++++ b/src/amd/vulkan/radv_image.c
+@@ -865,7 +865,9 @@ radv_image_alloc_values(const struct radv_device *device, struct radv_image *ima
+    if (image->vk.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT)
+       return;
+ 
+-   if (radv_image_has_cmask(image) || (radv_image_has_dcc(image) && !image->support_comp_to_single)) {
++   /* PS4 Liverpool/Gladius: CP firmware hangs on SET_PREDICATION BOOL64. */
++   if (pdev->info.family != CHIP_LIVERPOOL && pdev->info.family != CHIP_GLADIUS &&
++       (radv_image_has_cmask(image) || (radv_image_has_dcc(image) && !image->support_comp_to_single))) {
+       image->fce_pred_offset = image->size;
+       image->size += 8 * image->vk.mip_levels;
+    }
+diff --git a/src/amd/vulkan/radv_physical_device.c b/src/amd/vulkan/radv_physical_device.c
+index 149baa6..07770d6 100644
+--- a/src/amd/vulkan/radv_physical_device.c
++++ b/src/amd/vulkan/radv_physical_device.c
+@@ -849,7 +849,8 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device
+       .EXT_buffer_device_address = true,
+       .EXT_calibrated_timestamps = radv_calibrated_timestamps_enabled(pdev),
+       .EXT_color_write_enable = true,
+-      .EXT_conditional_rendering = true,
++      .EXT_conditional_rendering =
++         pdev->info.family != CHIP_LIVERPOOL && pdev->info.family != CHIP_GLADIUS,
+       .EXT_conservative_rasterization = pdev->info.gfx_level >= GFX9,
+       .EXT_custom_border_color = true,
+       .EXT_custom_resolve = true,
+@@ -1174,7 +1175,8 @@ radv_physical_device_get_features(const struct radv_physical_device *pdev, struc
+       .pushDescriptor = true,
+ 
+       /* VK_EXT_conditional_rendering */
+-      .conditionalRendering = true,
++      .conditionalRendering =
++         pdev->info.family != CHIP_LIVERPOOL && pdev->info.family != CHIP_GLADIUS,
+       .inheritedConditionalRendering = false,
+ 
+       /* VK_KHR_vertex_attribute_divisor */

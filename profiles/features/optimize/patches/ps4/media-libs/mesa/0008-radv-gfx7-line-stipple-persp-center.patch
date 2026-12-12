@@ -1,0 +1,24 @@
+From c766319004483a6ae15280fbb71e7a1936d6e1a7 Mon Sep 17 00:00:00 2001
+From: compact-orb <compact-orb@compact-orb.ovh>
+Date: Sun, 13 Dec 2026 00:01:00 +0800
+Subject: [PATCH 08/10] radv: use PERSP_CENTER_ENA instead of LINE_STIPPLE_TEX
+ on GFX6-7
+
+GFX7 hardware hangs when LINE_STIPPLE_TEX_ENA is set alone for dummy pixel
+shaders without barycentric coordinates; use PERSP_CENTER_ENA instead.
+
+Origin: iHaiDeeZ/ps4-kit (MIT)
+
+diff --git a/src/amd/vulkan/radv_shader.c b/src/amd/vulkan/radv_shader.c
+index 312b7c0..8173a7a 100644
+--- a/src/amd/vulkan/radv_shader.c
++++ b/src/amd/vulkan/radv_shader.c
+@@ -3921,6 +3921,8 @@ radv_compute_spi_ps_input(enum amd_gfx_level gfx_level, const struct radv_graphi
+        */
+       if (gfx_level == GFX12)
+          spi_ps_input |= S_0286CC_PERSP_SAMPLE_ENA(1);
++      else if (gfx_level <= GFX7)
++         spi_ps_input |= S_0286CC_PERSP_CENTER_ENA(1);
+       else
+          spi_ps_input |= S_0286CC_LINE_STIPPLE_TEX_ENA(1);
+    }

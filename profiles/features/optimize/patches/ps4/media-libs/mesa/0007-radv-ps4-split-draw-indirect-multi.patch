@@ -1,0 +1,42 @@
+From dd07bddef6b09683e603297269307e5d7ae80c68 Mon Sep 17 00:00:00 2001
+From: compact-orb <compact-orb@compact-orb.ovh>
+Date: Sun, 13 Dec 2026 00:01:00 +0800
+Subject: [PATCH 07/10] radv: split DRAW_INDIRECT_MULTI on PS4
+ Liverpool/Gladius
+
+Emit one DRAW_INDIRECT / DRAW_INDEX_INDIRECT packet per draw record when
+count_va is NULL, avoiding PS4 CP firmware multi-draw indirect hangs.
+
+Origin: iHaiDeeZ/ps4-kit (0035) (MIT)
+
+diff --git a/src/amd/vulkan/radv_cmd_buffer.c b/src/amd/vulkan/radv_cmd_buffer.c
+index 0b40ba5..86c2393 100644
+--- a/src/amd/vulkan/radv_cmd_buffer.c
++++ b/src/amd/vulkan/radv_cmd_buffer.c
+@@ -11407,6 +11407,26 @@ radv_cs_emit_indirect_draw_packet(struct radv_cmd_buffer *cmd_buffer, bool index
+    if (draw_id_enable)
+       draw_id_reg = ((base_reg + 4) - SI_SH_REG_OFFSET) >> 2;
+ 
++   const struct radv_physical_device *pdev = radv_device_physical(device);
++   if ((pdev->info.family == CHIP_LIVERPOOL || pdev->info.family == CHIP_GLADIUS) &&
++       use_multi && !count_va) {
++      for (uint32_t i = 0; i < draw_count; i++) {
++         radeon_check_space(device->ws, cs->b, 8);
++         radeon_begin(cs);
++         if (draw_id_enable)
++            radeon_set_sh_reg(base_reg + 4, i);
++         radeon_emit(PKT3(indexed ? PKT3_DRAW_INDEX_INDIRECT : PKT3_DRAW_INDIRECT, 3, predicating));
++         radeon_emit(i * stride);
++         radeon_emit(vertex_offset_reg);
++         radeon_emit(start_instance_reg);
++         radeon_emit(di_src_sel);
++         radeon_end();
++      }
++      radv_gfx12_emit_wa(device, &cmd_buffer->state, cs);
++      cmd_buffer->state.uses_draw_indirect = true;
++      return;
++   }
++
+    radeon_begin(cs);
+ 
+    if (!use_multi) {

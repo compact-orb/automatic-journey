@@ -1,0 +1,67 @@
+From 8db2fc397f6ff7bf744d65629e19e47d37305b55 Mon Sep 17 00:00:00 2001
+From: compact-orb <compact-orb@compact-orb.ovh>
+Date: Sun, 13 Dec 2026 00:01:00 +0800
+Subject: [PATCH 09/10] radv: enforce 8 MiB min and 2x alloc for PS4 legacy GS
+ rings
+
+PS4 VGT wraps legacy ES->GS / GS->VS rings at a larger size than RADV
+programs, causing Geometry Shaders to write past the end of gsvs_ring_bo
+(causing continuous TC0-TC7 GPU VM faults in Unreal Engine 4 titles).
+Enforce an 8 MiB minimum programmed ring size and 2x backing BO size on
+Liverpool/Gladius.
+
+Origin: iHaiDeeZ/ps4-kit (0014, 0021) (MIT)
+
+diff --git a/src/amd/vulkan/radv_queue.c b/src/amd/vulkan/radv_queue.c
+index 44090de..d1f4b41 100644
+--- a/src/amd/vulkan/radv_queue.c
++++ b/src/amd/vulkan/radv_queue.c
+@@ -887,20 +887,26 @@ radv_update_preamble_cs(struct radv_queue_state *queue, struct radv_device *devi
+       radv_rmv_log_command_buffer_bo_create(device, compute_scratch_bo, 0, 0, compute_scratch_size);
+    }
+ 
++   const bool ps4_gs_ring_overalloc = pdev->info.family == CHIP_LIVERPOOL || pdev->info.family == CHIP_GLADIUS;
++
+    if (needs->esgs_ring_size > queue->ring_info.esgs_ring_size) {
+-      result = radv_bo_create(device, NULL, needs->esgs_ring_size, 4096, RADEON_DOMAIN_VRAM, ring_bo_flags,
++      const uint32_t alloc_size =
++         ps4_gs_ring_overalloc ? MAX2(needs->esgs_ring_size * 2, 4u << 20) : needs->esgs_ring_size;
++      result = radv_bo_create(device, NULL, alloc_size, 4096, RADEON_DOMAIN_VRAM, ring_bo_flags,
+                               RADV_BO_PRIORITY_SCRATCH, 0, true, &esgs_ring_bo);
+       if (result != VK_SUCCESS)
+          goto fail;
+-      radv_rmv_log_command_buffer_bo_create(device, esgs_ring_bo, 0, 0, needs->esgs_ring_size);
++      radv_rmv_log_command_buffer_bo_create(device, esgs_ring_bo, 0, 0, alloc_size);
+    }
+ 
+    if (needs->gsvs_ring_size > queue->ring_info.gsvs_ring_size) {
+-      result = radv_bo_create(device, NULL, needs->gsvs_ring_size, 4096, RADEON_DOMAIN_VRAM, ring_bo_flags,
++      const uint32_t alloc_size =
++         ps4_gs_ring_overalloc ? MAX2(needs->gsvs_ring_size * 2, 4u << 20) : needs->gsvs_ring_size;
++      result = radv_bo_create(device, NULL, alloc_size, 4096, RADEON_DOMAIN_VRAM, ring_bo_flags,
+                               RADV_BO_PRIORITY_SCRATCH, 0, true, &gsvs_ring_bo);
+       if (result != VK_SUCCESS)
+          goto fail;
+-      radv_rmv_log_command_buffer_bo_create(device, gsvs_ring_bo, 0, 0, needs->gsvs_ring_size);
++      radv_rmv_log_command_buffer_bo_create(device, gsvs_ring_bo, 0, 0, alloc_size);
+    }
+ 
+    if (!queue->ring_info.tess_rings && needs->tess_rings) {
+@@ -1241,6 +1247,17 @@ radv_update_preambles(struct radv_queue_state *queue, struct radv_device *device
+       *has_follower |= !!cmd_buffer->gang.cs;
+    }
+ 
++   /* PS4 Liverpool/Gladius: the VGT wraps legacy GS rings at a larger size
++    * than RADV programs, causing GS writes past the ring BO (VM faults /
++    * corruption) and missing copy-shader reads. Enforce an 8 MiB minimum
++    * programmed size (backed by 2x BO allocation in radv_update_preamble_cs). */
++   if (pdev->info.family == CHIP_LIVERPOOL || pdev->info.family == CHIP_GLADIUS) {
++      if (needs.esgs_ring_size)
++         needs.esgs_ring_size = MAX2(needs.esgs_ring_size, 8u << 20);
++      if (needs.gsvs_ring_size)
++         needs.gsvs_ring_size = MAX2(needs.gsvs_ring_size, 8u << 20);
++   }
++
+    /* Sanitize scratch size information. */
+    needs.scratch_waves =
+       needs.scratch_size_per_wave ? MIN2(needs.scratch_waves, UINT32_MAX / needs.scratch_size_per_wave) : 0;

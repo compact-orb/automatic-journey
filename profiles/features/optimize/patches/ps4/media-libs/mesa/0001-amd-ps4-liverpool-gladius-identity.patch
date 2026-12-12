@@ -1,13 +1,43 @@
+From efea64d4ca504f6e6f2618408bc27550210b51e3 Mon Sep 17 00:00:00 2001
+From: compact-orb <compact-orb@compact-orb.ovh>
+Date: Sun, 13 Dec 2026 00:00:56 +0800
+Subject: [PATCH 01/10] amd: add PS4 Liverpool and Gladius GPU identity
+
+Map PCI IDs 0x9920/0x9922/0x9923 (CHIP_LIVERPOOL, PS4) and 0x9924
+(CHIP_GLADIUS, PS4 Pro), assign Starsha/Starshp ASIC revision subranges,
+slot CHIP_LIVERPOOL and CHIP_GLADIUS alongside Kaveri (GFX7), and set
+Liverpool/Gladius raster configurations.
+
+Origin: DionKill/ps4-video-archlinux (unspecified; patched Mesa sources: MIT)
+
+diff --git a/include/pci_ids/radeonsi_pci_ids.h b/include/pci_ids/radeonsi_pci_ids.h
+index 8c4567e..49f8ae7 100644
+--- a/include/pci_ids/radeonsi_pci_ids.h
++++ b/include/pci_ids/radeonsi_pci_ids.h
+@@ -122,6 +122,11 @@ CHIPSET(0x985D, KABINI)
+ CHIPSET(0x985E, KABINI)
+ CHIPSET(0x985F, KABINI)
+ 
++CHIPSET(0x9920, LIVERPOOL)
++CHIPSET(0x9922, LIVERPOOL)
++CHIPSET(0x9923, LIVERPOOL)
++CHIPSET(0x9924, GLADIUS)
++
+ CHIPSET(0x1304, KAVERI)
+ CHIPSET(0x1305, KAVERI)
+ CHIPSET(0x1306, KAVERI)
 diff --git a/src/amd/addrlib/src/amdgpu_asic_addr.h b/src/amd/addrlib/src/amdgpu_asic_addr.h
-index 58ca237..1eb73c5 100644
+index 58ca237..2737dcc 100644
 --- a/src/amd/addrlib/src/amdgpu_asic_addr.h
 +++ b/src/amd/addrlib/src/amdgpu_asic_addr.h
-@@ -64,6 +64,8 @@
+@@ -63,7 +63,9 @@
+ #define AMDGPU_HAWAII_RANGE     0x28, 0x3C //# 40 <= x < 60
  
  #define AMDGPU_SPECTRE_RANGE    0x01, 0x41 //#   1 <= x < 65
- #define AMDGPU_SPOOKY_RANGE     0x41, 0x81 //#  65 <= x < 129
-+#define AMDGPU_STARSHA_RANGE    0x61, 0x71
-+#define AMDGPU_STARSHP_RANGE    0x71, 0x81
+-#define AMDGPU_SPOOKY_RANGE     0x41, 0x81 //#  65 <= x < 129
++#define AMDGPU_SPOOKY_RANGE     0x41, 0x61 //#  65 <= x < 97
++#define AMDGPU_STARSHA_RANGE    0x61, 0x71 //#  97 <= x < 113 (PS4 Liverpool)
++#define AMDGPU_STARSHP_RANGE    0x71, 0x81 //# 113 <= x < 129 (PS4 Pro Gladius)
  #define AMDGPU_KALINDI_RANGE    0x81, 0xA1 //# 129 <= x < 161
  #define AMDGPU_GODAVARI_RANGE   0xA1, 0xFF //# 161 <= x < max
  
@@ -67,63 +97,51 @@ index 69f41b4..d3c6501 100644
     case CHIP_BONAIRE:
     case CHIP_POLARIS11:
 diff --git a/src/amd/common/amd_family.c b/src/amd/common/amd_family.c
-index 1f08227..4225129 100644
+index 1f08227..de75da4 100644
 --- a/src/amd/common/amd_family.c
 +++ b/src/amd/common/amd_family.c
-@@ -18,6 +18,8 @@ const char *ac_get_family_name(enum radeon_family family)
-    CASE(OLAND);
-    CASE(HAINAN);
+@@ -20,6 +20,8 @@ const char *ac_get_family_name(enum radeon_family family)
     CASE(BONAIRE);
-+   CASE(LIVERPOOL);
-+   CASE(GLADIUS);
     CASE(KABINI);
     CASE(KAVERI);
++   CASE(LIVERPOOL);
++   CASE(GLADIUS);
     CASE(HAWAII);
-@@ -93,6 +95,10 @@ enum amd_gfx_level ac_get_gfx_level(enum radeon_family family)
-       return GFX8;
-    if (family >= CHIP_BONAIRE)
-       return GFX7;
-+   if (family >= CHIP_LIVERPOOL)
-+      return GFX7;
-+   if (family >= CHIP_GLADIUS)
-+      return GFX7;
- 
-    return GFX6;
- }
-@@ -112,6 +118,10 @@ const char *ac_get_llvm_processor_name(enum radeon_family family)
-       return "hainan";
-    case CHIP_BONAIRE:
-       return "bonaire";
-+   case CHIP_LIVERPOOL:
-+      return "bonaire";
-+   case CHIP_GLADIUS:
-+      return "bonaire";
-    case CHIP_KABINI:
+    CASE(TONGA);
+    CASE(ICELAND);
+@@ -116,6 +118,9 @@ const char *ac_get_llvm_processor_name(enum radeon_family family)
        return "kabini";
     case CHIP_KAVERI:
+       return "kaveri";
++   case CHIP_LIVERPOOL:
++   case CHIP_GLADIUS:
++      return "bonaire";
+    case CHIP_HAWAII:
+       return "hawaii";
+    case CHIP_TONGA:
 diff --git a/src/amd/common/amd_family.h b/src/amd/common/amd_family.h
-index 3a023e1..611f54a 100644
+index 3a023e1..fe982bb 100644
 --- a/src/amd/common/amd_family.h
 +++ b/src/amd/common/amd_family.h
-@@ -79,6 +79,8 @@ enum radeon_family
-    CHIP_OLAND,
-    CHIP_HAINAN,
+@@ -81,6 +81,8 @@ enum radeon_family
     /* GFX7 (Sea Islands) */
-+   CHIP_LIVERPOOL,
-+   CHIP_GLADIUS,
     CHIP_BONAIRE,
     CHIP_KAVERI,
++   CHIP_LIVERPOOL,      /* PlayStation 4 (Liverpool APU) */
++   CHIP_GLADIUS,        /* PlayStation 4 Pro (Gladius APU) */
     CHIP_KABINI,
+    CHIP_HAWAII,         /* Radeon 290, 390 */
+    /* GFX8 (Volcanic Islands & Polaris) */
 diff --git a/src/gallium/winsys/radeon/drm/radeon_surface.c b/src/gallium/winsys/radeon/drm/radeon_surface.c
-index 50742f6..cf25125 100644
+index 50742f6..3f74609 100644
 --- a/src/gallium/winsys/radeon/drm/radeon_surface.c
 +++ b/src/gallium/winsys/radeon/drm/radeon_surface.c
-@@ -77,6 +77,8 @@ enum radeon_family {
-     CHIP_OLAND,
+@@ -78,6 +78,8 @@ enum radeon_family {
      CHIP_HAINAN,
      CHIP_BONAIRE,
+     CHIP_KAVERI,
 +    CHIP_LIVERPOOL,
 +    CHIP_GLADIUS,
-     CHIP_KAVERI,
      CHIP_KABINI,
      CHIP_HAWAII,
+     CHIP_MULLINS,
