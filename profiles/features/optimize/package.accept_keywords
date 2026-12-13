@@ -14,6 +14,7 @@ dev-util/antigravity-cli ~amd64 ~arm64
 dev-util/nvidia-cuda-toolkit ~amd64
 games-util/bottles ~amd64
 games-util/game-device-udev-rules ~amd64
+games-util/gamemode ~amd64 ~arm64
 games-util/mcpelauncher ~amd64
 games-util/mcpelauncher-ui-qt ~amd64
 games-util/nightcap ~amd64
