@@ -45,6 +45,7 @@ sys-apps/apparmor ~amd64 ~arm64
 sys-apps/apparmor-utils ~amd64 ~arm64
 sys-apps/tuned ~amd64 ~arm64
 sys-apps/zram-generator ~amd64 ~arm64
+sys-auth/pam_ssh_agent_auth **
 sys-fs/compsize ~amd64 ~arm64
 sys-fs/exfatprogs ~amd64 ~arm64
 sys-libs/libapparmor ~amd64 ~arm64
