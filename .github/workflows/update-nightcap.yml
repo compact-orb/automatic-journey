@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   update-nightcap:
@@ -20,13 +21,14 @@ jobs:
         run: |
           ./.scripts/update-nightcap.sh
 
-      - name: Commit and Push (Signed with GitHub's Key)
+      - name: Open Pull Request
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ebuilds=(games-util/nightcap/nightcap-*.ebuild)
           version="${ebuilds[0]##*/nightcap-}"
           version="${version%.ebuild}"
-          ./.scripts/github-commit.sh \
-            games-util/nightcap \
-            "games-util/nightcap: update to ${version}"
+          ./.scripts/github-pr.sh \
+            --branch auto-update/nightcap \
+            --message "games-util/nightcap: update to ${version}" \
+            --target games-util/nightcap

@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   update-windscribe:
@@ -20,13 +21,14 @@ jobs:
         run: |
           ./.scripts/update-windscribe.sh
 
-      - name: Commit and Push (Signed with GitHub's Key)
+      - name: Open Pull Request
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ebuilds=(net-vpn/windscribe-bin/windscribe-bin-*.ebuild)
           version="${ebuilds[0]##*-}"
           version="${version%.ebuild}"
-          ./.scripts/github-commit.sh \
-            net-vpn/windscribe-bin \
-            "net-vpn/windscribe-bin: update to ${version}"
+          ./.scripts/github-pr.sh \
+            --branch auto-update/windscribe-bin \
+            --message "net-vpn/windscribe-bin: update to ${version}" \
+            --target net-vpn/windscribe-bin

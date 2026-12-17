@@ -49,5 +49,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ./.scripts/github-commit.sh \
+            --verified-upstream \
             www-client/google-chrome \
             "www-client/google-chrome: update from gentoo-mirror"

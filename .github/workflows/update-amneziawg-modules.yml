@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   update-amneziawg-modules:
@@ -20,13 +21,14 @@ jobs:
         run: |
           ./.scripts/update-amneziawg-modules.sh
 
-      - name: Commit and Push (Signed with GitHub's Key)
+      - name: Open Pull Request
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ebuilds=(net-vpn/amneziawg-modules/amneziawg-modules-*.ebuild)
           version="${ebuilds[0]##*/amneziawg-modules-}"
           version="${version%.ebuild}"
-          ./.scripts/github-commit.sh \
-            net-vpn/amneziawg-modules \
-            "net-vpn/amneziawg-modules: update to ${version}"
+          ./.scripts/github-pr.sh \
+            --branch auto-update/amneziawg-modules \
+            --message "net-vpn/amneziawg-modules: update to ${version}" \
+            --target net-vpn/amneziawg-modules
