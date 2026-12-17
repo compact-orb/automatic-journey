@@ -8,6 +8,27 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 OVERLAY_DIR="${REPO_ROOT}/games-util/nightcap"
 UPSTREAM_REPO="https://github.com/CoderDayton/nightcap"
 
+resolve_tag_commit() {
+    local upstream_repo="${1}"
+    local tag="${2}"
+    local sha
+
+    sha="$(git ls-remote --tags "${upstream_repo}.git" \
+        "refs/tags/${tag}" "refs/tags/${tag}^{}" |
+        awk -v ref="refs/tags/${tag}" '
+            $2 == ref "^{}" { peeled = $1 }
+            $2 == ref { direct = $1 }
+            END { print (peeled != "" ? peeled : direct) }
+        ')"
+
+    if [[ ! "${sha}" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "Error: Could not resolve ${tag} to a commit SHA." >&2
+        exit 1
+    fi
+
+    printf '%s\n' "${sha}"
+}
+
 TARGET_TAG="${1:-}"
 
 if [[ -z "${TARGET_TAG}" ]]; then
@@ -32,7 +53,8 @@ if [[ ! "${TARGET_VER}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
     exit 1
 fi
 
-echo "Target tag: v${TARGET_VER} (version ${TARGET_VER})"
+FULL_TAG="v${TARGET_VER}"
+echo "Target tag: ${FULL_TAG} (version ${TARGET_VER})"
 
 existing_ebuilds=("${OVERLAY_DIR}"/nightcap-*.ebuild)
 if [[ ! -e "${existing_ebuilds[0]}" ]]; then
@@ -50,13 +72,25 @@ for ebuild in "${existing_ebuilds[@]}"; do
     fi
 done
 
+COMMIT_SHA="$(resolve_tag_commit "${UPSTREAM_REPO}" "${FULL_TAG}")"
+echo "Resolved ${FULL_TAG} -> ${COMMIT_SHA}"
+
 template_ebuild="${existing_ebuilds[0]}"
 echo "Creating ${TARGET_EBUILD} from ${template_ebuild}..."
 cp "${template_ebuild}" "${TARGET_EBUILD}"
+
+sed --expression="s/^EGIT_COMMIT=\".*\"/EGIT_COMMIT=\"${COMMIT_SHA}\"/" \
+    --in-place "${TARGET_EBUILD}"
+if ! grep --fixed-strings --quiet "EGIT_COMMIT=\"${COMMIT_SHA}\"" \
+    "${TARGET_EBUILD}"; then
+    echo "Error: Failed to pin EGIT_COMMIT in ${TARGET_EBUILD}." >&2
+    rm --force "${TARGET_EBUILD}"
+    exit 1
+fi
 
 for old_ebuild in "${existing_ebuilds[@]}"; do
     echo "Removing old ebuild: $(basename "${old_ebuild}")"
     rm --force "${old_ebuild}"
 done
 
-echo "Updated Nightcap ebuild to ${TARGET_VER}."
+echo "Updated Nightcap ebuild to ${TARGET_VER} (${COMMIT_SHA})."

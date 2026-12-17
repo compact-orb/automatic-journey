@@ -8,6 +8,27 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 TARGET_PKG="${1:-all}"
 TARGET_TAG="${2:-}"
 
+resolve_tag_commit() {
+    local upstream_repo="${1}"
+    local tag="${2}"
+    local sha
+
+    sha="$(git ls-remote --tags "${upstream_repo}.git" \
+        "refs/tags/${tag}" "refs/tags/${tag}^{}" |
+        awk -v ref="refs/tags/${tag}" '
+            $2 == ref "^{}" { peeled = $1 }
+            $2 == ref { direct = $1 }
+            END { print (peeled != "" ? peeled : direct) }
+        ')"
+
+    if [[ ! "${sha}" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "Error: Could not resolve ${tag} to a commit SHA." >&2
+        exit 1
+    fi
+
+    printf '%s\n' "${sha}"
+}
+
 update_pkg() {
     local pkg_name="$1"
     local upstream_repo="$2"
@@ -37,7 +58,8 @@ update_pkg() {
         exit 1
     fi
 
-    echo "${pkg_name}: target tag v${ver}-qt6 (version ${ver})"
+    local full_tag="v${ver}-qt6"
+    echo "${pkg_name}: target tag ${full_tag} (version ${ver})"
 
     local existing_ebuilds=("${overlay_dir}/${pkg_name}"-*.ebuild)
     if [[ ! -e "${existing_ebuilds[0]}" ]]; then
@@ -56,9 +78,22 @@ update_pkg() {
         fi
     done
 
+    local commit_sha
+    commit_sha="$(resolve_tag_commit "${upstream_repo}" "${full_tag}")"
+    echo "${pkg_name}: resolved ${full_tag} -> ${commit_sha}"
+
     local template_ebuild="${existing_ebuilds[0]}"
     echo "Creating ${target_ebuild} from ${template_ebuild}..."
     cp "${template_ebuild}" "${target_ebuild}"
+
+    sed --expression="s/^EGIT_COMMIT=\".*\"/EGIT_COMMIT=\"${commit_sha}\"/" \
+        --in-place "${target_ebuild}"
+    if ! grep --fixed-strings --quiet "EGIT_COMMIT=\"${commit_sha}\"" \
+        "${target_ebuild}"; then
+        echo "Error: Failed to pin EGIT_COMMIT in ${target_ebuild}." >&2
+        rm --force "${target_ebuild}"
+        exit 1
+    fi
 
     local old_ebuild
     for old_ebuild in "${existing_ebuilds[@]}"; do
@@ -66,7 +101,7 @@ update_pkg() {
         rm --force "${old_ebuild}"
     done
 
-    echo "Updated ${pkg_name} ebuild to ${ver}."
+    echo "Updated ${pkg_name} ebuild to ${ver} (${commit_sha})."
 }
 
 case "${TARGET_PKG}" in
