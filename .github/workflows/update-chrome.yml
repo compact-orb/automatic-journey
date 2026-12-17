@@ -2,6 +2,12 @@ name: Update Chrome
 
 on:
   workflow_dispatch:
+    inputs:
+      refresh_widevine:
+        description: 'Force re-download and recompute checksums for libwidevinecdm.so'
+        required: false
+        default: false
+        type: boolean
   schedule:
     - cron: '0 20 * * *'
 
@@ -16,35 +22,91 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Check Upstream Chrome Ebuilds
+        id: check-upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" != "schedule" ]]; then
+            echo "Manual run (${GITHUB_EVENT_NAME}); proceeding with full sync."
+            echo "should_update=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          if ! upstream_raw="$(
+            gh api repos/gentoo-mirror/gentoo/contents/www-client/google-chrome \
+              --jq '.[] | select(.type == "file" and (.name | test("^google-chrome-.*\\.ebuild$"))) | .name'
+          )"; then
+            echo "Warning: GitHub API request failed; falling back to full clone." >&2
+            echo "should_update=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          if [[ -z "${upstream_raw}" ]]; then
+            echo "Warning: No upstream google-chrome ebuilds returned by GitHub API; falling back to full clone." >&2
+            echo "should_update=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          upstream_ebuilds="$(printf '%s\n' "${upstream_raw}" | LC_ALL=C sort)"
+          local_ebuilds="$(
+            shopt -s nullglob
+            for f in www-client/google-chrome/google-chrome-*.ebuild; do
+              basename "${f}"
+            done | LC_ALL=C sort
+          )"
+
+          if [[ "${upstream_ebuilds}" == "${local_ebuilds}" ]]; then
+            echo "Chrome ebuilds are up to date; skipping clone and update."
+            echo "should_update=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "Upstream Chrome ebuild list changed; proceeding with full sync."
+            echo "should_update=true" >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Import Gentoo Keys
+        if: steps.check-upstream.outputs.should_update == 'true'
         run: |
           mkdir --parents ~/.gnupg && chmod 700 ~/.gnupg
           gpg --import .github/keys/gentoo-release.asc
 
       - name: Fetch gentoo-mirror/gentoo (Shallow & Sparse)
+        if: steps.check-upstream.outputs.should_update == 'true'
         run: |
           git clone \
             --depth=1 \
             --filter=blob:none \
+            --no-checkout \
             --sparse \
             https://github.com/gentoo-mirror/gentoo.git \
             /tmp/gentoo-mirror
           cd /tmp/gentoo-mirror
           git sparse-checkout set www-client/google-chrome
+          git checkout
 
       - name: Verify Upstream PGP Signature
+        if: steps.check-upstream.outputs.should_update == 'true'
         run: |
           cd /tmp/gentoo-mirror
           git verify-commit HEAD
 
       - name: Run Update Script
+        if: steps.check-upstream.outputs.should_update == 'true'
+        env:
+          REFRESH_WIDEVINE: ${{ inputs.refresh_widevine == true }}
         run: |
+          args=()
+          if [[ "${REFRESH_WIDEVINE}" == "true" ]]; then
+            args+=(--refresh-widevine)
+          fi
           ./.scripts/update-chrome.sh \
+            "${args[@]}" \
             /tmp/gentoo-mirror/www-client/google-chrome \
             ./www-client/google-chrome \
             "https://lively-flower-f91a.compact-orb.workers.dev/local/libwidevinecdm.so"
 
       - name: Commit and Push (Signed with GitHub's Key)
+        if: steps.check-upstream.outputs.should_update == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
