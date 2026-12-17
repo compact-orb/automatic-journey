@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   update-mcpelauncher:
@@ -16,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Update and Commit Packages
+      - name: Update Packages and Open Pull Requests
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -25,9 +26,8 @@ jobs:
             ebuilds=("games-util/${pkg}/${pkg}"-*.ebuild)
             version="${ebuilds[0]##*/${pkg}-}"
             version="${version%.ebuild}"
-            ./.scripts/github-commit.sh \
-              "games-util/${pkg}" \
-              "games-util/${pkg}: update to ${version}"
-            git fetch origin "${GITHUB_REF_NAME}"
-            git reset --hard "origin/${GITHUB_REF_NAME}"
+            ./.scripts/github-pr.sh \
+              --branch "auto-update/${pkg}" \
+              --message "games-util/${pkg}: update to ${version}" \
+              --target "games-util/${pkg}"
           done

@@ -3,8 +3,36 @@
 
 set -euo pipefail
 
+ALLOW_VERIFIED_MAIN=0
+
+while (( ${#} > 0 )); do
+    case "${1}" in
+        --verified-upstream)
+            ALLOW_VERIFIED_MAIN=1
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            echo "Error: Unknown option: ${1}" >&2
+            exit 1
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
 TARGET_DIR="${1:-www-client/google-chrome}"
 COMMIT_MSG="${2:-www-client/google-chrome: update from gentoo-mirror}"
+
+BRANCH="${GITHUB_REF_NAME:-$(git branch --show-current)}"
+if [[ "${BRANCH}" == "main" ]] && (( ALLOW_VERIFIED_MAIN != 1 )); then
+    echo "Error: Direct commits to main require --verified-upstream." >&2
+    exit 1
+fi
 
 # Check for modified, added, or deleted files in target directory
 status_output="$(git status --porcelain "${TARGET_DIR}")"
@@ -15,7 +43,6 @@ fi
 
 REPO="${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner \
     --jq .nameWithOwner 2>/dev/null || true)}"
-BRANCH="${GITHUB_REF_NAME:-$(git branch --show-current)}"
 HEAD_OID="$(git rev-parse HEAD)"
 
 if [[ -z "${REPO}" || -z "${BRANCH}" || -z "${HEAD_OID}" ]]; then
