@@ -32,6 +32,11 @@ update_pkg() {
         exit 1
     fi
 
+    if [[ ! "${ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+        echo "Error: Invalid version format for ${pkg_name}: ${ver}" >&2
+        exit 1
+    fi
+
     echo "${pkg_name}: target tag v${ver}-qt6 (version ${ver})"
 
     local existing_ebuilds=("${overlay_dir}/${pkg_name}"-*.ebuild)

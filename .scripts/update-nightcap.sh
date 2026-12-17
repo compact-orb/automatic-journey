@@ -27,6 +27,11 @@ if [[ -z "${TARGET_VER}" ]]; then
     exit 1
 fi
 
+if [[ ! "${TARGET_VER}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+    echo "Error: Invalid version format: ${TARGET_VER}" >&2
+    exit 1
+fi
+
 echo "Target tag: v${TARGET_VER} (version ${TARGET_VER})"
 
 existing_ebuilds=("${OVERLAY_DIR}"/nightcap-*.ebuild)

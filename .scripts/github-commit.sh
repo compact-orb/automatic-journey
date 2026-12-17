@@ -7,8 +7,7 @@ TARGET_DIR="${1:-www-client/google-chrome}"
 COMMIT_MSG="${2:-www-client/google-chrome: update from gentoo-mirror}"
 
 # Check for modified, added, or deleted files in target directory
-status_output="$(git status --porcelain "${TARGET_DIR}")"
-if [[ -z "${status_output}" ]]; then
+if [[ -z "$(git status --porcelain -- "${TARGET_DIR}")" ]]; then
     echo "No changes in ${TARGET_DIR}."
     exit 0
 fi
@@ -23,38 +22,80 @@ if [[ -z "${REPO}" || -z "${BRANCH}" || -z "${HEAD_OID}" ]]; then
     exit 1
 fi
 
-additions=""
-deletions=""
+tmp_dir="$(mktemp --directory)"
+trap 'rm --force --recursive "${tmp_dir}"' EXIT
+additions_file="${tmp_dir}/additions.jsonl"
+deletions_file="${tmp_dir}/deletions.jsonl"
+: > "${additions_file}"
+: > "${deletions_file}"
 
-while IFS= read -r line; do
-    [[ -z "${line}" ]] && continue
-    status="${line:0:2}"
-    file="${line:3}"
-    file="${file#\"}"
-    file="${file%\"}"
+while IFS= read -d '' -r entry; do
+    [[ -z "${entry}" ]] && continue
+    status="${entry:0:2}"
+    file="${entry:3}"
 
-    if [[ "${status}" =~ D ]] || [[ ! -e "${file}" ]]; then
-        [[ -n "${deletions}" ]] && deletions+=","
-        deletions+="{\"path\":\"${file}\"}"
-    else
-        b64="$(base64 --wrap=0 "${file}")"
-        [[ -n "${additions}" ]] && additions+=","
-        additions+="{\"path\":\"${file}\",\"contents\":\"${b64}\"}"
+    if [[ "${status:0:1}" == "R" || "${status:0:1}" == "C" ]]; then
+        IFS= read -d '' -r orig_file || true
+        if [[ "${status:0:1}" == "R" && -n "${orig_file}" ]]; then
+            jq \
+                --arg path "${orig_file}" \
+                --compact-output \
+                --null-input \
+                '{path: $path}' \
+                >> "${deletions_file}"
+        fi
     fi
-done <<< "${status_output}"
+
+    if [[ "${status}" == *D* || ! -e "${file}" ]]; then
+        jq \
+            --arg path "${file}" \
+            --compact-output \
+            --null-input \
+            '{path: $path}' \
+            >> "${deletions_file}"
+    else
+        base64 --wrap=0 -- "${file}" |
+            jq \
+                --arg path "${file}" \
+                --compact-output \
+                --raw-input \
+                --slurp \
+                '{path: $path, contents: .}' \
+                >> "${additions_file}"
+    fi
+done < <(git status --null --porcelain -- "${TARGET_DIR}")
 
 query='mutation($input: CreateCommitOnBranchInput!) { '
 query+='createCommitOnBranch(input: $input) { commit { oid } } }'
 
-payload="{\"query\":\"${query}\",\"variables\":{\"input\":{"
-payload+="\"branch\":{\"repositoryNameWithOwner\":\"${REPO}\","
-payload+="\"branchName\":\"${BRANCH}\"},"
-payload+="\"message\":{\"headline\":\"${COMMIT_MSG}\"},"
-payload+="\"expectedHeadOid\":\"${HEAD_OID}\","
-payload+="\"fileChanges\":{"
-payload+="\"additions\":[${additions}],"
-payload+="\"deletions\":[${deletions}]}}}}"
-
 echo "Creating GitHub-signed commit on ${REPO}@${BRANCH}..."
-gh api graphql --input - <<< "${payload}"
+jq \
+    --arg branch "${BRANCH}" \
+    --arg head_oid "${HEAD_OID}" \
+    --arg headline "${COMMIT_MSG}" \
+    --arg query "${query}" \
+    --arg repo "${REPO}" \
+    --compact-output \
+    --null-input \
+    --slurpfile additions "${additions_file}" \
+    --slurpfile deletions "${deletions_file}" \
+    '{
+        query: $query,
+        variables: {
+            input: {
+                branch: {
+                    repositoryNameWithOwner: $repo,
+                    branchName: $branch
+                },
+                message: {
+                    headline: $headline
+                },
+                expectedHeadOid: $head_oid,
+                fileChanges: {
+                    additions: $additions,
+                    deletions: $deletions
+                }
+            }
+        }
+    }' | gh api graphql --input -
 echo "Pushed signed commit."
