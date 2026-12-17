@@ -48,6 +48,11 @@ if [[ -z "${TARGET_VER}" ]]; then
     exit 1
 fi
 
+if [[ ! "${TARGET_VER}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+    echo "Error: Invalid version format: ${TARGET_VER}" >&2
+    exit 1
+fi
+
 FULL_TAG="v${TARGET_VER}"
 echo "Target tag: ${FULL_TAG} (version ${TARGET_VER})"
 

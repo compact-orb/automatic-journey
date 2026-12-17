@@ -53,6 +53,11 @@ update_pkg() {
         exit 1
     fi
 
+    if [[ ! "${ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+        echo "Error: Invalid version format for ${pkg_name}: ${ver}" >&2
+        exit 1
+    fi
+
     local full_tag="v${ver}-qt6"
     echo "${pkg_name}: target tag ${full_tag} (version ${ver})"
 
