@@ -59,12 +59,36 @@ BDEPEND="
 
 S="${WORKDIR}/${MY_P}"
 
+PATCHES=(
+	"${FILESDIR}/${P}-fix-directives-order.patch"
+)
+
+src_prepare() {
+	default
+
+	# Gentoo net-misc/openssh installs helpers in /usr/lib64/misc
+	sed -i -e 's|{openssh,ssh}|{openssh,ssh,misc}|g' \
+		apparmor.d/groups/ssh/sshd \
+		apparmor.d/groups/ssh/sshd-session \
+		apparmor.d/groups/ssh/sshd-auth || die "failed to patch sshd paths"
+	sed -i -e 's|{,ssh/}|{,ssh/,misc/}|g' \
+		apparmor.d/groups/ssh/ssh \
+		apparmor.d/groups/ssh/ssh-keygen \
+		apparmor.d/groups/ssh/ssh-sk-helper || die "failed to patch ssh helper paths"
+
+	# Include ARM64 tokens in @{arch} for aarch64 hosts
+	sed -i -e 's|^@{arch}=x86\[-_\]64 x64 amd64 i386 i686$|& aarch64 arm64|' \
+		apparmor.d/tunables/multiarch.d/system || die "failed to patch @{arch}"
+	grep -q 'aarch64' apparmor.d/tunables/multiarch.d/system \
+		|| die "failed to verify @{arch} patch"
+}
+
 src_compile() {
 	# Compile the profile generator
 	ego build -o bin/prebuild ./cmd/prebuild
 
-	# Render profiles, convert ABI 5.0 to 4.0, and generate systemd drop-ins
-	DISTRIBUTION=arch ./bin/prebuild --abi 4 --version 5.0 \
+	# Render profiles for AppArmor 5.0 (ABI 5.0) and generate systemd drop-ins
+	DISTRIBUTION=arch ./bin/prebuild --abi 5 --version 5.0 \
 		--buildir .build || die "prebuild failed"
 
 	# Build management tools if USE=tools is enabled
@@ -102,6 +126,10 @@ src_install() {
 		newins "${file}" apparmor.conf
 	done
 
+	# Vendor aa-install defaults (modes, flags.d, ignore.d, overwrite.d)
+	insinto /usr/share/apparmor
+	doins -r .build/share/apparmor/*
+
 	# Prebuilt profile collection in /usr/share/apparmor.d/
 	insinto /usr/share/apparmor.d
 	doins -r .build/apparmor.d/{groups,mappings,namespaces,profiles-*}
@@ -132,5 +160,13 @@ pkg_postinst() {
 		elog "  aa-install -i -c"
 		elog "Make sure apparmor.service is enabled:"
 		elog "  systemctl enable --now apparmor.service"
+	elif [[ -z ${ROOT} && -f /etc/apparmor/install.db ]] && use tools; then
+		elog "Refreshing installed AppArmor profiles..."
+		DISTRIBUTION=arch /usr/bin/aa-install --install --no-reload \
+			|| ewarn "aa-install failed; run 'aa-install --install' manually"
+		if systemctl is-active --quiet apparmor.service 2>/dev/null; then
+			/usr/share/apparmor/apparmor_load.sh \
+				|| ewarn "AppArmor profile reload failed"
+		fi
 	fi
 }
