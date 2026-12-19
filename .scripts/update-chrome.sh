@@ -13,7 +13,8 @@ source "${SCRIPT_DIR}/lib-net.sh"
 # shellcheck source=.scripts/ebuild-common.sh
 source "${SCRIPT_DIR}/ebuild-common.sh"
 
-DEFAULT_WV_URL="https://lively-flower-f91a.compact-orb.workers.dev/local/libwidevinecdm.so"
+DEFAULT_WV_URL="https://lively-flower-f91a.compact-orb.workers.dev"
+DEFAULT_WV_URL+="/local/libwidevinecdm.so"
 
 REFRESH_WIDEVINE=0
 POSITIONAL_ARGS=()
@@ -40,7 +41,8 @@ while (( ${#} > 0 )); do
     esac
 done
 
-UPSTREAM_DIR="${POSITIONAL_ARGS[0]:-/tmp/gentoo-mirror/www-client/google-chrome}"
+DEFAULT_UPSTREAM="/tmp/gentoo-mirror/www-client/google-chrome"
+UPSTREAM_DIR="${POSITIONAL_ARGS[0]:-${DEFAULT_UPSTREAM}}"
 OVERLAY_DIR="${POSITIONAL_ARGS[1]:-${REPO_ROOT}/www-client/google-chrome}"
 WIDEVINE_URL="${POSITIONAL_ARGS[2]:-${DEFAULT_WV_URL}}"
 
@@ -95,23 +97,30 @@ src_install() {
         die "Failed to copy Widevine CDM"
 
     # Add ChromeOS User-Agent and GPU video acceleration flags
+    local chrome_ua="Mozilla/5.0 (X11; CrOS x86_64 10066.0.0)"
+    chrome_ua+=" AppleWebKit/537.36 (KHTML, like Gecko)"
+    chrome_ua+=" Chrome/${PV%%.*}.0.0.0 Safari/537.36"
+    local chrome_flags="--enable-features=AcceleratedVideoDecodeLinuxGL"
+    chrome_flags+=",AcceleratedVideoDecodeLinuxZeroCopyGL"
+    chrome_flags+=",AcceleratedVideoEncoder,VaapiOnNvidiaGPUs"
+
     dodir /etc/default
     cat <<- CONF > "${ED}/etc/default/google-chrome"
     # ChromeOS User Agent for Widevine DRM streaming
-    CHROME_USER_AGENT="Mozilla/5.0 (X11; CrOS x86_64 10066.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${PV%%.*}.0.0.0 Safari/537.36"
+    CHROME_USER_AGENT="${chrome_ua}"
     # Hardware video acceleration flags
-    CHROME_FLAGS="--enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,AcceleratedVideoEncoder,VaapiOnNvidiaGPUs"
+    CHROME_FLAGS="${chrome_flags}"
     CONF
 
     local hook
     hook='if [[ -f /etc/default/google-chrome ]]; then\n'
     hook+='\tsource /etc/default/google-chrome\n'
     hook+='fi\n'
-    hook+='if [[ -n "${CHROME_FLAGS}" ]]; then\n'
+    hook+='if [[ -n "${CHROME_FLAGS:-}" ]]; then\n'
     hook+='\tset -- ${CHROME_FLAGS} "$@"\n'
     hook+='fi\n'
-    hook+='if [[ -n "${CHROME_USER_AGENT:-\${CHROME_OS_UA}}" ]]; then\n'
-    hook+='\tset -- --user-agent="${CHROME_USER_AGENT:-\${CHROME_OS_UA}}" "$@"\n'
+    hook+='if [[ -n "${CHROME_USER_AGENT:-}" ]]; then\n'
+    hook+='\tset -- --user-agent="${CHROME_USER_AGENT}" "$@"\n'
     hook+='fi\n&'
 
     sed --in-place \
@@ -193,7 +202,8 @@ if (( REFRESH_WIDEVINE == 0 )) && [[ -n "${existing_widevine_line}" ]]; then
 
     if [[ -f "${tmp_dir}/metadata.xml" ]]; then
         if [[ ! -f "${OVERLAY_DIR}/metadata.xml" ]] ||
-            ! cmp --silent "${tmp_dir}/metadata.xml" "${OVERLAY_DIR}/metadata.xml"; then
+            ! cmp --silent "${tmp_dir}/metadata.xml" \
+                "${OVERLAY_DIR}/metadata.xml"; then
             up_to_date=0
         fi
     fi
@@ -202,7 +212,8 @@ if (( REFRESH_WIDEVINE == 0 )) && [[ -n "${existing_widevine_line}" ]]; then
         for staged_ebuild in "${tmp_dir}"/google-chrome-*.ebuild; do
             ebuild_name="$(basename "${staged_ebuild}")"
             if [[ ! -f "${OVERLAY_DIR}/${ebuild_name}" ]] ||
-                ! cmp --silent "${staged_ebuild}" "${OVERLAY_DIR}/${ebuild_name}"; then
+                ! cmp --silent "${staged_ebuild}" \
+                    "${OVERLAY_DIR}/${ebuild_name}"; then
                 up_to_date=0
                 break
             fi
@@ -259,8 +270,10 @@ if (( REFRESH_WIDEVINE == 0 )) && [[ -n "${existing_widevine_line}" ]]; then
             )"
         fi
 
-        if [[ -n "${remote_wv_size}" && "${remote_wv_size}" == "${recorded_wv_size}" ]]; then
-            echo "Reusing existing Manifest entry for libwidevinecdm.so (${recorded_wv_size} bytes unchanged)."
+        if [[ -n "${remote_wv_size}" &&
+            "${remote_wv_size}" == "${recorded_wv_size}" ]]; then
+            echo "Reusing existing Manifest entry for libwidevinecdm.so" \
+                "(${recorded_wv_size} bytes unchanged)."
             widevine_manifest_line="${existing_widevine_line}"
         fi
     fi

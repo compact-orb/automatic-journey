@@ -227,6 +227,18 @@ jobs:
             ./www-client/google-chrome \
             "https://lively-flower-f91a.compact-orb.workers.dev/local/libwidevinecdm.so"
 
+      - name: Validate Changes
+        if: steps.check-upstream.outputs.should_update == 'true'
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1 || \
+              ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends --yes \
+              python3-yaml \
+              shellcheck
+          fi
+          ./lint.sh
+
       - name: Open Pull Request
         if: steps.check-upstream.outputs.should_update == 'true'
         env:

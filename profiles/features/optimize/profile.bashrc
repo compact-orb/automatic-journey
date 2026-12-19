@@ -1,6 +1,8 @@
+# shellcheck shell=bash
 _opt_translate_flag() {
     local var="$1" from="$2" to="${3-}" new_val="" word
     for word in ${!var}; do
+        # shellcheck disable=SC2254
         case "$word" in
             $from) new_val="${new_val:+$new_val${to:+ }}$to" ;;
             *) new_val="${new_val:+$new_val }$word" ;;
@@ -50,7 +52,8 @@ sanitize_flags() {
 }
 
 _apply_profile_patches() {
-    local profile_dir="$(dirname "${BASH_SOURCE[0]}")"
+    local profile_dir
+    profile_dir="$(dirname "${BASH_SOURCE[0]}")"
     local patch_base="${profile_dir}/patches/${CATEGORY}"
     local -a patch_dirs=( "${patch_base}/${PN}" )
     [[ "${P}" != "${PN}" ]] && patch_dirs+=( "${patch_base}/${P}" )
@@ -68,7 +71,8 @@ _apply_profile_patches() {
     local dir
     for dir in "${patch_dirs[@]}"; do
         if [[ -d "${dir}" ]]; then
-            local shopt_save="$(shopt -p nullglob)"
+            local shopt_save
+            shopt_save="$(shopt -p nullglob)"
             shopt -s nullglob
             local patches=( "${dir}"/*.patch "${dir}"/*.diff )
             eval "${shopt_save}"
@@ -85,7 +89,8 @@ _apply_profile_patches() {
 }
 
 _source_profile_package_env() {
-    local profile_dir="$(dirname "${BASH_SOURCE[0]}")"
+    local profile_dir
+    profile_dir="$(dirname "${BASH_SOURCE[0]}")"
     local penv_target="${profile_dir}/package.env"
     local env_dir="${profile_dir}/env"
 
@@ -119,6 +124,7 @@ _source_profile_package_env() {
             [[ -z "${atom}" || -z "${env_names}" ]] && continue
 
             local atom_stripped="${atom#=}"
+            # shellcheck disable=SC2053
             if [[ "${cp}" == ${atom} || \
                   "${cps}" == ${atom} || \
                   "${cpv}" == ${atom_stripped} || \
@@ -127,6 +133,7 @@ _source_profile_package_env() {
                 for env_name in ${env_names}; do
                     local env_path="${env_dir}/${env_name}"
                     if [[ -f "${env_path}" ]]; then
+                        # shellcheck disable=SC1090
                         source "${env_path}"
                     fi
                 done
@@ -145,11 +152,13 @@ post_src_prepare() {
     _apply_profile_patches
 
     if [[ "${CATEGORY}/${PN}" == "sys-kernel/gentoo-kernel" ]]; then
-        local profile_dir="$(dirname "${BASH_SOURCE[0]}")"
+        local profile_dir
+        profile_dir="$(dirname "${BASH_SOURCE[0]}")"
         local config_dir="${profile_dir}/kernel-config.d"
 
         if [[ -d "${config_dir}" ]]; then
-            local shopt_save="$(shopt -p nullglob)"
+            local shopt_save
+            shopt_save="$(shopt -p nullglob)"
             shopt -s nullglob
             local snippets=( "${config_dir}"/*.config )
             eval "${shopt_save}"

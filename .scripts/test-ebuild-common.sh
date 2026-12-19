@@ -129,7 +129,8 @@ if failed_dist="$(
     dist_manifest_entry "https://example.invalid/fail.tar.gz" \
         "${tmp_dir}/missing.tar.gz" "fail.tar.gz"
 )" 2>/dev/null; then
-    echo "FAIL: dist_manifest_entry should fail when net_curl fails (got: ${failed_dist})." >&2
+    echo "FAIL: dist_manifest_entry should fail when net_curl fails" \
+        "(got: ${failed_dist})." >&2
     exit 1
 fi
 
@@ -225,7 +226,8 @@ SRC_URI="
 "
 src_install() { :; }
 EOF
-printf 'DIST google-chrome-stable_130.0.0.1-1_amd64.deb 1 BLAKE2B aa SHA512 bb\n' \
+printf 'DIST %s 1 BLAKE2B aa SHA512 bb\n' \
+    "google-chrome-stable_130.0.0.1-1_amd64.deb" \
     > "${chrome_upstream}/Manifest"
 printf 'DIST libwidevinecdm.so 10 BLAKE2B 11 SHA512 22\n' \
     > "${chrome_overlay}/Manifest"
