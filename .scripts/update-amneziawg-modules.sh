@@ -12,6 +12,8 @@ UPSTREAM_REPO="https://github.com/amnezia-vpn/amneziawg-linux-kernel-module"
 source "${SCRIPT_DIR}/lib-net.sh"
 # shellcheck source=.scripts/ebuild-common.sh
 source "${SCRIPT_DIR}/ebuild-common.sh"
+# shellcheck source=.scripts/lib-pr-branch.sh
+source "${SCRIPT_DIR}/lib-pr-branch.sh"
 
 # 1. Determine target tag and Gentoo version
 TARGET_TAG="${1:-}"
@@ -53,6 +55,12 @@ TARGET_EBUILD="${OVERLAY_DIR}/amneziawg-modules-${TARGET_VER}.ebuild"
 if ebuild_is_up_to_date "${OVERLAY_DIR}" "amneziawg-modules" \
     "${TARGET_VER}"; then
     echo "AmneziaWG modules is up to date (${TARGET_VER})."
+    exit 0
+fi
+if [[ -n "${PR_BRANCH:-}" ]] && pr_branch_has_ebuild_version \
+    "${REPO_ROOT}" "${PR_BRANCH}" "net-vpn/amneziawg-modules" \
+    "amneziawg-modules" "${TARGET_VER}"; then
+    echo "AmneziaWG modules is already up to date on origin/${PR_BRANCH#origin/} (${TARGET_VER})."
     exit 0
 fi
 

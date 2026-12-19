@@ -10,6 +10,8 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 source "${SCRIPT_DIR}/lib-net.sh"
 # shellcheck source=.scripts/ebuild-common.sh
 source "${SCRIPT_DIR}/ebuild-common.sh"
+# shellcheck source=.scripts/lib-pr-branch.sh
+source "${SCRIPT_DIR}/lib-pr-branch.sh"
 
 TARGET_PKG="${1:-all}"
 TARGET_TAG="${2:-}"
@@ -55,6 +57,12 @@ update_pkg() {
     local target_ebuild="${overlay_dir}/${pkg_name}-${ver}.ebuild"
     if ebuild_is_up_to_date "${overlay_dir}" "${pkg_name}" "${ver}"; then
         echo "${pkg_name} is up to date (${ver})."
+        return 0
+    fi
+    if [[ -n "${PR_BRANCH:-}" ]] && pr_branch_has_ebuild_version \
+        "${REPO_ROOT}" "${PR_BRANCH}" "games-util/${pkg_name}" \
+        "${pkg_name}" "${ver}"; then
+        echo "${pkg_name} is already up to date on origin/${PR_BRANCH#origin/} (${ver})."
         return 0
     fi
 

@@ -1,0 +1,146 @@
+# shellcheck shell=bash
+# Shared helpers to inspect remote auto-update PR branches before downloads.
+
+_pr_branch_normalize() {
+    local branch="${1}"
+
+    branch="${branch#refs/heads/}"
+    branch="${branch#origin/}"
+    printf '%s\n' "${branch}"
+}
+
+_pr_branch_git() {
+    local repo_root="${1}"
+    shift
+
+    if [[ -n "${GH_TOKEN:-}" ]]; then
+        local server_url="${GITHUB_SERVER_URL:-https://github.com}"
+        server_url="${server_url%/}"
+        local basic_auth
+        basic_auth="$(
+            printf 'x-access-token:%s' "${GH_TOKEN}" | base64 --wrap=0
+        )"
+        LC_ALL=C \
+        GIT_TERMINAL_PROMPT=0 \
+        GIT_CONFIG_COUNT=1 \
+        GIT_CONFIG_KEY_0="http.${server_url}/.extraheader" \
+        GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic_auth}" \
+            git -C "${repo_root}" "${@}"
+    else
+        LC_ALL=C GIT_TERMINAL_PROMPT=0 git -C "${repo_root}" "${@}"
+    fi
+}
+
+pr_branch_fetch() {
+    local repo_root="${1}"
+    local raw_branch="${2}"
+    local pr_branch
+    local remote_ref
+    local fetch_err
+    local rc=0
+
+    pr_branch="$(_pr_branch_normalize "${raw_branch}")"
+    if [[ -z "${pr_branch}" ]]; then
+        return 1
+    fi
+
+    if ! git -C "${repo_root}" rev-parse --is-inside-work-tree \
+        >/dev/null 2>&1 ||
+        ! git -C "${repo_root}" remote get-url origin >/dev/null 2>&1; then
+        printf 'Warning: origin remote unavailable for %s; ' "${pr_branch}" >&2
+        printf 'falling back to main-only check.\n' >&2
+        return 1
+    fi
+
+    remote_ref="refs/remotes/origin/${pr_branch}"
+    fetch_err="$(
+        _pr_branch_git "${repo_root}" fetch \
+            --depth=1 \
+            --no-tags \
+            --filter=blob:none \
+            --quiet \
+            origin \
+            "+refs/heads/${pr_branch}:${remote_ref}" 2>&1
+    )" || rc="${?}"
+
+    if (( rc != 0 )); then
+        if [[ "${fetch_err}" == *"couldn't find remote ref"* ]]; then
+            return 1
+        fi
+        printf 'Warning: failed to fetch origin/%s (exit %d); ' \
+            "${pr_branch}" "${rc}" >&2
+        printf 'falling back to main-only check.\n' >&2
+        return 1
+    fi
+
+    return 0
+}
+
+pr_branch_list_ebuilds() {
+    local repo_root="${1}"
+    local raw_branch="${2}"
+    local target_dir="${3#./}"
+    local pkg_prefix="${4:-}"
+    local pr_branch
+    local remote_ref
+    local path
+    local name
+
+    target_dir="${target_dir%/}"
+    pr_branch="$(_pr_branch_normalize "${raw_branch}")"
+    if [[ -z "${pr_branch}" || -z "${target_dir}" ]]; then
+        return 1
+    fi
+
+    pr_branch_fetch "${repo_root}" "${pr_branch}" || return 1
+
+    remote_ref="refs/remotes/origin/${pr_branch}"
+    {
+        while IFS= read -r path; do
+            [[ -z "${path}" ]] && continue
+            name="${path##*/}"
+            [[ "${name}" == *.ebuild ]] || continue
+            if [[ -n "${pkg_prefix}" && "${name}" != "${pkg_prefix}"-*.ebuild ]]; then
+                continue
+            fi
+            printf '%s\n' "${name}"
+        done < <(
+            git -C "${repo_root}" ls-tree --name-only \
+                "${remote_ref}" -- "${target_dir}/"
+        )
+    } | LC_ALL=C sort
+}
+
+pr_branch_has_ebuild_version() {
+    local repo_root="${1}"
+    local raw_branch="${2}"
+    local target_dir="${3}"
+    local pkg_name="${4}"
+    local target_ver="${5}"
+    local ebuilds
+    local exact="${pkg_name}-${target_ver}.ebuild"
+    local rev_prefix="${pkg_name}-${target_ver}-r"
+    local ebuild
+    local rev
+
+    ebuilds="$(
+        pr_branch_list_ebuilds \
+            "${repo_root}" "${raw_branch}" "${target_dir}" "${pkg_name}"
+    )" || return 1
+
+    while IFS= read -r ebuild; do
+        [[ -z "${ebuild}" ]] && continue
+        if [[ "${ebuild}" == "${exact}" ]]; then
+            return 0
+        fi
+        if [[ "${ebuild}" == "${rev_prefix}"*.ebuild ]]; then
+            rev="${ebuild#"${rev_prefix}"}"
+            rev="${rev%.ebuild}"
+            if [[ "${rev}" =~ ^[0-9]+$ ]]; then
+                return 0
+            fi
+        fi
+    done <<< "${ebuilds}"
+
+    return 1
+}
