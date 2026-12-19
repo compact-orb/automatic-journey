@@ -80,25 +80,123 @@ jobs:
           mkdir --parents ~/.gnupg && chmod 700 ~/.gnupg
           gpg --import .github/keys/gentoo-release.asc
 
-      - name: Fetch gentoo-mirror/gentoo (Shallow & Sparse)
+      - name: Clone gentoo-mirror/gentoo Commit
         if: steps.check-upstream.outputs.should_update == 'true'
         run: |
           git clone \
             --depth=1 \
-            --filter=blob:none \
+            --filter=tree:0 \
             --no-checkout \
-            --sparse \
             https://github.com/gentoo-mirror/gentoo.git \
             /tmp/gentoo-mirror
-          cd /tmp/gentoo-mirror
-          git sparse-checkout set www-client/google-chrome
-          git checkout
 
       - name: Verify Upstream PGP Signature
         if: steps.check-upstream.outputs.should_update == 'true'
         run: |
           cd /tmp/gentoo-mirror
           git verify-commit HEAD
+
+      - name: Fetch Verified Chrome Tree
+        if: steps.check-upstream.outputs.should_update == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          fallback_sparse_clone() {
+            echo "Warning: GitHub API request failed; falling back to sparse-checkout clone." >&2
+            cd /tmp
+            rm --force --recursive /tmp/gentoo-mirror
+            git clone \
+              --depth=1 \
+              --filter=blob:none \
+              --no-checkout \
+              --sparse \
+              https://github.com/gentoo-mirror/gentoo.git \
+              /tmp/gentoo-mirror
+            cd /tmp/gentoo-mirror
+            git sparse-checkout set www-client/google-chrome
+            git checkout
+            git verify-commit HEAD
+          }
+
+          verify_git="$(mktemp --directory)"
+          trap 'rm --force --recursive "${verify_git}"' EXIT
+          git init --bare --quiet "${verify_git}"
+
+          resolve_verified_child_tree() {
+            local parent_oid="${1}"
+            local child_name="${2}"
+            local tree_json computed_oid child_oid
+
+            if ! tree_json="$(gh api "repos/gentoo-mirror/gentoo/git/trees/${parent_oid}")"; then
+              return 2
+            fi
+
+            if ! printf '%s' "${tree_json}" | jq --exit-status '.truncated == false and (.tree | type == "array")' >/dev/null; then
+              echo "Error: Tree ${parent_oid} response is truncated or malformed." >&2
+              return 1
+            fi
+
+            computed_oid="$(
+              printf '%s' "${tree_json}" |
+                jq --join-output '.tree[] | "\(.mode) \(.type) \(.sha)\t\(.path)\u0000"' |
+                GIT_DIR="${verify_git}" git mktree --missing -z
+            )"
+            if [[ "${computed_oid}" != "${parent_oid}" ]]; then
+              echo "Error: Tree hash mismatch for ${parent_oid} (got ${computed_oid})." >&2
+              return 1
+            fi
+
+            child_oid="$(
+              printf '%s' "${tree_json}" |
+                jq --raw-output --arg name "${child_name}" \
+                  '.tree[] | select(.path == $name and .type == "tree") | .sha' |
+                head --lines=1
+            )"
+            if [[ ! "${child_oid}" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "Error: Child tree '${child_name}' not found in ${parent_oid}." >&2
+              return 1
+            fi
+
+            printf '%s\n' "${child_oid}"
+          }
+
+          cd /tmp/gentoo-mirror
+
+          root_tree="$(git cat-file -p HEAD | awk '$1 == "tree" { print $2; exit }')"
+          if [[ ! "${root_tree}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Error: Failed to read root tree OID from HEAD." >&2
+            exit 1
+          fi
+
+          rc=0
+          www_client_tree="$(resolve_verified_child_tree "${root_tree}" "www-client")" || rc=$?
+          if (( rc == 2 )); then
+            fallback_sparse_clone
+            exit 0
+          elif (( rc != 0 )); then
+            exit "${rc}"
+          fi
+
+          rc=0
+          chrome_tree="$(resolve_verified_child_tree "${www_client_tree}" "google-chrome")" || rc=$?
+          if (( rc == 2 )); then
+            fallback_sparse_clone
+            exit 0
+          elif (( rc != 0 )); then
+            exit "${rc}"
+          fi
+
+          printf '%s\n' "${chrome_tree}" |
+            GIT_NO_LAZY_FETCH=1 git -c fetch.negotiationAlgorithm=noop fetch \
+              --no-tags \
+              --no-write-fetch-head \
+              --no-filter \
+              origin --stdin
+
+          mkdir --parents www-client/google-chrome
+          GIT_NO_LAZY_FETCH=1 git archive "${chrome_tree}" | tar -x -C www-client/google-chrome
 
       - name: Run Update Script
         if: steps.check-upstream.outputs.should_update == 'true'
