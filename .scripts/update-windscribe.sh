@@ -63,7 +63,7 @@ done
 
 # 4. Download release packages and write Manifest
 MANIFEST_FILE="${OVERLAY_DIR}/Manifest"
-> "${MANIFEST_FILE}"
+: > "${MANIFEST_FILE}"
 
 tmp_dir="$(mktemp --directory)"
 trap 'rm --force --recursive "${tmp_dir}"' EXIT
