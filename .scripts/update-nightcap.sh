@@ -8,30 +8,11 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 # shellcheck source=.scripts/lib-net.sh
 source "${SCRIPT_DIR}/lib-net.sh"
+# shellcheck source=.scripts/ebuild-common.sh
+source "${SCRIPT_DIR}/ebuild-common.sh"
 
 OVERLAY_DIR="${REPO_ROOT}/games-util/nightcap"
 UPSTREAM_REPO="https://github.com/CoderDayton/nightcap"
-
-resolve_tag_commit() {
-    local upstream_repo="${1}"
-    local tag="${2}"
-    local sha
-
-    sha="$(net_git_ls_remote --tags "${upstream_repo}.git" \
-        "refs/tags/${tag}" "refs/tags/${tag}^{}" |
-        awk -v ref="refs/tags/${tag}" '
-            $2 == ref "^{}" { peeled = $1 }
-            $2 == ref { direct = $1 }
-            END { print (peeled != "" ? peeled : direct) }
-        ')"
-
-    if [[ ! "${sha}" =~ ^[0-9a-f]{40}$ ]]; then
-        echo "Error: Could not resolve ${tag} to a commit SHA." >&2
-        exit 1
-    fi
-
-    printf '%s\n' "${sha}"
-}
 
 TARGET_TAG="${1:-}"
 
@@ -66,15 +47,11 @@ if [[ ! -e "${existing_ebuilds[0]}" ]]; then
     exit 1
 fi
 
-target_prefix="${OVERLAY_DIR}/nightcap-${TARGET_VER}"
-TARGET_EBUILD="${target_prefix}.ebuild"
-for ebuild in "${existing_ebuilds[@]}"; do
-    if [[ "${ebuild}" == "${TARGET_EBUILD}" ||
-        "${ebuild}" == "${target_prefix}"-r*.ebuild ]]; then
-        echo "Nightcap is up to date (${TARGET_VER})."
-        exit 0
-    fi
-done
+TARGET_EBUILD="${OVERLAY_DIR}/nightcap-${TARGET_VER}.ebuild"
+if ebuild_is_up_to_date "${OVERLAY_DIR}" "nightcap" "${TARGET_VER}"; then
+    echo "Nightcap is up to date (${TARGET_VER})."
+    exit 0
+fi
 
 COMMIT_SHA="$(resolve_tag_commit "${UPSTREAM_REPO}" "${FULL_TAG}")"
 echo "Resolved ${FULL_TAG} -> ${COMMIT_SHA}"
@@ -82,15 +59,7 @@ echo "Resolved ${FULL_TAG} -> ${COMMIT_SHA}"
 template_ebuild="${existing_ebuilds[0]}"
 echo "Creating ${TARGET_EBUILD} from ${template_ebuild}..."
 cp "${template_ebuild}" "${TARGET_EBUILD}"
-
-sed --expression="s/^EGIT_COMMIT=\".*\"/EGIT_COMMIT=\"${COMMIT_SHA}\"/" \
-    --in-place "${TARGET_EBUILD}"
-if ! grep --fixed-strings --quiet "EGIT_COMMIT=\"${COMMIT_SHA}\"" \
-    "${TARGET_EBUILD}"; then
-    echo "Error: Failed to pin EGIT_COMMIT in ${TARGET_EBUILD}." >&2
-    rm --force "${TARGET_EBUILD}"
-    exit 1
-fi
+pin_egit_commit "${TARGET_EBUILD}" "${COMMIT_SHA}"
 
 for old_ebuild in "${existing_ebuilds[@]}"; do
     echo "Removing old ebuild: $(basename "${old_ebuild}")"

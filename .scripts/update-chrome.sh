@@ -10,6 +10,8 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 # shellcheck source=.scripts/lib-net.sh
 source "${SCRIPT_DIR}/lib-net.sh"
+# shellcheck source=.scripts/ebuild-common.sh
+source "${SCRIPT_DIR}/ebuild-common.sh"
 
 DEFAULT_WV_URL="https://lively-flower-f91a.compact-orb.workers.dev/local/libwidevinecdm.so"
 
@@ -262,16 +264,10 @@ fi
 if [[ -z "${widevine_manifest_line}" ]]; then
     tmp_widevine="${tmp_dir}/libwidevinecdm.so"
     echo "Downloading ${WIDEVINE_URL} to compute checksums..."
-    net_curl \
-        --location \
-        --output "${tmp_widevine}" \
-        "${WIDEVINE_URL}"
-
-    wv_size=$(stat --format=%s "${tmp_widevine}")
-    wv_b2=$(b2sum "${tmp_widevine}" | awk '{print $1}')
-    wv_sha512=$(sha512sum "${tmp_widevine}" | awk '{print $1}')
-
-    widevine_manifest_line="DIST libwidevinecdm.so ${wv_size} BLAKE2B ${wv_b2} SHA512 ${wv_sha512}"
+    widevine_manifest_line="$(
+        dist_manifest_entry "${WIDEVINE_URL}" "${tmp_widevine}" \
+            "libwidevinecdm.so"
+    )"
 fi
 
 # 6. Build and validate final Manifest in staging directory

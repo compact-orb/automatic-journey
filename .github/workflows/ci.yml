@@ -42,6 +42,9 @@ jobs:
           shellcheck --severity=warning "${scripts[@]}"
           echo "Checked ${#scripts[@]} shell scripts."
 
+      - name: Run Helper Self-Check
+        run: ./.scripts/test-ebuild-common.sh
+
       - name: Validate Workflow YAML
         run: |
           python3 - <<'EOF'

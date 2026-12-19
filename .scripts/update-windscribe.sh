@@ -9,6 +9,8 @@ OVERLAY_DIR="${REPO_ROOT}/net-vpn/windscribe-bin"
 
 # shellcheck source=.scripts/lib-net.sh
 source "${SCRIPT_DIR}/lib-net.sh"
+# shellcheck source=.scripts/ebuild-common.sh
+source "${SCRIPT_DIR}/ebuild-common.sh"
 
 # 1. Determine target version
 TARGET_VER="${1:-}"
@@ -44,17 +46,17 @@ fi
 
 echo "Target version: ${TARGET_VER}"
 
-TARGET_EBUILD="${OVERLAY_DIR}/windscribe-bin-${TARGET_VER}.ebuild"
-if [[ -f "${TARGET_EBUILD}" ]]; then
-    echo "Windscribe is already up to date (${TARGET_VER})."
-    exit 0
-fi
-
-# 2. Find template ebuild
+# 2. Check existing ebuilds and find template
 existing_ebuilds=("${OVERLAY_DIR}"/windscribe-bin-*.ebuild)
 if [[ ! -e "${existing_ebuilds[0]}" ]]; then
     echo "Error: No template ebuild found in ${OVERLAY_DIR}" >&2
     exit 1
+fi
+
+TARGET_EBUILD="${OVERLAY_DIR}/windscribe-bin-${TARGET_VER}.ebuild"
+if ebuild_is_up_to_date "${OVERLAY_DIR}" "windscribe-bin" "${TARGET_VER}"; then
+    echo "Windscribe is already up to date (${TARGET_VER})."
+    exit 0
 fi
 template_ebuild="${existing_ebuilds[0]}"
 
@@ -75,16 +77,7 @@ for arch in "${ARCHES[@]}"; do
     deb_path="${tmp_dir}/${deb_name}"
 
     echo "Downloading ${deb_name} to compute checksums..."
-    net_curl \
-        --location \
-        --output "${deb_path}" \
-        "${deb_url}"
-
-    size=$(stat --format=%s "${deb_path}")
-    b2=$(b2sum "${deb_path}" | awk '{print $1}')
-    sha512=$(sha512sum "${deb_path}" | awk '{print $1}')
-
-    echo "DIST ${deb_name} ${size} BLAKE2B ${b2} SHA512 ${sha512}" \
+    dist_manifest_entry "${deb_url}" "${deb_path}" "${deb_name}" \
         >> "${staged_manifest}"
 done
 
