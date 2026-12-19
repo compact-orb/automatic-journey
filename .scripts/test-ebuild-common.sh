@@ -124,6 +124,15 @@ expected_dist="DIST sample-1.0.tar.gz ${expected_size}"
 expected_dist+=" BLAKE2B ${expected_b2} SHA512 ${expected_sha512}"
 assert_eq "${expected_dist}" "${actual_dist}" "dist_manifest_entry"
 
+if failed_dist="$(
+    net_curl() { return 1; }
+    dist_manifest_entry "https://example.invalid/fail.tar.gz" \
+        "${tmp_dir}/missing.tar.gz" "fail.tar.gz"
+)" 2>/dev/null; then
+    echo "FAIL: dist_manifest_entry should fail when net_curl fails (got: ${failed_dist})." >&2
+    exit 1
+fi
+
 # 5. Test version extraction on standard and revisioned ebuild paths
 extract_version() {
     local target="${1%/}"
@@ -168,5 +177,68 @@ if [[ ! -f "${rev_ebuild}" ]]; then
     echo "FAIL: update-windscribe.sh removed existing -r1 ebuild." >&2
     exit 1
 fi
+
+# 7. Test net_curl passes HTTPS-only, redirect, TLS, and timeout flags to curl
+captured_args="$(
+    # shellcheck source=.scripts/lib-net.sh
+    source "${SCRIPT_DIR}/lib-net.sh"
+    curl() {
+        printf '%s\n' "${@}"
+    }
+    net_curl --location "https://example.invalid/file"
+)"
+for required_flag in \
+    "--connect-timeout" \
+    "--max-time" \
+    "--proto" \
+    "=https" \
+    "--proto-redir" \
+    "--tlsv1.2"; do
+    if ! grep --fixed-strings --line-regexp --quiet -- "${required_flag}" \
+        <<< "${captured_args}"; then
+        echo "FAIL: net_curl missing expected flag: ${required_flag}" >&2
+        exit 1
+    fi
+done
+
+# 8. Test net_curl rejects plain http:// URLs locally without network calls
+if (
+    # shellcheck source=.scripts/lib-net.sh
+    source "${SCRIPT_DIR}/lib-net.sh"
+    NET_CURL_RETRIES=0 net_curl "http://127.0.0.1:1/insecure" \
+        >/dev/null 2>&1
+); then
+    echo "FAIL: net_curl should reject plain http:// URLs." >&2
+    exit 1
+fi
+
+# 9. Test update-chrome.sh rejects plain http:// WIDEVINE_URL immediately
+chrome_upstream="${tmp_dir}/chrome-upstream"
+chrome_overlay="${tmp_dir}/chrome-overlay"
+mkdir --parents "${chrome_upstream}" "${chrome_overlay}"
+cat > "${chrome_upstream}/google-chrome-130.0.0.1.ebuild" << 'EOF'
+EAPI=8
+KEYWORDS="-* amd64"
+SRC_URI="
+	https://dl.google.com/linux/chrome/deb/pool/main/g/${MY_PN}/${MY_P}_amd64.deb
+"
+src_install() { :; }
+EOF
+printf 'DIST google-chrome-stable_130.0.0.1-1_amd64.deb 1 BLAKE2B aa SHA512 bb\n' \
+    > "${chrome_upstream}/Manifest"
+printf 'DIST libwidevinecdm.so 10 BLAKE2B 11 SHA512 22\n' \
+    > "${chrome_overlay}/Manifest"
+before_manifest="$(cat "${chrome_overlay}/Manifest")"
+
+if bash "${SCRIPT_DIR}/update-chrome.sh" \
+    --refresh-widevine \
+    "${chrome_upstream}" \
+    "${chrome_overlay}" \
+    "http://127.0.0.1:1/libwidevinecdm.so" >/dev/null 2>&1; then
+    echo "FAIL: update-chrome.sh should reject plain http:// WIDEVINE_URL." >&2
+    exit 1
+fi
+assert_eq "${before_manifest}" "$(cat "${chrome_overlay}/Manifest")" \
+    "update-chrome.sh Manifest unchanged on http:// URL"
 
 echo "All ebuild-common self-checks passed."

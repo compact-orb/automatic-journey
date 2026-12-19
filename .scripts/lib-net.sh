@@ -6,11 +6,14 @@ net_curl() {
         --connect-timeout "${NET_CONNECT_TIMEOUT:-15}" \
         --fail \
         --max-time "${NET_MAX_TIME:-120}" \
+        --proto '=https' \
+        --proto-redir '=https' \
         --retry "${NET_CURL_RETRIES:-4}" \
         --retry-all-errors \
         --retry-delay "${NET_RETRY_DELAY:-2}" \
         --show-error \
         --silent \
+        --tlsv1.2 \
         "${@}"
 }
 

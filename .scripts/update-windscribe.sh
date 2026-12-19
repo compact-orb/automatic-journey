@@ -25,7 +25,8 @@ if [[ -z "${TARGET_VER}" ]]; then
     if [[ -n "${GH_TOKEN:-}" ]]; then
         curl_args+=(--header "Authorization: Bearer ${GH_TOKEN}")
     fi
-    release_json="$(net_curl "${curl_args[@]}" "${api_url}")"
+    release_json="$(NET_MAX_TIME="${NET_MAX_TIME:-30}" \
+        net_curl "${curl_args[@]}" "${api_url}")"
     TARGET_VER="$(python3 -c \
         'import json, sys; print(json.load(sys.stdin).get("tag_name", ""))' \
         <<< "${release_json}")"
