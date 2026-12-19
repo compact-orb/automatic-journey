@@ -23,13 +23,27 @@ Options:
 EOF
 }
 
+require_option_value() {
+    local option="${1}"
+    local arg_count="${2}"
+    local value="${3:-}"
+
+    if (( arg_count < 2 )) || [[ -z "${value}" ]]; then
+        printf 'Error: Option %s requires a value.\n' "${option}" >&2
+        usage >&2
+        exit 1
+    fi
+}
+
 while (( ${#} > 0 )); do
     case "${1}" in
         --base)
+            require_option_value "${1}" "${#}" "${2:-}"
             BASE_BRANCH="${2}"
             shift 2
             ;;
         --branch)
+            require_option_value "${1}" "${#}" "${2:-}"
             PR_BRANCH="${2}"
             shift 2
             ;;
@@ -38,10 +52,12 @@ while (( ${#} > 0 )); do
             exit 0
             ;;
         --message)
+            require_option_value "${1}" "${#}" "${2:-}"
             COMMIT_MSG="${2}"
             shift 2
             ;;
         --target)
+            require_option_value "${1}" "${#}" "${2:-}"
             TARGET_DIR="${2%/}"
             shift 2
             ;;
