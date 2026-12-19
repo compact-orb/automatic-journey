@@ -184,6 +184,96 @@ EOF
         "github-pr.sh invokes gh pr create"
 }
 
+test_github_pr_ephemeral_git_auth() {
+    local work="${tmp_dir}/pr-ephemeral-auth"
+    local origin_dir="${work}/origin.git"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local git_auth_log="${work}/git-auth.log"
+    local token="ghs_test_ephemeral_token_value"
+    local expected_b64
+    local output
+
+    expected_b64="$(printf 'x-access-token:%s' "${token}" | base64 --wrap=0)"
+
+    mkdir --parents "${origin_dir}" "${bin_dir}"
+    git -C "${origin_dir}" init --bare --initial-branch=main --quiet
+    init_test_repo "${repo_dir}"
+    mkdir --parents "${repo_dir}/net-vpn/windscribe-bin"
+    printf 'EAPI=8\n' \
+        > "${repo_dir}/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="initial" --quiet
+    git -C "${repo_dir}" remote add origin "${origin_dir}"
+    git -C "${repo_dir}" push --quiet origin main
+
+    printf 'EAPI=8\n# updated with auth\n' \
+        > "${repo_dir}/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+
+    cat << 'EOF' > "${bin_dir}/gh"
+#!/usr/bin/env bash
+set -euo pipefail
+exit 0
+EOF
+    chmod +x "${bin_dir}/gh"
+
+    cat << EOF > "${bin_dir}/git"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "fetch" || "\${1:-}" == "push" ]]; then
+    printf '%s|prompt=%s|count=%s|key=%s|val=%s\n' \
+        "\${1}" \
+        "\${GIT_TERMINAL_PROMPT:-}" \
+        "\${GIT_CONFIG_COUNT:-}" \
+        "\${GIT_CONFIG_KEY_0:-}" \
+        "\${GIT_CONFIG_VALUE_0:-}" >> "\${GIT_AUTH_LOG}"
+fi
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${bin_dir}/git"
+
+    output="$(
+        cd "${repo_dir}"
+        GH_TOKEN="${token}" \
+        GIT_AUTH_LOG="${git_auth_log}" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        PATH="${bin_dir}:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/windscribe-bin" \
+                --message "net-vpn/windscribe-bin: update to 1.0.0" \
+                --target "net-vpn/windscribe-bin" 2>&1
+    )"
+
+    local auth_log_contents
+    auth_log_contents="$(cat "${git_auth_log}")"
+    local expected_fetch="fetch|prompt=0|count=1|"
+    expected_fetch+="key=http.https://github.com/.extraheader|"
+    expected_fetch+="val=AUTHORIZATION: basic ${expected_b64}"
+    local expected_push="push|prompt=0|count=1|"
+    expected_push+="key=http.https://github.com/.extraheader|"
+    expected_push+="val=AUTHORIZATION: basic ${expected_b64}"
+
+    assert_contains "${auth_log_contents}" "${expected_fetch}" \
+        "github-pr.sh passes ephemeral auth to git fetch"
+    assert_contains "${auth_log_contents}" "${expected_push}" \
+        "github-pr.sh passes ephemeral auth to git push"
+
+    local git_config_contents
+    git_config_contents="$(cat "${repo_dir}/.git/config")"
+    assert_not_contains "${git_config_contents}" "extraheader" \
+        ".git/config must not persist extraheader"
+    assert_not_contains "${git_config_contents}" "${token}" \
+        ".git/config must not persist GH_TOKEN"
+    assert_not_contains "${git_config_contents}" "${expected_b64}" \
+        ".git/config must not persist base64 auth"
+
+    assert_not_contains "${output}" "${token}" \
+        "github-pr.sh output must not log GH_TOKEN"
+    assert_not_contains "${output}" "${expected_b64}" \
+        "github-pr.sh output must not log base64 auth"
+}
+
 test_github_commit_verified_upstream() {
     local work="${tmp_dir}/commit-test"
     local repo_dir="${work}/repo"
@@ -475,6 +565,7 @@ EOF
 test_syntax_all_scripts
 test_github_pr_missing_option_values
 test_github_pr_protected_branch_and_happy_path
+test_github_pr_ephemeral_git_auth
 test_github_commit_verified_upstream
 test_windscribe_atomicity_and_happy_path
 test_amneziawg_atomicity_and_happy_path
