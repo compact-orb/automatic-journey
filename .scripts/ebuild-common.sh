@@ -70,11 +70,11 @@ dist_manifest_entry() {
     net_curl \
         --location \
         --output "${output_path}" \
-        "${url}"
+        "${url}" || return
 
-    size="$(stat --format=%s "${output_path}")"
-    b2="$(b2sum "${output_path}" | awk '{print $1}')"
-    sha512="$(sha512sum "${output_path}" | awk '{print $1}')"
+    size="$(stat --format=%s "${output_path}")" || return
+    b2="$(b2sum "${output_path}" | awk '{print $1}')" || return
+    sha512="$(sha512sum "${output_path}" | awk '{print $1}')" || return
 
     printf 'DIST %s %s BLAKE2B %s SHA512 %s\n' \
         "${dist_name}" "${size}" "${b2}" "${sha512}"

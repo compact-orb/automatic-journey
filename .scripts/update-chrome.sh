@@ -44,6 +44,11 @@ UPSTREAM_DIR="${POSITIONAL_ARGS[0]:-/tmp/gentoo-mirror/www-client/google-chrome}
 OVERLAY_DIR="${POSITIONAL_ARGS[1]:-${REPO_ROOT}/www-client/google-chrome}"
 WIDEVINE_URL="${POSITIONAL_ARGS[2]:-${DEFAULT_WV_URL}}"
 
+if [[ "${WIDEVINE_URL}" != https://* ]]; then
+    echo "Error: WIDEVINE_URL must use https://: ${WIDEVINE_URL}" >&2
+    exit 1
+fi
+
 upstream_ebuilds=("${UPSTREAM_DIR}"/google-chrome-*.ebuild)
 if (( ${#upstream_ebuilds[@]} == 0 )); then
     echo "Error: No upstream google-chrome ebuilds in ${UPSTREAM_DIR}" >&2
@@ -233,8 +238,8 @@ if (( REFRESH_WIDEVINE == 0 )) && [[ -n "${existing_widevine_line}" ]]; then
     recorded_wv_size="$(awk '{print $3}' <<< "${existing_widevine_line}")"
     if [[ "${recorded_wv_size}" =~ ^[0-9]+$ ]]; then
         remote_wv_size=""
-        if head_headers="$(net_curl --head --location "${WIDEVINE_URL}" \
-            2>/dev/null)"; then
+        if head_headers="$(NET_MAX_TIME="${NET_MAX_TIME:-30}" \
+            net_curl --head --location "${WIDEVINE_URL}" 2>/dev/null)"; then
             remote_wv_size="$(
                 printf '%s\n' "${head_headers}" |
                     tr --delete '\r' |
