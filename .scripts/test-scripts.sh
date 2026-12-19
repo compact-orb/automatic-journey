@@ -342,6 +342,7 @@ setup_mock_updater_repo() {
     mkdir --parents "${dest}/.scripts"
     cp "${SCRIPT_DIR}/lib-net.sh" \
         "${SCRIPT_DIR}/ebuild-common.sh" \
+        "${SCRIPT_DIR}/lib-pr-branch.sh" \
         "${SCRIPT_DIR}/${updater}" \
         "${dest}/.scripts/"
 }
@@ -562,6 +563,369 @@ EOF
     fi
 }
 
+test_pr_branch_helper() {
+    local work="${tmp_dir}/pr-branch-helper"
+    local origin_dir="${work}/origin.git"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local git_auth_log="${work}/git-auth.log"
+    local token="ghs_test_pr_helper_token"
+    local expected_b64
+    local output
+    local err_output
+    local rc=0
+
+    expected_b64="$(printf 'x-access-token:%s' "${token}" | base64 --wrap=0)"
+
+    mkdir --parents "${origin_dir}" "${bin_dir}"
+    git -C "${origin_dir}" init --bare --initial-branch=main --quiet
+    init_test_repo "${repo_dir}"
+    mkdir --parents "${repo_dir}/www-client/google-chrome"
+    printf 'EAPI=8\n' \
+        > "${repo_dir}/www-client/google-chrome/google-chrome-130.0.0.1.ebuild"
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="initial" --quiet
+    git -C "${repo_dir}" remote add origin "${origin_dir}"
+    git -C "${repo_dir}" push --quiet origin main
+
+    git -C "${repo_dir}" checkout --quiet -b "auto-update/google-chrome"
+    rm --force "${repo_dir}/www-client/google-chrome/google-chrome-130.0.0.1.ebuild"
+    printf 'EAPI=8\n' \
+        > "${repo_dir}/www-client/google-chrome/google-chrome-131.0.0.2.ebuild"
+    printf 'EAPI=8\n' \
+        > "${repo_dir}/www-client/google-chrome/google-chrome-131.0.0.1-r1.ebuild"
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="pr update" --quiet
+    git -C "${repo_dir}" push --quiet origin "auto-update/google-chrome"
+    git -C "${repo_dir}" checkout --quiet main
+    git -C "${repo_dir}" branch -D "auto-update/google-chrome" >/dev/null
+
+    # shellcheck source=.scripts/lib-pr-branch.sh
+    source "${SCRIPT_DIR}/lib-pr-branch.sh"
+
+    # Existing PR branch lists sorted ebuilds and matches exact and -rN
+    output="$(
+        pr_branch_list_ebuilds "${repo_dir}" "auto-update/google-chrome" \
+            "www-client/google-chrome" "google-chrome"
+    )"
+    local expected_list
+    expected_list="$(printf '%s\n%s' \
+        "google-chrome-131.0.0.1-r1.ebuild" \
+        "google-chrome-131.0.0.2.ebuild")"
+    assert_eq "${expected_list}" "${output}" "pr_branch_list_ebuilds sorted"
+
+    if ! pr_branch_has_ebuild_version "${repo_dir}" \
+        "auto-update/google-chrome" "www-client/google-chrome" \
+        "google-chrome" "131.0.0.2"; then
+        fail "pr_branch_has_ebuild_version should match exact version"
+    fi
+    if ! pr_branch_has_ebuild_version "${repo_dir}" \
+        "origin/auto-update/google-chrome" "www-client/google-chrome" \
+        "google-chrome" "131.0.0.1"; then
+        fail "pr_branch_has_ebuild_version should match -r1 revision"
+    fi
+    if pr_branch_has_ebuild_version "${repo_dir}" \
+        "auto-update/google-chrome" "www-client/google-chrome" \
+        "google-chrome" "131.0.0.3"; then
+        fail "pr_branch_has_ebuild_version should not match newer version"
+    fi
+
+    # Missing PR branch returns non-zero cleanly with no warning
+    rc=0
+    err_output="$(
+        pr_branch_list_ebuilds "${repo_dir}" "auto-update/nonexistent" \
+            "www-client/google-chrome" "google-chrome" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "missing PR branch returns 1"
+    assert_eq "" "${err_output}" "missing PR branch logs no warning"
+
+    # Ephemeral GH_TOKEN auth is passed and not persisted
+    cat << EOF > "${bin_dir}/git"
+#!/usr/bin/env bash
+set -euo pipefail
+for arg in "\${@}"; do
+    if [[ "\${arg}" == "fetch" ]]; then
+        printf 'fetch|prompt=%s|count=%s|key=%s|val=%s\n' \
+            "\${GIT_TERMINAL_PROMPT:-}" \
+            "\${GIT_CONFIG_COUNT:-}" \
+            "\${GIT_CONFIG_KEY_0:-}" \
+            "\${GIT_CONFIG_VALUE_0:-}" >> "\${GIT_AUTH_LOG}"
+        break
+    fi
+done
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${bin_dir}/git"
+
+    GH_TOKEN="${token}" \
+    GIT_AUTH_LOG="${git_auth_log}" \
+    PATH="${bin_dir}:${PATH}" \
+        pr_branch_fetch "${repo_dir}" "auto-update/google-chrome"
+
+    local auth_log_contents
+    auth_log_contents="$(cat "${git_auth_log}")"
+    local expected_fetch="fetch|prompt=0|count=1|"
+    expected_fetch+="key=http.https://github.com/.extraheader|"
+    expected_fetch+="val=AUTHORIZATION: basic ${expected_b64}"
+    assert_contains "${auth_log_contents}" "${expected_fetch}" \
+        "pr_branch_fetch passes ephemeral auth"
+    assert_not_contains "$(cat "${repo_dir}/.git/config")" "${token}" \
+        "pr_branch_fetch must not persist GH_TOKEN"
+
+    # Fetch error (broken remote) logs warning and fails open
+    git -C "${repo_dir}" remote set-url origin "file://${work}/missing.git"
+    rc=0
+    err_output="$(
+        pr_branch_fetch "${repo_dir}" "auto-update/google-chrome" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "fetch error fails open with rc 1"
+    assert_contains "${err_output}" "Warning:" \
+        "fetch error logs warning"
+}
+
+test_pr_branch_skip_windscribe_and_amneziawg() {
+    local work="${tmp_dir}/pr-skip-downloads"
+    local origin_dir="${work}/origin.git"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local fixtures_dir="${work}/fixtures"
+    local curl_log="${work}/curl.log"
+    local output
+
+    mkdir --parents "${origin_dir}" "${bin_dir}" "${fixtures_dir}"
+    git -C "${origin_dir}" init --bare --initial-branch=main --quiet
+    init_test_repo "${repo_dir}"
+    setup_mock_updater_repo "${repo_dir}" "update-windscribe.sh"
+    cp "${SCRIPT_DIR}/update-amneziawg-modules.sh" "${repo_dir}/.scripts/"
+
+    mkdir --parents \
+        "${repo_dir}/net-vpn/windscribe-bin" \
+        "${repo_dir}/net-vpn/amneziawg-modules"
+    printf 'EAPI=8\n' \
+        > "${repo_dir}/net-vpn/windscribe-bin/windscribe-bin-2.25.0.ebuild"
+    printf 'DIST windscribe_2.25.0_amd64.deb 1 BLAKE2B aa SHA512 bb\n' \
+        > "${repo_dir}/net-vpn/windscribe-bin/Manifest"
+    printf 'EAPI=8\n' \
+        > "${repo_dir}/net-vpn/amneziawg-modules/amneziawg-modules-1.0.0.ebuild"
+    printf 'DIST amneziawg-modules-1.0.0.tar.gz 1 BLAKE2B aa SHA512 bb\n' \
+        > "${repo_dir}/net-vpn/amneziawg-modules/Manifest"
+
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="initial" --quiet
+    git -C "${repo_dir}" remote add origin "${origin_dir}"
+    git -C "${repo_dir}" push --quiet origin main
+
+    # Push open PR branch for windscribe-bin 2.25.8
+    git -C "${repo_dir}" checkout --quiet -b "auto-update/windscribe-bin"
+    rm --force "${repo_dir}/net-vpn/windscribe-bin/windscribe-bin-2.25.0.ebuild"
+    printf 'EAPI=8\n' \
+        > "${repo_dir}/net-vpn/windscribe-bin/windscribe-bin-2.25.8.ebuild"
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="windscribe 2.25.8" --quiet
+    git -C "${repo_dir}" push --quiet origin "auto-update/windscribe-bin"
+    git -C "${repo_dir}" checkout --quiet main
+    git -C "${repo_dir}" branch -D "auto-update/windscribe-bin" >/dev/null
+
+    # Push open PR branch for amneziawg-modules 2.0.0_p1
+    git -C "${repo_dir}" checkout --quiet -b "auto-update/amneziawg-modules"
+    rm --force "${repo_dir}/net-vpn/amneziawg-modules/amneziawg-modules-1.0.0.ebuild"
+    printf 'EAPI=8\n' \
+        > "${repo_dir}/net-vpn/amneziawg-modules/amneziawg-modules-2.0.0_p1.ebuild"
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="amneziawg 2.0.0_p1" --quiet
+    git -C "${repo_dir}" push --quiet origin "auto-update/amneziawg-modules"
+    git -C "${repo_dir}" checkout --quiet main
+    git -C "${repo_dir}" branch -D "auto-update/amneziawg-modules" >/dev/null
+
+    printf 'ws-amd64\n' > "${fixtures_dir}/windscribe_2.25.8_amd64.deb"
+    printf 'ws-arm64\n' > "${fixtures_dir}/windscribe_2.25.8_arm64.deb"
+    printf 'ws-amd64-new\n' > "${fixtures_dir}/windscribe_2.26.0_amd64.deb"
+    printf 'ws-arm64-new\n' > "${fixtures_dir}/windscribe_2.26.0_arm64.deb"
+    printf 'awg-tar\n' > "${fixtures_dir}/v2.0.0-1.tar.gz"
+
+    cat << 'EOF' > "${bin_dir}/curl"
+#!/usr/bin/env bash
+set -euo pipefail
+out=""
+url=""
+while (( ${#} > 0 )); do
+    case "${1}" in
+        --output)
+            out="${2}"
+            shift 2
+            ;;
+        --connect-timeout|--header|--max-time|--retry|--retry-delay|--proto|--proto-redir)
+            shift 2
+            ;;
+        -*)
+            shift
+            ;;
+        *)
+            url="${1}"
+            shift
+            ;;
+    esac
+done
+printf '%s\n' "${url}" >> "${CURL_LOG}"
+file_name="${url##*/}"
+cp "${FIXTURES_DIR}/${file_name}" "${out}"
+EOF
+    chmod +x "${bin_dir}/curl"
+
+    # Scheduled run with matching PR branch skips downloads for Windscribe
+    : > "${curl_log}"
+    output="$(
+        CURL_LOG="${curl_log}" \
+        FIXTURES_DIR="${fixtures_dir}" \
+        PR_BRANCH="auto-update/windscribe-bin" \
+        PATH="${bin_dir}:${PATH}" \
+            "${repo_dir}/.scripts/update-windscribe.sh" "2.25.8"
+    )"
+    assert_contains "${output}" "already up to date on origin/auto-update/windscribe-bin" \
+        "windscribe logs PR branch up-to-date"
+    assert_eq "" "$(cat "${curl_log}")" \
+        "windscribe skips all curl downloads when PR branch matches"
+
+    # Scheduled run with matching PR branch skips downloads for AmneziaWG
+    : > "${curl_log}"
+    output="$(
+        CURL_LOG="${curl_log}" \
+        FIXTURES_DIR="${fixtures_dir}" \
+        PR_BRANCH="auto-update/amneziawg-modules" \
+        PATH="${bin_dir}:${PATH}" \
+            "${repo_dir}/.scripts/update-amneziawg-modules.sh" "v2.0.0-1"
+    )"
+    assert_contains "${output}" "already up to date on origin/auto-update/amneziawg-modules" \
+        "amneziawg logs PR branch up-to-date"
+    assert_eq "" "$(cat "${curl_log}")" \
+        "amneziawg skips tarball download when PR branch matches"
+
+    # Newer upstream version than PR branch proceeds with full download
+    : > "${curl_log}"
+    CURL_LOG="${curl_log}" \
+    FIXTURES_DIR="${fixtures_dir}" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PR_BRANCH="auto-update/windscribe-bin" \
+    PATH="${bin_dir}:${PATH}" \
+        "${repo_dir}/.scripts/update-windscribe.sh" "2.26.0" >/dev/null
+    assert_contains "$(cat "${curl_log}")" "windscribe_2.26.0_amd64.deb" \
+        "newer upstream version downloads amd64 deb"
+    assert_contains "$(cat "${curl_log}")" "windscribe_2.26.0_arm64.deb" \
+        "newer upstream version downloads arm64 deb"
+    if [[ ! -f "${repo_dir}/net-vpn/windscribe-bin/windscribe-bin-2.26.0.ebuild" ]]; then
+        fail "newer upstream version did not create 2.26.0 ebuild"
+    fi
+
+    # Reset working tree and test manual run (PR_BRANCH unset) downloads 2.25.8
+    git -C "${repo_dir}" checkout -- .
+    git -C "${repo_dir}" clean -fd -- net-vpn/windscribe-bin >/dev/null
+    : > "${curl_log}"
+    CURL_LOG="${curl_log}" \
+    FIXTURES_DIR="${fixtures_dir}" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+        "${repo_dir}/.scripts/update-windscribe.sh" "2.25.8" >/dev/null
+    assert_contains "$(cat "${curl_log}")" "windscribe_2.25.8_amd64.deb" \
+        "manual run without PR_BRANCH bypasses PR skip"
+}
+
+test_pr_branch_skip_mcpelauncher_and_nightcap() {
+    local work="${tmp_dir}/pr-skip-git-tag"
+    local origin_dir="${work}/origin.git"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local ls_remote_log="${work}/ls-remote.log"
+    local output
+
+    mkdir --parents "${origin_dir}" "${bin_dir}"
+    git -C "${origin_dir}" init --bare --initial-branch=main --quiet
+    init_test_repo "${repo_dir}"
+    setup_mock_updater_repo "${repo_dir}" "update-mcpelauncher.sh"
+    cp "${SCRIPT_DIR}/update-nightcap.sh" "${repo_dir}/.scripts/"
+
+    mkdir --parents \
+        "${repo_dir}/games-util/mcpelauncher" \
+        "${repo_dir}/games-util/mcpelauncher-ui-qt" \
+        "${repo_dir}/games-util/nightcap"
+    printf 'EAPI=8\nEGIT_COMMIT="0000000000000000000000000000000000000000"\n' \
+        > "${repo_dir}/games-util/mcpelauncher/mcpelauncher-1.0.0.ebuild"
+    printf 'EAPI=8\nEGIT_COMMIT="0000000000000000000000000000000000000000"\n' \
+        > "${repo_dir}/games-util/mcpelauncher-ui-qt/mcpelauncher-ui-qt-1.0.0.ebuild"
+    printf 'EAPI=8\nEGIT_COMMIT="0000000000000000000000000000000000000000"\n' \
+        > "${repo_dir}/games-util/nightcap/nightcap-1.0.0.ebuild"
+
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="initial" --quiet
+    git -C "${repo_dir}" remote add origin "${origin_dir}"
+    git -C "${repo_dir}" push --quiet origin main
+
+    local pkg
+    for pkg in mcpelauncher mcpelauncher-ui-qt nightcap; do
+        git -C "${repo_dir}" checkout --quiet -b "auto-update/${pkg}"
+        rm --force "${repo_dir}/games-util/${pkg}/${pkg}-1.0.0.ebuild"
+        printf 'EAPI=8\nEGIT_COMMIT="1111111111111111111111111111111111111111"\n' \
+            > "${repo_dir}/games-util/${pkg}/${pkg}-1.2.0.ebuild"
+        git -C "${repo_dir}" add --all
+        git -C "${repo_dir}" commit --message="${pkg} 1.2.0" --quiet
+        git -C "${repo_dir}" push --quiet origin "auto-update/${pkg}"
+        git -C "${repo_dir}" checkout --quiet main
+        git -C "${repo_dir}" branch -D "auto-update/${pkg}" >/dev/null
+    done
+
+    cat << EOF > "${bin_dir}/git"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "ls-remote" ]]; then
+    printf '%s\n' "\${*}" >> "\${LS_REMOTE_LOG}"
+    printf '2222222222222222222222222222222222222222\trefs/tags/v1.2.0-qt6\n'
+    printf '2222222222222222222222222222222222222222\trefs/tags/v1.2.0\n'
+    exit 0
+fi
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${bin_dir}/git"
+
+    : > "${ls_remote_log}"
+    output="$(
+        LS_REMOTE_LOG="${ls_remote_log}" \
+        PR_BRANCH="auto-update/mcpelauncher" \
+        PATH="${bin_dir}:${PATH}" \
+            "${repo_dir}/.scripts/update-mcpelauncher.sh" \
+                "mcpelauncher" "v1.2.0-qt6"
+    )"
+    assert_contains "${output}" "already up to date on origin/auto-update/mcpelauncher" \
+        "mcpelauncher skips on PR branch match"
+    assert_eq "" "$(cat "${ls_remote_log}")" \
+        "mcpelauncher skips resolve_tag_commit"
+
+    : > "${ls_remote_log}"
+    output="$(
+        LS_REMOTE_LOG="${ls_remote_log}" \
+        PR_BRANCH="auto-update/mcpelauncher-ui-qt" \
+        PATH="${bin_dir}:${PATH}" \
+            "${repo_dir}/.scripts/update-mcpelauncher.sh" \
+                "mcpelauncher-ui-qt" "v1.2.0-qt6"
+    )"
+    assert_contains "${output}" "already up to date on origin/auto-update/mcpelauncher-ui-qt" \
+        "mcpelauncher-ui-qt skips on PR branch match"
+    assert_eq "" "$(cat "${ls_remote_log}")" \
+        "mcpelauncher-ui-qt skips resolve_tag_commit"
+
+    : > "${ls_remote_log}"
+    output="$(
+        LS_REMOTE_LOG="${ls_remote_log}" \
+        PR_BRANCH="auto-update/nightcap" \
+        PATH="${bin_dir}:${PATH}" \
+            "${repo_dir}/.scripts/update-nightcap.sh" "v1.2.0"
+    )"
+    assert_contains "${output}" "already up to date on origin/auto-update/nightcap" \
+        "nightcap skips on PR branch match"
+    assert_eq "" "$(cat "${ls_remote_log}")" \
+        "nightcap skips resolve_tag_commit"
+}
+
 test_syntax_all_scripts
 test_github_pr_missing_option_values
 test_github_pr_protected_branch_and_happy_path
@@ -569,5 +933,8 @@ test_github_pr_ephemeral_git_auth
 test_github_commit_verified_upstream
 test_windscribe_atomicity_and_happy_path
 test_amneziawg_atomicity_and_happy_path
+test_pr_branch_helper
+test_pr_branch_skip_windscribe_and_amneziawg
+test_pr_branch_skip_mcpelauncher_and_nightcap
 
 echo "All script tests passed."

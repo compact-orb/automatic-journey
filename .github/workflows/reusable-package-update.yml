@@ -38,7 +38,13 @@ jobs:
         env:
           SCRIPT: ${{ inputs.script }}
           SCRIPT_ARG: ${{ inputs.script-arg }}
+          TARGET: ${{ inputs.target }}
         run: |
+          target="${TARGET%/}"
+          pkg="${target##*/}"
+          if [[ "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
+            export PR_BRANCH="auto-update/${pkg}"
+          fi
           if [[ -n "${SCRIPT_ARG}" ]]; then
             "${SCRIPT}" "${SCRIPT_ARG}"
           else

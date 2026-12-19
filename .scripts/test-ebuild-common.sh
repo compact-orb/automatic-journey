@@ -167,6 +167,7 @@ mkdir --parents \
     "${mock_repo}/net-vpn/windscribe-bin"
 cp "${SCRIPT_DIR}/lib-net.sh" \
     "${SCRIPT_DIR}/ebuild-common.sh" \
+    "${SCRIPT_DIR}/lib-pr-branch.sh" \
     "${SCRIPT_DIR}/update-windscribe.sh" \
     "${mock_repo}/.scripts/"
 rev_ebuild="${mock_repo}/net-vpn/windscribe-bin/windscribe-bin-2.25.8-r1.ebuild"

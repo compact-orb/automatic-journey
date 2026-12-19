@@ -10,6 +10,8 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 source "${SCRIPT_DIR}/lib-net.sh"
 # shellcheck source=.scripts/ebuild-common.sh
 source "${SCRIPT_DIR}/ebuild-common.sh"
+# shellcheck source=.scripts/lib-pr-branch.sh
+source "${SCRIPT_DIR}/lib-pr-branch.sh"
 
 OVERLAY_DIR="${REPO_ROOT}/games-util/nightcap"
 UPSTREAM_REPO="https://github.com/CoderDayton/nightcap"
@@ -50,6 +52,12 @@ fi
 TARGET_EBUILD="${OVERLAY_DIR}/nightcap-${TARGET_VER}.ebuild"
 if ebuild_is_up_to_date "${OVERLAY_DIR}" "nightcap" "${TARGET_VER}"; then
     echo "Nightcap is up to date (${TARGET_VER})."
+    exit 0
+fi
+if [[ -n "${PR_BRANCH:-}" ]] && pr_branch_has_ebuild_version \
+    "${REPO_ROOT}" "${PR_BRANCH}" "games-util/nightcap" \
+    "nightcap" "${TARGET_VER}"; then
+    echo "Nightcap is already up to date on origin/${PR_BRANCH#origin/} (${TARGET_VER})."
     exit 0
 fi
 
