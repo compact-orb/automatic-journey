@@ -9,6 +9,10 @@ permissions:
   contents: write
   pull-requests: write
 
+concurrency:
+  group: auto-update/windscribe-bin
+  cancel-in-progress: false
+
 jobs:
   update-windscribe:
     name: Update Windscribe

@@ -9,6 +9,10 @@ permissions:
   contents: write
   pull-requests: write
 
+concurrency:
+  group: auto-update/nightcap
+  cancel-in-progress: false
+
 jobs:
   update-nightcap:
     name: Update Nightcap
