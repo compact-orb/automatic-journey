@@ -16,24 +16,7 @@ concurrency:
 jobs:
   update-nightcap:
     name: Update Nightcap
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Run Update Script
-        run: |
-          ./.scripts/update-nightcap.sh
-
-      - name: Open Pull Request
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ebuilds=(games-util/nightcap/nightcap-*.ebuild)
-          version="${ebuilds[0]##*/nightcap-}"
-          version="${version%.ebuild}"
-          ./.scripts/github-pr.sh \
-            --branch auto-update/nightcap \
-            --message "games-util/nightcap: update to ${version}" \
-            --target games-util/nightcap
+    uses: ./.github/workflows/reusable-package-update.yml
+    with:
+      script: ./.scripts/update-nightcap.sh
+      target: games-util/nightcap

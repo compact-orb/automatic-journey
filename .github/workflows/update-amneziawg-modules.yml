@@ -16,24 +16,7 @@ concurrency:
 jobs:
   update-amneziawg-modules:
     name: Update AmneziaWG Modules
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Run Update Script
-        run: |
-          ./.scripts/update-amneziawg-modules.sh
-
-      - name: Open Pull Request
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ebuilds=(net-vpn/amneziawg-modules/amneziawg-modules-*.ebuild)
-          version="${ebuilds[0]##*/amneziawg-modules-}"
-          version="${version%.ebuild}"
-          ./.scripts/github-pr.sh \
-            --branch auto-update/amneziawg-modules \
-            --message "net-vpn/amneziawg-modules: update to ${version}" \
-            --target net-vpn/amneziawg-modules
+    uses: ./.github/workflows/reusable-package-update.yml
+    with:
+      script: ./.scripts/update-amneziawg-modules.sh
+      target: net-vpn/amneziawg-modules

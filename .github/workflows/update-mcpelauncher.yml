@@ -15,24 +15,17 @@ concurrency:
 
 jobs:
   update-mcpelauncher:
-    name: Update Minecraft Bedrock Launcher
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    name: Update mcpelauncher
+    uses: ./.github/workflows/reusable-package-update.yml
+    with:
+      script: ./.scripts/update-mcpelauncher.sh
+      script-arg: mcpelauncher
+      target: games-util/mcpelauncher
 
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Update Packages and Open Pull Requests
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          for pkg in mcpelauncher mcpelauncher-ui-qt; do
-            ./.scripts/update-mcpelauncher.sh "${pkg}"
-            ebuilds=("games-util/${pkg}/${pkg}"-*.ebuild)
-            version="${ebuilds[0]##*/${pkg}-}"
-            version="${version%.ebuild}"
-            ./.scripts/github-pr.sh \
-              --branch "auto-update/${pkg}" \
-              --message "games-util/${pkg}: update to ${version}" \
-              --target "games-util/${pkg}"
-          done
+  update-mcpelauncher-ui-qt:
+    name: Update mcpelauncher-ui-qt
+    uses: ./.github/workflows/reusable-package-update.yml
+    with:
+      script: ./.scripts/update-mcpelauncher.sh
+      script-arg: mcpelauncher-ui-qt
+      target: games-util/mcpelauncher-ui-qt

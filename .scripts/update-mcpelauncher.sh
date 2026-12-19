@@ -8,30 +8,11 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 # shellcheck source=.scripts/lib-net.sh
 source "${SCRIPT_DIR}/lib-net.sh"
+# shellcheck source=.scripts/ebuild-common.sh
+source "${SCRIPT_DIR}/ebuild-common.sh"
 
 TARGET_PKG="${1:-all}"
 TARGET_TAG="${2:-}"
-
-resolve_tag_commit() {
-    local upstream_repo="${1}"
-    local tag="${2}"
-    local sha
-
-    sha="$(net_git_ls_remote --tags "${upstream_repo}.git" \
-        "refs/tags/${tag}" "refs/tags/${tag}^{}" |
-        awk -v ref="refs/tags/${tag}" '
-            $2 == ref "^{}" { peeled = $1 }
-            $2 == ref { direct = $1 }
-            END { print (peeled != "" ? peeled : direct) }
-        ')"
-
-    if [[ ! "${sha}" =~ ^[0-9a-f]{40}$ ]]; then
-        echo "Error: Could not resolve ${tag} to a commit SHA." >&2
-        exit 1
-    fi
-
-    printf '%s\n' "${sha}"
-}
 
 update_pkg() {
     local pkg_name="$1"
@@ -71,16 +52,11 @@ update_pkg() {
         exit 1
     fi
 
-    local target_prefix="${overlay_dir}/${pkg_name}-${ver}"
-    local target_ebuild="${target_prefix}.ebuild"
-    local ebuild
-    for ebuild in "${existing_ebuilds[@]}"; do
-        if [[ "${ebuild}" == "${target_ebuild}" ||
-            "${ebuild}" == "${target_prefix}"-r*.ebuild ]]; then
-            echo "${pkg_name} is up to date (${ver})."
-            return 0
-        fi
-    done
+    local target_ebuild="${overlay_dir}/${pkg_name}-${ver}.ebuild"
+    if ebuild_is_up_to_date "${overlay_dir}" "${pkg_name}" "${ver}"; then
+        echo "${pkg_name} is up to date (${ver})."
+        return 0
+    fi
 
     local commit_sha
     commit_sha="$(resolve_tag_commit "${upstream_repo}" "${full_tag}")"
@@ -89,15 +65,7 @@ update_pkg() {
     local template_ebuild="${existing_ebuilds[0]}"
     echo "Creating ${target_ebuild} from ${template_ebuild}..."
     cp "${template_ebuild}" "${target_ebuild}"
-
-    sed --expression="s/^EGIT_COMMIT=\".*\"/EGIT_COMMIT=\"${commit_sha}\"/" \
-        --in-place "${target_ebuild}"
-    if ! grep --fixed-strings --quiet "EGIT_COMMIT=\"${commit_sha}\"" \
-        "${target_ebuild}"; then
-        echo "Error: Failed to pin EGIT_COMMIT in ${target_ebuild}." >&2
-        rm --force "${target_ebuild}"
-        exit 1
-    fi
+    pin_egit_commit "${target_ebuild}" "${commit_sha}"
 
     local old_ebuild
     for old_ebuild in "${existing_ebuilds[@]}"; do
