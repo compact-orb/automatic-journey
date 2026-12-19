@@ -6,8 +6,7 @@ on:
     - cron: '0 20 * * *'
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: auto-update/mcpelauncher
@@ -16,6 +15,9 @@ concurrency:
 jobs:
   update-mcpelauncher:
     name: Update mcpelauncher
+    permissions:
+      contents: write
+      pull-requests: write
     uses: ./.github/workflows/reusable-package-update.yml
     with:
       script: ./.scripts/update-mcpelauncher.sh
@@ -24,6 +26,9 @@ jobs:
 
   update-mcpelauncher-ui-qt:
     name: Update mcpelauncher-ui-qt
+    permissions:
+      contents: write
+      pull-requests: write
     uses: ./.github/workflows/reusable-package-update.yml
     with:
       script: ./.scripts/update-mcpelauncher.sh

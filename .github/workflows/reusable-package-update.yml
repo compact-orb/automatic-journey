@@ -18,21 +18,24 @@ on:
         type: string
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   update:
     name: Update ${{ inputs.target }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Run Update Script
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SCRIPT: ${{ inputs.script }}
           SCRIPT_ARG: ${{ inputs.script-arg }}
         run: |

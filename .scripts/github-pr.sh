@@ -106,8 +106,26 @@ GIT_INDEX_FILE="${tmp_index}" git read-tree "${BASE_OID}"
 GIT_INDEX_FILE="${tmp_index}" git add --all -- "${TARGET_DIR}"
 TREE_OID="$(GIT_INDEX_FILE="${tmp_index}" git write-tree)"
 
+run_git_remote() {
+    if [[ -n "${GH_TOKEN:-}" ]]; then
+        local server_url="${GITHUB_SERVER_URL:-https://github.com}"
+        server_url="${server_url%/}"
+        local basic_auth
+        basic_auth="$(
+            printf 'x-access-token:%s' "${GH_TOKEN}" | base64 --wrap=0
+        )"
+        GIT_TERMINAL_PROMPT=0 \
+        GIT_CONFIG_COUNT=1 \
+        GIT_CONFIG_KEY_0="http.${server_url}/.extraheader" \
+        GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic_auth}" \
+            git "${@}"
+    else
+        GIT_TERMINAL_PROMPT=0 git "${@}"
+    fi
+}
+
 remote_ref="refs/remotes/origin/${PR_BRANCH}"
-git fetch --depth=1 --no-tags --quiet origin \
+run_git_remote fetch --depth=1 --no-tags --quiet origin \
     "refs/heads/${PR_BRANCH}:${remote_ref}" 2>/dev/null || true
 
 tree_unchanged=0
@@ -130,7 +148,7 @@ if (( tree_unchanged == 0 )); then
             "${TREE_OID}"
     )"
     printf 'Pushing update branch %s to %s...\n' "${PR_BRANCH}" "${REPO}"
-    git push --force origin "${COMMIT_OID}:refs/heads/${PR_BRANCH}"
+    run_git_remote push --force origin "${COMMIT_OID}:refs/heads/${PR_BRANCH}"
 else
     printf 'Remote branch %s already matches generated tree.\n' "${PR_BRANCH}"
 fi

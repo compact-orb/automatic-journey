@@ -6,8 +6,7 @@ on:
     - cron: '0 20 * * *'
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: auto-update/amneziawg-modules
@@ -16,6 +15,9 @@ concurrency:
 jobs:
   update-amneziawg-modules:
     name: Update AmneziaWG Modules
+    permissions:
+      contents: write
+      pull-requests: write
     uses: ./.github/workflows/reusable-package-update.yml
     with:
       script: ./.scripts/update-amneziawg-modules.sh
