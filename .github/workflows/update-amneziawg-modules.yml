@@ -9,6 +9,10 @@ permissions:
   contents: write
   pull-requests: write
 
+concurrency:
+  group: auto-update/amneziawg-modules
+  cancel-in-progress: false
+
 jobs:
   update-amneziawg-modules:
     name: Update AmneziaWG Modules

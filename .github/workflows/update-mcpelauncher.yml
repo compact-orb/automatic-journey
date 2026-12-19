@@ -9,6 +9,10 @@ permissions:
   contents: write
   pull-requests: write
 
+concurrency:
+  group: auto-update/mcpelauncher
+  cancel-in-progress: false
+
 jobs:
   update-mcpelauncher:
     name: Update Minecraft Bedrock Launcher

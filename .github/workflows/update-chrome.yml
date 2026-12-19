@@ -14,6 +14,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: update-main-chrome
+  cancel-in-progress: false
+
 jobs:
   update-chrome:
     name: Update Chrome
