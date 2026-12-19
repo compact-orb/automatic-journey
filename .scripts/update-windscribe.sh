@@ -7,19 +7,26 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 OVERLAY_DIR="${REPO_ROOT}/net-vpn/windscribe-bin"
 
+# shellcheck source=.scripts/lib-net.sh
+source "${SCRIPT_DIR}/lib-net.sh"
+
 # 1. Determine target version
 TARGET_VER="${1:-}"
 
 if [[ -z "${TARGET_VER}" ]]; then
     echo "Checking upstream for latest Windscribe release..."
-    release_url="$(curl \
-        --fail \
-        --location \
-        --output /dev/null \
-        --silent \
-        --write-out '%{url_effective}\n' \
-        "https://github.com/Windscribe/Desktop-App/releases/latest")"
-    TARGET_VER="$(basename "${release_url}")"
+    api_base="https://api.github.com/repos/Windscribe/Desktop-App"
+    api_url="${api_base}/releases/latest"
+    curl_args=(
+        --header "Accept: application/vnd.github+json"
+    )
+    if [[ -n "${GH_TOKEN:-}" ]]; then
+        curl_args+=(--header "Authorization: Bearer ${GH_TOKEN}")
+    fi
+    release_json="$(net_curl "${curl_args[@]}" "${api_url}")"
+    TARGET_VER="$(python3 -c \
+        'import json, sys; print(json.load(sys.stdin).get("tag_name", ""))' \
+        <<< "${release_json}")"
 fi
 
 # Strip leading 'v'
@@ -51,22 +58,14 @@ if [[ ! -e "${existing_ebuilds[0]}" ]]; then
 fi
 template_ebuild="${existing_ebuilds[0]}"
 
-echo "Creating ${TARGET_EBUILD} from ${template_ebuild}..."
-cp "${template_ebuild}" "${TARGET_EBUILD}"
-
-# 3. Remove older ebuilds
-for old_ebuild in "${existing_ebuilds[@]}"; do
-    [[ "${old_ebuild}" == "${TARGET_EBUILD}" ]] && continue
-    echo "Removing old ebuild: $(basename "${old_ebuild}")"
-    rm --force "${old_ebuild}"
-done
-
-# 4. Download release packages and write Manifest
-MANIFEST_FILE="${OVERLAY_DIR}/Manifest"
-: > "${MANIFEST_FILE}"
-
+# 3. Stage ebuild, download release packages, and build Manifest in tmp_dir
 tmp_dir="$(mktemp --directory)"
 trap 'rm --force --recursive "${tmp_dir}"' EXIT
+
+staged_ebuild="${tmp_dir}/windscribe-bin-${TARGET_VER}.ebuild"
+staged_manifest="${tmp_dir}/Manifest"
+cp "${template_ebuild}" "${staged_ebuild}"
+: > "${staged_manifest}"
 
 base_url="https://github.com/Windscribe/Desktop-App/releases/download"
 ARCHES=("amd64" "arm64")
@@ -76,12 +75,9 @@ for arch in "${ARCHES[@]}"; do
     deb_path="${tmp_dir}/${deb_name}"
 
     echo "Downloading ${deb_name} to compute checksums..."
-    curl \
-        --fail \
+    net_curl \
         --location \
         --output "${deb_path}" \
-        --show-error \
-        --silent \
         "${deb_url}"
 
     size=$(stat --format=%s "${deb_path}")
@@ -89,9 +85,21 @@ for arch in "${ARCHES[@]}"; do
     sha512=$(sha512sum "${deb_path}" | awk '{print $1}')
 
     echo "DIST ${deb_name} ${size} BLAKE2B ${b2} SHA512 ${sha512}" \
-        >> "${MANIFEST_FILE}"
+        >> "${staged_manifest}"
 done
 
-sort --output="${MANIFEST_FILE}" --unique "${MANIFEST_FILE}"
+sort --output="${staged_manifest}" --unique "${staged_manifest}"
+
+# 4. Commit staged ebuild and Manifest into overlay directory
+MANIFEST_FILE="${OVERLAY_DIR}/Manifest"
+echo "Creating ${TARGET_EBUILD} from ${template_ebuild}..."
+cp "${staged_ebuild}" "${TARGET_EBUILD}"
+cp "${staged_manifest}" "${MANIFEST_FILE}"
+
+for old_ebuild in "${existing_ebuilds[@]}"; do
+    [[ "${old_ebuild}" == "${TARGET_EBUILD}" ]] && continue
+    echo "Removing old ebuild: $(basename "${old_ebuild}")"
+    rm --force "${old_ebuild}"
+done
 
 echo "Updated Windscribe ebuild and Manifest to ${TARGET_VER}."

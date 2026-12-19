@@ -13,6 +13,7 @@ jobs:
   update-amneziawg-modules:
     name: Update AmneziaWG Modules
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v7
