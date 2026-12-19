@@ -13,6 +13,7 @@ jobs:
   update-nightcap:
     name: Update Nightcap
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v7

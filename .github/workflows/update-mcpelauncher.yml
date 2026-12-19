@@ -13,6 +13,7 @@ jobs:
   update-mcpelauncher:
     name: Update Minecraft Bedrock Launcher
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v7

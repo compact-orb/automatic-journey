@@ -5,6 +5,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+# shellcheck source=.scripts/lib-net.sh
+source "${SCRIPT_DIR}/lib-net.sh"
+
 OVERLAY_DIR="${REPO_ROOT}/games-util/nightcap"
 UPSTREAM_REPO="https://github.com/CoderDayton/nightcap"
 
@@ -13,7 +17,7 @@ resolve_tag_commit() {
     local tag="${2}"
     local sha
 
-    sha="$(git ls-remote --tags "${upstream_repo}.git" \
+    sha="$(net_git_ls_remote --tags "${upstream_repo}.git" \
         "refs/tags/${tag}" "refs/tags/${tag}^{}" |
         awk -v ref="refs/tags/${tag}" '
             $2 == ref "^{}" { peeled = $1 }
@@ -33,7 +37,7 @@ TARGET_TAG="${1:-}"
 
 if [[ -z "${TARGET_TAG}" ]]; then
     echo "Checking upstream for latest Nightcap tag..."
-    TARGET_TAG="$(git ls-remote --refs --tags "${UPSTREAM_REPO}.git" |
+    TARGET_TAG="$(net_git_ls_remote --refs --tags "${UPSTREAM_REPO}.git" |
         awk -F'refs/tags/' '
             $2 ~ /^v[0-9]+(\.[0-9]+)+$/ { print $2 }
         ' |

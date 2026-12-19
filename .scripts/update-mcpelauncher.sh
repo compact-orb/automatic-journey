@@ -5,6 +5,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+# shellcheck source=.scripts/lib-net.sh
+source "${SCRIPT_DIR}/lib-net.sh"
+
 TARGET_PKG="${1:-all}"
 TARGET_TAG="${2:-}"
 
@@ -13,7 +17,7 @@ resolve_tag_commit() {
     local tag="${2}"
     local sha
 
-    sha="$(git ls-remote --tags "${upstream_repo}.git" \
+    sha="$(net_git_ls_remote --tags "${upstream_repo}.git" \
         "refs/tags/${tag}" "refs/tags/${tag}^{}" |
         awk -v ref="refs/tags/${tag}" '
             $2 == ref "^{}" { peeled = $1 }
@@ -37,7 +41,7 @@ update_pkg() {
 
     if [[ -z "${tag}" ]]; then
         echo "Checking upstream for latest ${pkg_name} qt6 tag..."
-        tag="$(git ls-remote --refs --tags "${upstream_repo}.git" |
+        tag="$(net_git_ls_remote --refs --tags "${upstream_repo}.git" |
             awk -F'refs/tags/' '
                 $2 ~ /^v[0-9]+(\.[0-9]+)+-qt6$/ { print $2 }
             ' |

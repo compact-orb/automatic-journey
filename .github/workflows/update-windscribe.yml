@@ -13,11 +13,14 @@ jobs:
   update-windscribe:
     name: Update Windscribe
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v7
 
       - name: Run Update Script
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ./.scripts/update-windscribe.sh
 

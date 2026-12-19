@@ -8,6 +8,9 @@ shopt -s nullglob
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
+# shellcheck source=.scripts/lib-net.sh
+source "${SCRIPT_DIR}/lib-net.sh"
+
 DEFAULT_WV_URL="https://lively-flower-f91a.compact-orb.workers.dev/local/libwidevinecdm.so"
 
 REFRESH_WIDEVINE=0
@@ -186,7 +189,8 @@ if (( REFRESH_WIDEVINE == 0 )) && [[ -n "${existing_widevine_line}" ]]; then
     recorded_wv_size="$(awk '{print $3}' <<< "${existing_widevine_line}")"
     if [[ "${recorded_wv_size}" =~ ^[0-9]+$ ]]; then
         remote_wv_size=""
-        if head_headers="$(curl --fail --head --location --silent "${WIDEVINE_URL}" 2>/dev/null)"; then
+        if head_headers="$(net_curl --head --location "${WIDEVINE_URL}" \
+            2>/dev/null)"; then
             remote_wv_size="$(
                 printf '%s\n' "${head_headers}" |
                     tr --delete '\r' |
@@ -216,12 +220,9 @@ fi
 if [[ -z "${widevine_manifest_line}" ]]; then
     tmp_widevine="${tmp_dir}/libwidevinecdm.so"
     echo "Downloading ${WIDEVINE_URL} to compute checksums..."
-    curl \
-        --fail \
+    net_curl \
         --location \
         --output "${tmp_widevine}" \
-        --show-error \
-        --silent \
         "${WIDEVINE_URL}"
 
     wv_size=$(stat --format=%s "${tmp_widevine}")
