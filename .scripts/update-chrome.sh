@@ -59,7 +59,7 @@ for ebuild_path in "${upstream_ebuilds[@]}"; do
     staged_ebuild="${tmp_dir}/${ebuild_name}"
 
     # Multiline SRC_URI replacement
-    src_uri_expr='/^SRC_URI="/,/^"/c\'
+    src_uri_expr='/^SRC_URI="$/,/^"$/c\'
     src_uri_expr+='SRC_URI="\n'
     src_uri_expr+='\thttps://dl.google.com/linux/chrome/deb/pool/main/g/'
     src_uri_expr+='${MY_PN}/${MY_P}_amd64.deb\n'
@@ -110,16 +110,58 @@ src_install() {
         die "Failed to patch google-chrome launcher"
 }
 EOF
+
+    if ! grep --fixed-strings --line-regexp --quiet \
+        'KEYWORDS="-* amd64"' "${staged_ebuild}"; then
+        echo "Error: Failed to rewrite KEYWORDS in ${ebuild_name}." >&2
+        exit 1
+    fi
+
+    if ! grep --fixed-strings --quiet \
+        'upstream_src_install()' "${staged_ebuild}"; then
+        echo "Error: Failed to rename src_install() in ${ebuild_name}." >&2
+        exit 1
+    fi
+
+    src_uri_block="$(awk '/^SRC_URI="$/,/^"$/' "${staged_ebuild}")"
+    if ! grep --fixed-strings --quiet -- "${WIDEVINE_URL}" \
+        <<< "${src_uri_block}"; then
+        echo "Error: Failed to rewrite SRC_URI in ${ebuild_name}." >&2
+        exit 1
+    fi
+
+    if ! bash -n "${staged_ebuild}"; then
+        echo "Error: Invalid shell syntax in ${ebuild_name}." >&2
+        exit 1
+    fi
 done
 
 # 3. Stage upstream .deb Manifest entries and preserve existing Widevine entry
-upstream_deb_manifest="${tmp_dir}/upstream-deb.Manifest"
-: > "${upstream_deb_manifest}"
-
-if [[ -f "${UPSTREAM_DIR}/Manifest" ]]; then
-    grep --extended-regexp '^DIST google-chrome-stable_.*_amd64\.deb' \
-        "${UPSTREAM_DIR}/Manifest" >> "${upstream_deb_manifest}" || true
+upstream_manifest="${UPSTREAM_DIR}/Manifest"
+if [[ ! -f "${upstream_manifest}" ]]; then
+    echo "Error: Missing upstream Manifest: ${upstream_manifest}" >&2
+    exit 1
 fi
+
+upstream_deb_manifest="${tmp_dir}/upstream-deb.Manifest"
+if ! grep --extended-regexp '^DIST google-chrome-stable_.*_amd64\.deb ' \
+    "${upstream_manifest}" > "${upstream_deb_manifest}"; then
+    echo "Error: No upstream amd64 .deb entries in ${upstream_manifest}." >&2
+    exit 1
+fi
+
+for staged_ebuild in "${tmp_dir}"/google-chrome-*.ebuild; do
+    ebuild_name="$(basename "${staged_ebuild}")"
+    pv="${ebuild_name#google-chrome-}"
+    pv="${pv%.ebuild}"
+    pv="${pv%-r[0-9]*}"
+    deb_file="google-chrome-stable_${pv}-1_amd64.deb"
+    if ! grep --fixed-strings --quiet -- "DIST ${deb_file} " \
+        "${upstream_deb_manifest}"; then
+        echo "Error: Missing upstream Manifest entry for ${deb_file}." >&2
+        exit 1
+    fi
+done
 
 manifest_file="${OVERLAY_DIR}/Manifest"
 existing_widevine_line=""
@@ -231,11 +273,40 @@ if [[ -z "${widevine_manifest_line}" ]]; then
     widevine_manifest_line="DIST libwidevinecdm.so ${wv_size} BLAKE2B ${wv_b2} SHA512 ${wv_sha512}"
 fi
 
-# 6. Build final Manifest in staging directory
+# 6. Build and validate final Manifest in staging directory
 final_manifest="${tmp_dir}/Manifest"
 cp "${upstream_deb_manifest}" "${final_manifest}"
 printf '%s\n' "${widevine_manifest_line}" >> "${final_manifest}"
 sort --output="${final_manifest}" --unique "${final_manifest}"
+
+for staged_ebuild in "${tmp_dir}"/google-chrome-*.ebuild; do
+    ebuild_name="$(basename "${staged_ebuild}")"
+    pv="${ebuild_name#google-chrome-}"
+    pv="${pv%.ebuild}"
+    pv="${pv%-r[0-9]*}"
+    deb_file="google-chrome-stable_${pv}-1_amd64.deb"
+    deb_count="$(
+        awk -v name="${deb_file}" \
+            '$1 == "DIST" && $2 == name { n++ } END { print n + 0 }' \
+            "${final_manifest}"
+    )"
+    if (( deb_count != 1 )); then
+        echo "Error: Expected 1 Manifest entry for ${deb_file}," \
+            "found ${deb_count}." >&2
+        exit 1
+    fi
+done
+
+wv_count="$(
+    awk -v name="libwidevinecdm.so" \
+        '$1 == "DIST" && $2 == name { n++ } END { print n + 0 }' \
+        "${final_manifest}"
+)"
+if (( wv_count != 1 )); then
+    echo "Error: Expected 1 Manifest entry for libwidevinecdm.so," \
+        "found ${wv_count}." >&2
+    exit 1
+fi
 
 # 7. Apply staged updates to overlay directory
 mkdir --parents "${OVERLAY_DIR}"

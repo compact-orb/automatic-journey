@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   update-chrome:
@@ -105,12 +106,12 @@ jobs:
             ./www-client/google-chrome \
             "https://lively-flower-f91a.compact-orb.workers.dev/local/libwidevinecdm.so"
 
-      - name: Commit and Push (Signed with GitHub's Key)
+      - name: Open Pull Request
         if: steps.check-upstream.outputs.should_update == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ./.scripts/github-commit.sh \
-            --verified-upstream \
-            www-client/google-chrome \
-            "www-client/google-chrome: update from gentoo-mirror"
+          ./.scripts/github-pr.sh \
+            --branch auto-update/google-chrome \
+            --message "www-client/google-chrome: update from gentoo-mirror" \
+            --target www-client/google-chrome
