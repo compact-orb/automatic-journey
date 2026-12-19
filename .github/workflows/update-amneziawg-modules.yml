@@ -6,8 +6,7 @@ on:
     - cron: '0 20 * * *'
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: auto-update/amneziawg-modules
@@ -16,35 +15,10 @@ concurrency:
 jobs:
   update-amneziawg-modules:
     name: Update AmneziaWG Modules
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Run Update Script
-        run: |
-          ./.scripts/update-amneziawg-modules.sh
-
-      - name: Validate Changes
-        run: |
-          if ! command -v shellcheck >/dev/null 2>&1 || \
-              ! python3 -c 'import yaml' 2>/dev/null; then
-            sudo apt-get update
-            sudo apt-get install --no-install-recommends --yes \
-              python3-yaml \
-              shellcheck
-          fi
-          ./lint.sh
-
-      - name: Open Pull Request
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ebuilds=(net-vpn/amneziawg-modules/amneziawg-modules-*.ebuild)
-          version="${ebuilds[0]##*/amneziawg-modules-}"
-          version="${version%.ebuild}"
-          ./.scripts/github-pr.sh \
-            --branch auto-update/amneziawg-modules \
-            --message "net-vpn/amneziawg-modules: update to ${version}" \
-            --target net-vpn/amneziawg-modules
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/reusable-package-update.yml
+    with:
+      script: ./.scripts/update-amneziawg-modules.sh
+      target: net-vpn/amneziawg-modules

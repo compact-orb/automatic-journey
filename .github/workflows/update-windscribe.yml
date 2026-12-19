@@ -6,8 +6,7 @@ on:
     - cron: '0 20 * * *'
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: auto-update/windscribe-bin
@@ -16,37 +15,10 @@ concurrency:
 jobs:
   update-windscribe:
     name: Update Windscribe
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Run Update Script
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ./.scripts/update-windscribe.sh
-
-      - name: Validate Changes
-        run: |
-          if ! command -v shellcheck >/dev/null 2>&1 || \
-              ! python3 -c 'import yaml' 2>/dev/null; then
-            sudo apt-get update
-            sudo apt-get install --no-install-recommends --yes \
-              python3-yaml \
-              shellcheck
-          fi
-          ./lint.sh
-
-      - name: Open Pull Request
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ebuilds=(net-vpn/windscribe-bin/windscribe-bin-*.ebuild)
-          version="${ebuilds[0]##*-}"
-          version="${version%.ebuild}"
-          ./.scripts/github-pr.sh \
-            --branch auto-update/windscribe-bin \
-            --message "net-vpn/windscribe-bin: update to ${version}" \
-            --target net-vpn/windscribe-bin
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/reusable-package-update.yml
+    with:
+      script: ./.scripts/update-windscribe.sh
+      target: net-vpn/windscribe-bin

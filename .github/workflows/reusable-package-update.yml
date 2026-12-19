@@ -1,0 +1,78 @@
+name: Reusable Package Update
+
+on:
+  workflow_call:
+    inputs:
+      script:
+        description: Path to package update script
+        required: true
+        type: string
+      script-arg:
+        default: ''
+        description: Optional argument passed to the update script
+        required: false
+        type: string
+      target:
+        description: Overlay package directory (category/package)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: Update ${{ inputs.target }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Run Update Script
+        env:
+          SCRIPT: ${{ inputs.script }}
+          SCRIPT_ARG: ${{ inputs.script-arg }}
+        run: |
+          if [[ -n "${SCRIPT_ARG}" ]]; then
+            "${SCRIPT}" "${SCRIPT_ARG}"
+          else
+            "${SCRIPT}"
+          fi
+
+      - name: Validate Changes
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1 || \
+              ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends --yes \
+              python3-yaml \
+              shellcheck
+          fi
+          ./lint.sh
+
+      - name: Open Pull Request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          shopt -s nullglob
+          target="${TARGET%/}"
+          pkg="${target##*/}"
+          ebuilds=("${target}/${pkg}"-*.ebuild)
+          if (( ${#ebuilds[@]} == 0 )); then
+            echo "Error: No ebuild found in ${target}." >&2
+            exit 1
+          fi
+          ebuild_name="$(basename "${ebuilds[0]}")"
+          version="${ebuild_name#"${pkg}-"}"
+          version="${version%.ebuild}"
+          ./.scripts/github-pr.sh \
+            --branch "auto-update/${pkg}" \
+            --message "${target}: update to ${version}" \
+            --target "${target}"

@@ -10,6 +10,8 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 # shellcheck source=.scripts/lib-net.sh
 source "${SCRIPT_DIR}/lib-net.sh"
+# shellcheck source=.scripts/ebuild-common.sh
+source "${SCRIPT_DIR}/ebuild-common.sh"
 
 DEFAULT_WV_URL="https://lively-flower-f91a.compact-orb.workers.dev"
 DEFAULT_WV_URL+="/local/libwidevinecdm.so"
@@ -43,6 +45,11 @@ DEFAULT_UPSTREAM="/tmp/gentoo-mirror/www-client/google-chrome"
 UPSTREAM_DIR="${POSITIONAL_ARGS[0]:-${DEFAULT_UPSTREAM}}"
 OVERLAY_DIR="${POSITIONAL_ARGS[1]:-${REPO_ROOT}/www-client/google-chrome}"
 WIDEVINE_URL="${POSITIONAL_ARGS[2]:-${DEFAULT_WV_URL}}"
+
+if [[ "${WIDEVINE_URL}" != https://* ]]; then
+    echo "Error: WIDEVINE_URL must use https://: ${WIDEVINE_URL}" >&2
+    exit 1
+fi
 
 upstream_ebuilds=("${UPSTREAM_DIR}"/google-chrome-*.ebuild)
 if (( ${#upstream_ebuilds[@]} == 0 )); then
@@ -242,8 +249,8 @@ if (( REFRESH_WIDEVINE == 0 )) && [[ -n "${existing_widevine_line}" ]]; then
     recorded_wv_size="$(awk '{print $3}' <<< "${existing_widevine_line}")"
     if [[ "${recorded_wv_size}" =~ ^[0-9]+$ ]]; then
         remote_wv_size=""
-        if head_headers="$(net_curl --head --location "${WIDEVINE_URL}" \
-            2>/dev/null)"; then
+        if head_headers="$(NET_MAX_TIME="${NET_MAX_TIME:-30}" \
+            net_curl --head --location "${WIDEVINE_URL}" 2>/dev/null)"; then
             remote_wv_size="$(
                 printf '%s\n' "${head_headers}" |
                     tr --delete '\r' |
@@ -275,17 +282,10 @@ fi
 if [[ -z "${widevine_manifest_line}" ]]; then
     tmp_widevine="${tmp_dir}/libwidevinecdm.so"
     echo "Downloading ${WIDEVINE_URL} to compute checksums..."
-    net_curl \
-        --location \
-        --output "${tmp_widevine}" \
-        "${WIDEVINE_URL}"
-
-    wv_size=$(stat --format=%s "${tmp_widevine}")
-    wv_b2=$(b2sum "${tmp_widevine}" | awk '{print $1}')
-    wv_sha512=$(sha512sum "${tmp_widevine}" | awk '{print $1}')
-
-    widevine_manifest_line="DIST libwidevinecdm.so ${wv_size}"
-    widevine_manifest_line+=" BLAKE2B ${wv_b2} SHA512 ${wv_sha512}"
+    widevine_manifest_line="$(
+        dist_manifest_entry "${WIDEVINE_URL}" "${tmp_widevine}" \
+            "libwidevinecdm.so"
+    )"
 fi
 
 # 6. Build and validate final Manifest in staging directory

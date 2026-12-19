@@ -12,8 +12,7 @@ on:
     - cron: '0 20 * * *'
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: update-main-chrome
@@ -24,9 +23,14 @@ jobs:
     name: Update Chrome
     runs-on: ubuntu-26.04
     timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Check Upstream Chrome Ebuilds
         id: check-upstream

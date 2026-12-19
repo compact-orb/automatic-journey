@@ -10,6 +10,8 @@ UPSTREAM_REPO="https://github.com/amnezia-vpn/amneziawg-linux-kernel-module"
 
 # shellcheck source=.scripts/lib-net.sh
 source "${SCRIPT_DIR}/lib-net.sh"
+# shellcheck source=.scripts/ebuild-common.sh
+source "${SCRIPT_DIR}/ebuild-common.sh"
 
 # 1. Determine target tag and Gentoo version
 TARGET_TAG="${1:-}"
@@ -47,15 +49,12 @@ if [[ ! -e "${existing_ebuilds[0]}" ]]; then
     exit 1
 fi
 
-target_prefix="${OVERLAY_DIR}/amneziawg-modules-${TARGET_VER}"
-TARGET_EBUILD="${target_prefix}.ebuild"
-for ebuild in "${existing_ebuilds[@]}"; do
-    if [[ "${ebuild}" == "${TARGET_EBUILD}" ||
-        "${ebuild}" == "${target_prefix}"-r*.ebuild ]]; then
-        echo "AmneziaWG modules is up to date (${TARGET_VER})."
-        exit 0
-    fi
-done
+TARGET_EBUILD="${OVERLAY_DIR}/amneziawg-modules-${TARGET_VER}.ebuild"
+if ebuild_is_up_to_date "${OVERLAY_DIR}" "amneziawg-modules" \
+    "${TARGET_VER}"; then
+    echo "AmneziaWG modules is up to date (${TARGET_VER})."
+    exit 0
+fi
 
 template_ebuild="${existing_ebuilds[0]}"
 
@@ -72,16 +71,7 @@ tar_url="${UPSTREAM_REPO}/archive/refs/tags/v${TARGET_TAG}.tar.gz"
 tar_path="${tmp_dir}/${tar_name}"
 
 echo "Downloading ${tar_name} to compute checksums..."
-net_curl \
-    --location \
-    --output "${tar_path}" \
-    "${tar_url}"
-
-size=$(stat --format=%s "${tar_path}")
-b2=$(b2sum "${tar_path}" | awk '{print $1}')
-sha512=$(sha512sum "${tar_path}" | awk '{print $1}')
-
-echo "DIST ${tar_name} ${size} BLAKE2B ${b2} SHA512 ${sha512}" \
+dist_manifest_entry "${tar_url}" "${tar_path}" "${tar_name}" \
     > "${staged_manifest}"
 
 # 4. Commit staged ebuild and Manifest into overlay directory

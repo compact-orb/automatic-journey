@@ -126,5 +126,7 @@ check_shell_scripts
 check_workflow_yaml
 check_ebuild_syntax
 check_manifests
+./.scripts/test-ebuild-common.sh
+bash .scripts/test-scripts.sh
 ./tests/test_scripts.sh
 echo "All checks passed."
