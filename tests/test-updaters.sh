@@ -18,6 +18,51 @@ source "${TESTS_DIR}/lib/mock-curl.sh"
 TMP_DIR="$(mktemp --directory)"
 trap 'rm --force --recursive "${TMP_DIR}"' EXIT
 
+install_mock_gh_pr_list() {
+    local bin_dir="${1}"
+
+    mkdir --parents "${bin_dir}"
+    cat << 'EOF' > "${bin_dir}/gh"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -n "${GH_LOG:-}" ]]; then
+    printf '%s\n' "${*}" >> "${GH_LOG}"
+fi
+if [[ "${1:-}" == "repo" && "${2:-}" == "view" ]]; then
+    if [[ -n "${MOCK_GH_REPO:-}" ]]; then
+        printf '%s\n' "${MOCK_GH_REPO}"
+        exit 0
+    fi
+    exit 1
+fi
+if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
+    if [[ "${MOCK_GH_PR_FAIL:-0}" == "1" ]]; then
+        exit 1
+    fi
+    head_branch=""
+    shift 2
+    while (( ${#} > 0 )); do
+        if [[ "${1}" == "--head" && ${#} -ge 2 ]]; then
+            head_branch="${2}"
+            shift 2
+            continue
+        fi
+        shift
+    done
+    if [[ -n "${MOCK_GH_OPEN_BRANCH:-}" && \
+        "${head_branch}" != "${MOCK_GH_OPEN_BRANCH}" ]]; then
+        exit 0
+    fi
+    if [[ -n "${MOCK_GH_PR_OUT:-}" ]]; then
+        printf '%s\n' "${MOCK_GH_PR_OUT}"
+    fi
+    exit 0
+fi
+exit 1
+EOF
+    chmod +x "${bin_dir}/gh"
+}
+
 push_pr_branch_ebuild() {
     local repo_dir="${1}"
     local branch="${2}"
@@ -321,10 +366,12 @@ EOF
 test_pr_branch_list_and_match() {
     local work="${TMP_DIR}/pr-branch-list"
     local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
     local chrome_dir="${repo_dir}/www-client/google-chrome"
     local output
     local expected_list
 
+    install_mock_gh_pr_list "${bin_dir}"
     init_test_repo_with_origin "${repo_dir}" "${work}/origin.git"
     mkdir --parents "${chrome_dir}"
     printf 'EAPI=8\n' > "${chrome_dir}/google-chrome-130.0.0.1.ebuild"
@@ -346,35 +393,55 @@ test_pr_branch_list_and_match() {
     source "${SCRIPT_DIR}/lib-pr-branch.sh"
 
     output="$(
-        pr_branch_list_ebuilds "${repo_dir}" "auto-update/google-chrome" \
-            "www-client/google-chrome" "google-chrome"
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_OPEN_BRANCH="auto-update/google-chrome" \
+        MOCK_GH_PR_OUT="42" \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_list_ebuilds "${repo_dir}" "auto-update/google-chrome" \
+                "www-client/google-chrome" "google-chrome"
     )"
     expected_list="$(printf '%s\n%s' \
         "google-chrome-131.0.0.1-r1.ebuild" \
         "google-chrome-131.0.0.2.ebuild")"
     assert_eq "${expected_list}" "${output}" "pr_branch_list_ebuilds sorted"
 
-    if ! pr_branch_has_ebuild_version "${repo_dir}" \
-        "auto-update/google-chrome" "www-client/google-chrome" \
-        "google-chrome" "131.0.0.2"; then
+    if ! GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_OPEN_BRANCH="auto-update/google-chrome" \
+        MOCK_GH_PR_OUT="42" \
+        PATH="${bin_dir}:${PATH}" \
+        pr_branch_has_ebuild_version "${repo_dir}" \
+            "auto-update/google-chrome" "www-client/google-chrome" \
+            "google-chrome" "131.0.0.2"; then
         fail "pr_branch_has_ebuild_version should match exact version"
     fi
-    if ! pr_branch_has_ebuild_version "${repo_dir}" \
-        "origin/auto-update/google-chrome" "www-client/google-chrome" \
-        "google-chrome" "131.0.0.1"; then
+    if ! GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_OPEN_BRANCH="auto-update/google-chrome" \
+        MOCK_GH_PR_OUT="42" \
+        PATH="${bin_dir}:${PATH}" \
+        pr_branch_has_ebuild_version "${repo_dir}" \
+            "origin/auto-update/google-chrome" "www-client/google-chrome" \
+            "google-chrome" "131.0.0.1"; then
         fail "pr_branch_has_ebuild_version should match -r1 revision"
     fi
-    if pr_branch_has_ebuild_version "${repo_dir}" \
-        "auto-update/google-chrome" "www-client/google-chrome" \
-        "google-chrome" "131.0.0.3"; then
+    if GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_OPEN_BRANCH="auto-update/google-chrome" \
+        MOCK_GH_PR_OUT="42" \
+        PATH="${bin_dir}:${PATH}" \
+        pr_branch_has_ebuild_version "${repo_dir}" \
+            "auto-update/google-chrome" "www-client/google-chrome" \
+            "google-chrome" "131.0.0.3"; then
         fail "pr_branch_has_ebuild_version should not match newer version"
     fi
 
     local rc=0
     local err_output
     err_output="$(
-        pr_branch_list_ebuilds "${repo_dir}" "auto-update/nonexistent" \
-            "www-client/google-chrome" "google-chrome" 2>&1
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_OPEN_BRANCH="auto-update/google-chrome" \
+        MOCK_GH_PR_OUT="42" \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_list_ebuilds "${repo_dir}" "auto-update/nonexistent" \
+                "www-client/google-chrome" "google-chrome" 2>&1
     )" || rc="${?}"
     assert_eq "1" "${rc}" "missing PR branch returns 1"
     assert_eq "" "${err_output}" "missing PR branch logs no warning"
@@ -389,6 +456,7 @@ test_pr_branch_fetch_auth_and_fail_open() {
     local expected_b64
 
     expected_b64="$(printf 'x-access-token:%s' "${token}" | base64 --wrap=0)"
+    install_mock_gh_pr_list "${bin_dir}"
     init_test_repo_with_origin "${repo_dir}" "${work}/origin.git"
     mkdir --parents "${bin_dir}" "${repo_dir}/pkg"
     printf 'EAPI=8\n' > "${repo_dir}/pkg/pkg-1.0.ebuild"
@@ -418,7 +486,9 @@ EOF
     source "${SCRIPT_DIR}/lib-pr-branch.sh"
 
     GH_TOKEN="${token}" \
+    GITHUB_REPOSITORY="compact-orb/automatic-journey" \
     GIT_AUTH_LOG="${git_auth_log}" \
+    MOCK_GH_PR_OUT="42" \
     PATH="${bin_dir}:${PATH}" \
         pr_branch_fetch "${repo_dir}" "auto-update/pkg"
 
@@ -434,10 +504,92 @@ EOF
     local rc=0
     local err_output
     err_output="$(
-        pr_branch_fetch "${repo_dir}" "auto-update/pkg" 2>&1
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_OUT="42" \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_fetch "${repo_dir}" "auto-update/pkg" 2>&1
     )" || rc="${?}"
     assert_eq "1" "${rc}" "fetch error fails open with rc 1"
     assert_contains "${err_output}" "Warning:" "fetch error logs warning"
+}
+
+test_pr_branch_open_pr_states() {
+    local work="${TMP_DIR}/pr-branch-open-pr"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local gh_log="${work}/gh.log"
+    local rc=0
+    local err_output
+
+    install_mock_gh_pr_list "${bin_dir}"
+    init_test_repo "${repo_dir}"
+
+    # shellcheck source=.scripts/lib-pr-branch.sh
+    source "${SCRIPT_DIR}/lib-pr-branch.sh"
+
+    # 1. Open PR returns 0 and passes alphabetical GNU-long options
+    : > "${gh_log}"
+    if ! GH_LOG="${gh_log}" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_OUT="77" \
+        PATH="${bin_dir}:${PATH}" \
+        pr_branch_has_open_pr "${repo_dir}" "origin/auto-update/pkg"; then
+        fail "pr_branch_has_open_pr should return 0 when PR is open"
+    fi
+    local expected_args="pr list --base main --head auto-update/pkg "
+    expected_args+="--jq .[0].number // empty --json number --limit 1 "
+    expected_args+="--repo compact-orb/automatic-journey --state open"
+    assert_eq "${expected_args}" "$(cat "${gh_log}")" \
+        "pr_branch_has_open_pr passes expected gh pr list arguments"
+
+    # 2. Orphaned branch (empty gh pr list) returns 1 with no warning
+    rc=0
+    err_output="$(
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_OUT="" \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_has_open_pr "${repo_dir}" "auto-update/pkg" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "orphaned branch returns 1"
+    assert_eq "" "${err_output}" "orphaned branch logs no warning"
+
+    # 3. API failure logs warning and returns 1 (fail open)
+    rc=0
+    err_output="$(
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_FAIL=1 \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_has_open_pr "${repo_dir}" "auto-update/pkg" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "gh pr list error returns 1"
+    assert_contains "${err_output}" "Warning:" \
+        "gh pr list error logs warning"
+
+    # 4. Missing gh CLI logs warning and returns 1 (fail open)
+    rc=0
+    err_output="$(
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        PATH="" \
+            pr_branch_has_open_pr "${repo_dir}" "auto-update/pkg" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "missing gh returns 1"
+    assert_contains "${err_output}" "Warning:" "missing gh logs warning"
+
+    # 5. Missing repository context logs warning and returns 1 (fail open)
+    rc=0
+    err_output="$(
+        env --unset=GITHUB_REPOSITORY \
+            MOCK_GH_REPO="" \
+            PATH="${bin_dir}:${PATH}" \
+            bash -c '
+                source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
+                pr_branch_has_open_pr "'"${repo_dir}"'" "auto-update/pkg"
+            ' 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "missing repo context returns 1"
+    assert_contains "${err_output}" "Warning:" \
+        "missing repo context logs warning"
 }
 
 setup_pr_skip_download_repo() {
@@ -452,6 +604,7 @@ setup_pr_skip_download_repo() {
         "${repo_dir}/net-vpn/windscribe-bin" \
         "${repo_dir}/net-vpn/amneziawg-modules"
     install_mock_curl "${work}/bin"
+    install_mock_gh_pr_list "${work}/bin"
 
     printf 'EAPI=8\n' \
         > "${repo_dir}/net-vpn/windscribe-bin/windscribe-bin-2.25.0.ebuild"
@@ -490,6 +643,8 @@ test_pr_branch_skip_download_updaters() {
     output="$(
         CURL_FIXTURES_DIR="${work}/fixtures" \
         CURL_LOG="${curl_log}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_OUT="42" \
         PR_BRANCH="auto-update/windscribe-bin" \
         PATH="${work}/bin:${PATH}" \
             "${work}/repo/.scripts/update-windscribe.sh" "2.25.8"
@@ -504,6 +659,8 @@ test_pr_branch_skip_download_updaters() {
     output="$(
         CURL_FIXTURES_DIR="${work}/fixtures" \
         CURL_LOG="${curl_log}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_OUT="43" \
         PR_BRANCH="auto-update/amneziawg-modules" \
         PATH="${work}/bin:${PATH}" \
             "${work}/repo/.scripts/update-amneziawg-modules.sh" "v2.0.0-1"
@@ -513,6 +670,74 @@ test_pr_branch_skip_download_updaters() {
         "amneziawg logs PR branch up-to-date"
     assert_eq "" "$(cat "${curl_log}")" \
         "amneziawg skips curl when PR branch matches"
+}
+
+test_pr_branch_orphaned_and_api_fail_download_updaters() {
+    local work="${TMP_DIR}/pr-orphan-dl"
+    local curl_log="${work}/curl.log"
+    local ws_dir="${work}/repo/net-vpn/windscribe-bin"
+    local awg_dir="${work}/repo/net-vpn/amneziawg-modules"
+    local output
+
+    setup_pr_skip_download_repo "${work}"
+
+    # 1. Orphaned windscribe branch (no open PR) proceeds with update
+    : > "${curl_log}"
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    CURL_LOG="${curl_log}" \
+    GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+    MOCK_GH_PR_OUT="" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PR_BRANCH="auto-update/windscribe-bin" \
+    PATH="${work}/bin:${PATH}" \
+        "${work}/repo/.scripts/update-windscribe.sh" "2.25.8" >/dev/null
+    assert_contains "$(cat "${curl_log}")" "windscribe_2.25.8_amd64.deb" \
+        "orphaned windscribe branch downloads amd64 deb"
+    if [[ ! -f "${ws_dir}/windscribe-bin-2.25.8.ebuild" ]]; then
+        fail "orphaned windscribe branch did not create 2.25.8 ebuild"
+    fi
+
+    # 2. Orphaned amneziawg branch (no open PR) proceeds with update
+    : > "${curl_log}"
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    CURL_LOG="${curl_log}" \
+    GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+    MOCK_GH_PR_OUT="" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PR_BRANCH="auto-update/amneziawg-modules" \
+    PATH="${work}/bin:${PATH}" \
+        "${work}/repo/.scripts/update-amneziawg-modules.sh" "v2.0.0-1" \
+        >/dev/null
+    assert_contains "$(cat "${curl_log}")" "v2.0.0-1.tar.gz" \
+        "orphaned amneziawg branch downloads tarball"
+    if [[ ! -f "${awg_dir}/amneziawg-modules-2.0.0_p1.ebuild" ]]; then
+        fail "orphaned amneziawg branch did not create 2.0.0_p1 ebuild"
+    fi
+
+    # 3. API failure during open PR lookup fails open with warning
+    git -C "${work}/repo" checkout -- .
+    git -C "${work}/repo" clean -fd -- net-vpn/windscribe-bin >/dev/null
+    : > "${curl_log}"
+    output="$(
+        CURL_FIXTURES_DIR="${work}/fixtures" \
+        CURL_LOG="${curl_log}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_FAIL=1 \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PR_BRANCH="auto-update/windscribe-bin" \
+        PATH="${work}/bin:${PATH}" \
+            "${work}/repo/.scripts/update-windscribe.sh" "2.25.8" 2>&1
+    )"
+    assert_contains "${output}" "Warning:" \
+        "API failure during open PR check logs warning"
+    assert_contains "$(cat "${curl_log}")" "windscribe_2.25.8_amd64.deb" \
+        "API failure proceeds with windscribe download"
+    if [[ ! -f "${ws_dir}/windscribe-bin-2.25.8.ebuild" ]]; then
+        fail "API failure did not create windscribe 2.25.8 ebuild"
+    fi
 }
 
 test_pr_branch_newer_version_and_manual_run() {
@@ -525,6 +750,8 @@ test_pr_branch_newer_version_and_manual_run() {
     : > "${curl_log}"
     CURL_FIXTURES_DIR="${work}/fixtures" \
     CURL_LOG="${curl_log}" \
+    GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+    MOCK_GH_PR_OUT="42" \
     NET_CURL_RETRIES=0 \
     NET_RETRY_DELAY=0 \
     PR_BRANCH="auto-update/windscribe-bin" \
@@ -567,6 +794,7 @@ test_pr_branch_skip_git_tag_updaters() {
     setup_mock_updater_repo "${SCRIPT_DIR}" "${repo_dir}" \
         "update-mcpelauncher.sh" "update-nightcap.sh"
     mkdir --parents "${bin_dir}"
+    install_mock_gh_pr_list "${bin_dir}"
 
     for pkg in mcpelauncher mcpelauncher-ui-qt nightcap; do
         mkdir --parents "${repo_dir}/games-util/${pkg}"
@@ -588,6 +816,8 @@ test_pr_branch_skip_git_tag_updaters() {
 set -euo pipefail
 if [[ "\${1:-}" == "ls-remote" ]]; then
     printf '%s\n' "\${*}" >> "\${LS_REMOTE_LOG}"
+    printf '2222222222222222222222222222222222222222\trefs/tags/v1.2.0-qt6\n'
+    printf '2222222222222222222222222222222222222222\trefs/tags/v1.2.0\n'
     exit 0
 fi
 exec "${REAL_GIT}" "\${@}"
@@ -597,7 +827,9 @@ EOF
     for pkg in mcpelauncher mcpelauncher-ui-qt; do
         : > "${ls_log}"
         output="$(
+            GITHUB_REPOSITORY="compact-orb/automatic-journey" \
             LS_REMOTE_LOG="${ls_log}" \
+            MOCK_GH_PR_OUT="44" \
             PR_BRANCH="auto-update/${pkg}" \
             PATH="${bin_dir}:${PATH}" \
                 "${repo_dir}/.scripts/update-mcpelauncher.sh" \
@@ -611,7 +843,9 @@ EOF
 
     : > "${ls_log}"
     output="$(
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
         LS_REMOTE_LOG="${ls_log}" \
+        MOCK_GH_PR_OUT="45" \
         PR_BRANCH="auto-update/nightcap" \
         PATH="${bin_dir}:${PATH}" \
             "${repo_dir}/.scripts/update-nightcap.sh" "v1.2.0"
@@ -620,6 +854,40 @@ EOF
         "already up to date on origin/auto-update/nightcap" \
         "nightcap skips on PR branch match"
     assert_eq "" "$(cat "${ls_log}")" "nightcap skips resolve_tag_commit"
+
+    # Orphaned PR branches proceed with tag resolution and ebuild creation
+    for pkg in mcpelauncher mcpelauncher-ui-qt; do
+        : > "${ls_log}"
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        LS_REMOTE_LOG="${ls_log}" \
+        MOCK_GH_PR_OUT="" \
+        NET_GIT_RETRIES=1 \
+        NET_RETRY_DELAY=0 \
+        PR_BRANCH="auto-update/${pkg}" \
+        PATH="${bin_dir}:${PATH}" \
+            "${repo_dir}/.scripts/update-mcpelauncher.sh" \
+                "${pkg}" "v1.2.0-qt6" >/dev/null
+        assert_contains "$(cat "${ls_log}")" "ls-remote" \
+            "orphaned ${pkg} branch resolves tag commit"
+        if [[ ! -f "${repo_dir}/games-util/${pkg}/${pkg}-1.2.0.ebuild" ]]; then
+            fail "orphaned ${pkg} branch did not create 1.2.0 ebuild"
+        fi
+    done
+
+    : > "${ls_log}"
+    GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+    LS_REMOTE_LOG="${ls_log}" \
+    MOCK_GH_PR_OUT="" \
+    NET_GIT_RETRIES=1 \
+    NET_RETRY_DELAY=0 \
+    PR_BRANCH="auto-update/nightcap" \
+    PATH="${bin_dir}:${PATH}" \
+        "${repo_dir}/.scripts/update-nightcap.sh" "v1.2.0" >/dev/null
+    assert_contains "$(cat "${ls_log}")" "ls-remote" \
+        "orphaned nightcap branch resolves tag commit"
+    if [[ ! -f "${repo_dir}/games-util/nightcap/nightcap-1.2.0.ebuild" ]]; then
+        fail "orphaned nightcap branch did not create 1.2.0 ebuild"
+    fi
 }
 
 test_reusable_package_update_workflow() {
@@ -654,7 +922,10 @@ jobs = data.get("jobs", {})
 assert list(jobs.keys()) == ["update", "open-pr"]
 
 update_job = jobs["update"]
-assert update_job.get("permissions") == {"contents": "read"}
+assert update_job.get("permissions") == {
+    "contents": "read",
+    "pull-requests": "read",
+}
 assert update_job.get("outputs", {}).get("has-changes") == (
     "${{ steps.check-changes.outputs.has-changes }}"
 )
@@ -799,7 +1070,9 @@ test_amneziawg_happy_path
 test_pr_branch_git_auth
 test_pr_branch_list_and_match
 test_pr_branch_fetch_auth_and_fail_open
+test_pr_branch_open_pr_states
 test_pr_branch_skip_download_updaters
+test_pr_branch_orphaned_and_api_fail_download_updaters
 test_pr_branch_newer_version_and_manual_run
 test_pr_branch_skip_git_tag_updaters
 test_reusable_package_update_workflow
