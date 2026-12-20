@@ -17,18 +17,35 @@ net_curl() {
         "${@}"
 }
 
-net_git_ls_remote() {
+net_retry() {
+    if (( ${#} == 0 )); then
+        return 1
+    fi
+
+    local cmd_label="${1}"
+    if (( ${#} > 1 )) && [[ "${2}" != -* && "${2}" != *://* ]]; then
+        cmd_label+=" ${2}"
+    fi
+
     local attempt=1
     local max_attempts="${NET_GIT_RETRIES:-4}"
     local delay="${NET_RETRY_DELAY:-2}"
     local rc=0
 
+    if (( max_attempts < 1 )); then
+        max_attempts=1
+    fi
+
     while (( attempt <= max_attempts )); do
         rc=0
-        git ls-remote "${@}" && return 0 || rc="${?}"
+        if "${@}"; then
+            return 0
+        else
+            rc="${?}"
+        fi
         if (( attempt < max_attempts )); then
-            printf 'Warning: git ls-remote failed (attempt %d/%d, exit %d); ' \
-                "${attempt}" "${max_attempts}" "${rc}" >&2
+            printf 'Warning: %s failed (attempt %d/%d, exit %d); ' \
+                "${cmd_label}" "${attempt}" "${max_attempts}" "${rc}" >&2
             printf 'retrying in %ds...\n' "${delay}" >&2
             if (( delay > 0 )); then
                 sleep "${delay}"
@@ -39,4 +56,8 @@ net_git_ls_remote() {
     done
 
     return "${rc}"
+}
+
+net_git_ls_remote() {
+    net_retry git ls-remote "${@}"
 }

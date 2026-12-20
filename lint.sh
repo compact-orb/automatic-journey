@@ -49,6 +49,80 @@ check_shell_scripts() {
     echo "Checked ${#scripts[@]} shell scripts."
 }
 
+check_profile_env() {
+    shopt -s nullglob
+    local env_dir="profiles/features/optimize/env"
+    local penv_target="profiles/features/optimize/package.env"
+    local -a env_files=("${env_dir}"/*.conf)
+
+    if (( ${#env_files[@]} == 0 )); then
+        echo "ERROR: No profile env files found in ${env_dir}" >&2
+        exit 1
+    fi
+
+    local failed=0
+    local env_file
+    for env_file in "${env_files[@]}"; do
+        if ! bash -n "${env_file}"; then
+            failed=1
+        fi
+    done
+
+    local -a penv_files=()
+    if [[ -d "${penv_target}" ]]; then
+        local f
+        for f in "${penv_target}"/*; do
+            [[ -f "${f}" ]] && penv_files+=("${f}")
+        done
+    elif [[ -f "${penv_target}" ]]; then
+        penv_files+=("${penv_target}")
+    fi
+
+    if (( ${#penv_files[@]} == 0 )); then
+        echo "ERROR: No package.env files found at ${penv_target}" >&2
+        exit 1
+    fi
+
+    local target_count=0
+    local penv_file line lineno atom env_names env_name
+    for penv_file in "${penv_files[@]}"; do
+        lineno=0
+        while IFS= read -r line || [[ -n "${line}" ]]; do
+            lineno=$(( lineno + 1 ))
+            line="${line%%#*}"
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            [[ -z "${line}" ]] && continue
+
+            read -r atom env_names <<< "${line}"
+            if [[ -z "${env_names}" ]]; then
+                printf 'ERROR: %s:%d: missing env target for %s\n' \
+                    "${penv_file}" "${lineno}" "${atom}" >&2
+                failed=1
+                continue
+            fi
+
+            local -a env_list=()
+            read -r -a env_list <<< "${env_names}"
+            for env_name in "${env_list[@]}"; do
+                target_count=$(( target_count + 1 ))
+                if [[ ! -f "${env_dir}/${env_name}" ]]; then
+                    printf 'ERROR: %s:%d: missing profile env file %s/%s\n' \
+                        "${penv_file}" "${lineno}" "${env_dir}" "${env_name}" \
+                        >&2
+                    failed=1
+                fi
+            done
+        done < "${penv_file}"
+    done
+
+    if (( failed != 0 )); then
+        exit 1
+    fi
+    echo "Checked ${#env_files[@]} profile env files and" \
+        "${target_count} package.env targets."
+}
+
 check_workflow_yaml() {
     local py_bin
     py_bin="$(find_yaml_python)"
@@ -207,6 +281,7 @@ run_offline_tests() {
 }
 
 check_shell_scripts
+check_profile_env
 check_workflow_yaml
 check_ebuild_syntax
 check_manifests
