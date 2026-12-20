@@ -51,6 +51,7 @@ src_test() {
 	./tests/unit_hashed_cidr.sh || die
 	./tests/test_windscribe_api.sh || die
 	./tests/test_p2p_control.sh || die
+	python3 -m unittest tests/test_control_server.py -v || die
 }
 
 src_install() {
