@@ -998,9 +998,11 @@ assert update_job.get("permissions") == {
     "contents": "read",
     "pull-requests": "read",
 }
-assert update_job.get("outputs", {}).get("has-changes") == (
-    "${{ steps.check-changes.outputs.has-changes }}"
-)
+assert update_job.get("outputs", {}) == {
+    "artifact-name": "${{ steps.target.outputs.artifact-name }}",
+    "has-changes": "${{ steps.check-changes.outputs.has-changes }}",
+    "path": "${{ steps.target.outputs.path }}",
+}
 u_steps = {s["name"]: s for s in update_job["steps"]}
 assert (
     u_steps["Checkout Repository"]["with"].get("persist-credentials") is False
@@ -1008,8 +1010,14 @@ assert (
 assert u_steps["Run Update Script"]["env"].get("GH_TOKEN") == (
     "${{ secrets.GITHUB_TOKEN }}"
 )
+install_step = u_steps["Install Validation Tools"]
+assert (
+    install_step["if"] == "steps.check-changes.outputs.has-changes == 'true'"
+)
+assert install_step["uses"] == "./.github/actions/install-validation-tools"
 assert "GH_TOKEN" not in (u_steps["Validate Changes"].get("env") or {})
-assert "./lint.sh" in u_steps["Validate Changes"]["run"]
+assert u_steps["Validate Changes"]["run"].strip() == "./lint.sh"
+assert "apt-get" not in u_steps["Validate Changes"]["run"]
 assert u_steps["Upload Updated Package"]["with"].get("retention-days") == 1
 assert "has-changes == 'true'" in u_steps["Upload Updated Package"]["if"]
 
@@ -1021,17 +1029,25 @@ assert pr_job.get("permissions") == {
     "pull-requests": "write",
 }
 p_steps = {s["name"]: s for s in pr_job["steps"]}
+assert "Validate Target" not in p_steps
 assert (
     p_steps["Checkout Repository"]["with"].get("persist-credentials") is False
 )
+assert p_steps["Download Updated Package"]["with"]["name"] == (
+    "${{ needs.update.outputs.artifact-name }}"
+)
 assert p_steps["Download Updated Package"]["with"]["path"].startswith(
     "${{ runner.temp }}/"
+)
+assert p_steps["Restore Updated Package"]["env"]["TARGET"] == (
+    "${{ needs.update.outputs.path }}"
 )
 assert 'rm --force --recursive -- "${target}"' in (
     p_steps["Restore Updated Package"]["run"]
 )
 pr_step = p_steps["Open Pull Request"]
 assert pr_step["env"].get("GH_TOKEN") == "${{ secrets.GITHUB_TOKEN }}"
+assert pr_step["env"].get("TARGET") == "${{ needs.update.outputs.path }}"
 assert "source ./.scripts/ebuild-common.sh" in pr_step["run"]
 assert "select_latest_ebuild" in pr_step["run"]
 assert "ebuilds[0]" not in pr_step["run"]
@@ -1133,6 +1149,86 @@ EOF
     fi
 }
 
+test_validation_tools_action_and_lint() {
+    local py_bin=""
+    local candidate
+    local work="${TMP_DIR}/lint-action-check"
+    local err_out
+
+    for candidate in python3 /usr/bin/python3; do
+        if command -v "${candidate}" >/dev/null 2>&1 &&
+            "${candidate}" -c 'import yaml' 2>/dev/null; then
+            py_bin="${candidate}"
+            break
+        fi
+    done
+    if [[ -z "${py_bin}" ]]; then
+        fail "python3 with PyYAML is required for action verification"
+    fi
+
+    "${py_bin}" - "${REPO_ROOT}" << 'EOF'
+from pathlib import Path
+import sys
+import yaml
+
+root = Path(sys.argv[1])
+action_path = root / ".github/actions/install-validation-tools/action.yml"
+lines = action_path.read_text(encoding="utf-8").splitlines()
+for lineno, line in enumerate(lines, start=1):
+    if len(line) > 80:
+        sys.exit(f"{action_path}:{lineno} exceeds 80 columns ({len(line)})")
+
+action = yaml.safe_load("\n".join(lines))
+assert action["runs"]["using"] == "composite"
+steps = action["runs"]["steps"]
+assert len(steps) == 1
+assert steps[0]["shell"] == "bash"
+run_cmd = steps[0]["run"]
+for token in (
+    "Acquire::Retries=5",
+    "Acquire::http::Timeout=30",
+    "Acquire::https::Timeout=30",
+    "DPkg::Lock::Timeout=60",
+    "DEBIAN_FRONTEND=noninteractive",
+    "python3-yaml",
+    "shellcheck",
+):
+    assert token in run_cmd, f"missing {token}"
+
+ci_path = root / ".github/workflows/ci.yml"
+ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
+ci_steps = {s["name"]: s for s in ci["jobs"]["ci"]["steps"]}
+assert ci_steps["Install Validation Tools"]["uses"] == (
+    "./.github/actions/install-validation-tools"
+)
+
+for wf in sorted((root / ".github/workflows").glob("*.yml")):
+    text = wf.read_text(encoding="utf-8")
+    assert "apt-get" not in text, f"{wf} still contains apt-get"
+EOF
+
+    mkdir --parents "${work}/.github/actions/bad-action"
+    cp --recursive "${REPO_ROOT}/.github/workflows" "${work}/.github/"
+    cp "${REPO_ROOT}/lint.sh" "${work}/lint.sh"
+    cat << 'EOF' > "${work}/.github/actions/bad-action/action.yml"
+name: Bad Action
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: sudo apt-get update
+EOF
+    if err_out="$(
+        cd "${work}" && bash -euo pipefail -c \
+            'eval "$(sed "/^check_shell_scripts$/,\$d" ./lint.sh)"
+             check_workflow_yaml' 2>&1
+    )"; then
+        fail "check_workflow_yaml accepted composite action missing apt_tokens"
+    fi
+    assert_contains "${err_out}" "bad-action/action.yml apt-get step missing" \
+        "check_workflow_yaml reports missing apt token in composite action"
+}
+
 test_scripts_help_flag
 test_windscribe_preserves_revision_ebuild
 test_windscribe_download_failure_atomic
@@ -1150,4 +1246,5 @@ test_pr_branch_newer_version_and_manual_run
 test_pr_branch_skip_git_tag_updaters
 test_reusable_package_update_workflow
 test_updaters_select_latest_template
+test_validation_tools_action_and_lint
 echo "All updater tests passed."

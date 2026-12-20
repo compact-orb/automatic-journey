@@ -932,8 +932,16 @@ assert "git status --porcelain -- www-client/google-chrome" in check_chg["run"]
 assert "has-changes=true" in check_chg["run"]
 assert "has-changes=false" in check_chg["run"]
 
+install_step = u_steps["Install Validation Tools"]
+assert (
+    install_step["if"] == "steps.check-changes.outputs.has-changes == 'true'"
+)
+assert install_step["uses"] == "./.github/actions/install-validation-tools"
+
 val_step = u_steps["Validate Changes"]
 assert val_step["if"] == "steps.check-changes.outputs.has-changes == 'true'"
+assert val_step["run"].strip() == "./lint.sh"
+assert "apt-get" not in val_step["run"]
 
 upload_step = u_steps["Upload Updated Package"]
 assert upload_step["if"] == "steps.check-changes.outputs.has-changes == 'true'"
