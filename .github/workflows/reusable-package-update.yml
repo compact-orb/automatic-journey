@@ -188,6 +188,7 @@ jobs:
           TARGET: ${{ steps.target.outputs.path }}
         run: |
           shopt -s nullglob
+          source ./.scripts/ebuild-common.sh
           target="${TARGET%/}"
           pkg="${target##*/}"
           ebuilds=("${target}/${pkg}"-*.ebuild)
@@ -195,9 +196,7 @@ jobs:
             echo "Error: No ebuild found in ${target}." >&2
             exit 1
           fi
-          ebuild_name="$(basename "${ebuilds[0]}")"
-          version="${ebuild_name#"${pkg}-"}"
-          version="${version%.ebuild}"
+          version="$(extract_version "${target}" "${ebuilds[0]}")"
           ./.scripts/github-pr.sh \
             --branch "auto-update/${pkg}" \
             --message "${target}: update to ${version}" \

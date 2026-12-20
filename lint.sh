@@ -26,6 +26,7 @@ check_shell_scripts() {
         .scripts/*.sh
         profiles/features/optimize/profile.bashrc
         tests/*.sh
+        tests/lib/*.sh
     )
     if (( ${#scripts[@]} == 0 )); then
         echo "ERROR: No shell scripts found" >&2
@@ -186,11 +187,28 @@ print(f"Validated {len(manifests)} Manifest files.")
 EOF
 }
 
+run_offline_tests() {
+    shopt -s nullglob
+    local -a discovered=(tests/test-*.sh)
+    if (( ${#discovered[@]} == 0 )); then
+        echo "ERROR: No test scripts found in tests/" >&2
+        exit 1
+    fi
+
+    local -a test_scripts=()
+    mapfile -t test_scripts < <(
+        printf '%s\n' "${discovered[@]}" | LC_ALL=C sort
+    )
+
+    local test_script
+    for test_script in "${test_scripts[@]}"; do
+        "${test_script}"
+    done
+}
+
 check_shell_scripts
 check_workflow_yaml
 check_ebuild_syntax
 check_manifests
-./.scripts/test-ebuild-common.sh
-bash .scripts/test-scripts.sh
-./tests/test_scripts.sh
+run_offline_tests
 echo "All checks passed."

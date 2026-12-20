@@ -1,0 +1,287 @@
+#!/usr/bin/env bash
+# Offline unit tests for profiles/features/optimize/profile.bashrc.
+
+set -euo pipefail
+
+TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${TESTS_DIR}/.." && pwd)"
+PROFILE_BASHRC="${REPO_ROOT}/profiles/features/optimize/profile.bashrc"
+
+# shellcheck source=tests/lib/assert.sh
+source "${TESTS_DIR}/lib/assert.sh"
+
+TMP_DIR="$(mktemp --directory)"
+trap 'rm --force --recursive "${TMP_DIR}"' EXIT
+
+stage_profile_dir() {
+    local dest="${1}"
+
+    mkdir --parents "${dest}"
+    cp "${PROFILE_BASHRC}" "${dest}/profile.bashrc"
+}
+
+test_opt_is_gcc() {
+    local work="${TMP_DIR}/is-gcc"
+    stage_profile_dir "${work}"
+
+    if ! (
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0" SLOT="0"
+        tc-is-gcc() { return 0; }
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        _opt_is_gcc
+    ); then
+        fail "_opt_is_gcc should return 0 when tc-is-gcc succeeds"
+    fi
+
+    if ! (
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0" SLOT="0"
+        CC="/usr/bin/x86_64-pc-linux-gnu-gcc-14 -m64" CXX="clang++"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        _opt_is_gcc
+    ); then
+        fail "_opt_is_gcc should detect versioned gcc in CC"
+    fi
+
+    if ! (
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0" SLOT="0"
+        CC="clang" CXX="x86_64-pc-linux-gnu-g++-14"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        _opt_is_gcc
+    ); then
+        fail "_opt_is_gcc should detect versioned g++ in CXX"
+    fi
+
+    if (
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0" SLOT="0"
+        CC="clang" CXX="clang++"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        _opt_is_gcc
+    ); then
+        fail "_opt_is_gcc should return non-zero for clang/clang++"
+    fi
+}
+
+test_sanitize_flags_gcc() {
+    local work="${TMP_DIR}/sanitize-gcc"
+    local result
+
+    stage_profile_dir "${work}"
+    result="$(
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0" SLOT="0"
+        CC="gcc" CXX="g++"
+        CFLAGS="-O2 -Xclang=-mllvm -Xclang=-polly-vectorizer=stripmine"
+        CFLAGS+=" -mllvm -polly -flto=thin -pipe"
+        CXXFLAGS="-O2 -polly-parallel -flto=thin"
+        LDFLAGS="-Wl,-O1 -Wl,--lto-O3 -Wl,--undefined-version"
+        LDFLAGS+=" -fuse-ld=lld -flto=thin"
+        CGO_LDFLAGS="-Wl,--lto-O3 -fuse-ld=lld"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        printf 'CFLAGS=%s\nCXXFLAGS=%s\nLDFLAGS=%s\nCGO_LDFLAGS=%s\n' \
+            "${CFLAGS}" "${CXXFLAGS}" "${LDFLAGS}" "${CGO_LDFLAGS}"
+    )"
+
+    assert_contains "${result}" "CFLAGS=-O2 -flto=auto -pipe" \
+        "sanitize_flags rewrites GCC CFLAGS"
+    assert_contains "${result}" "CXXFLAGS=-O2 -flto=auto" \
+        "sanitize_flags rewrites GCC CXXFLAGS"
+    assert_contains "${result}" "LDFLAGS=-Wl,-O1 -fuse-ld=bfd -flto=auto" \
+        "sanitize_flags rewrites GCC LDFLAGS"
+    assert_contains "${result}" "CGO_LDFLAGS=-fuse-ld=bfd" \
+        "sanitize_flags rewrites GCC CGO_LDFLAGS"
+}
+
+test_sanitize_flags_clang_noop() {
+    local work="${TMP_DIR}/sanitize-clang"
+    local result
+
+    stage_profile_dir "${work}"
+    result="$(
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0" SLOT="0"
+        CC="clang" CXX="clang++"
+        CFLAGS="-O2 -mllvm -polly -flto=thin"
+        LDFLAGS="-Wl,--lto-O3 -fuse-ld=lld -flto=thin"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        printf 'CFLAGS=%s\nLDFLAGS=%s\n' "${CFLAGS}" "${LDFLAGS}"
+    )"
+
+    assert_contains "${result}" "CFLAGS=-O2 -mllvm -polly -flto=thin" \
+        "sanitize_flags preserves Clang CFLAGS"
+    assert_contains "${result}" "LDFLAGS=-Wl,--lto-O3 -fuse-ld=lld -flto=thin" \
+        "sanitize_flags preserves Clang LDFLAGS"
+}
+
+test_source_profile_package_env_file() {
+    local work="${TMP_DIR}/penv-file"
+    local result
+
+    stage_profile_dir "${work}"
+    mkdir --parents "${work}/env"
+    printf 'ENV_APPLIED+="cp,"\n' > "${work}/env/a.conf"
+    printf 'ENV_APPLIED+="slot,"\n' > "${work}/env/b.conf"
+    printf 'ENV_APPLIED+="cpv,"\n' > "${work}/env/c.conf"
+    printf 'ENV_APPLIED+="cpf,"\n' > "${work}/env/d.conf"
+    printf 'ENV_APPLIED+="nope,"\n' > "${work}/env/nope.conf"
+
+    cat << 'EOF' > "${work}/package.env"
+# comment line
+app-misc/demo a.conf
+app-misc/demo:2 b.conf # inline comment
+=app-misc/demo-1.0 c.conf
+=app-misc/demo-1.0-r1 d.conf
+app-misc/other nope.conf
+EOF
+
+    result="$(
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0-r1"
+        SLOT="2/3" CC="clang" CXX="clang++" ENV_APPLIED=""
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        printf '%s\n' "${ENV_APPLIED}"
+    )"
+    assert_eq "cp,slot,cpv,cpf," "${result}" \
+        "_source_profile_package_env matches cp, slot, cpv, cpf"
+}
+
+test_source_profile_package_env_dir() {
+    local work="${TMP_DIR}/penv-dir"
+    local result
+
+    stage_profile_dir "${work}"
+    mkdir --parents "${work}/env" "${work}/package.env"
+    printf 'ENV_APPLIED+="one,"\n' > "${work}/env/one.conf"
+    printf 'ENV_APPLIED+="two,"\n' > "${work}/env/two.conf"
+    printf 'app-misc/demo one.conf two.conf\n' > "${work}/package.env/01-demo"
+
+    result="$(
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0"
+        SLOT="0" CC="clang" CXX="clang++" ENV_APPLIED=""
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        printf '%s\n' "${ENV_APPLIED}"
+    )"
+    assert_eq "one,two," "${result}" \
+        "_source_profile_package_env loads multi-env from directory"
+}
+
+test_apply_profile_patches_and_namespace() {
+    local work="${TMP_DIR}/patches"
+    local applied_log="${work}/applied.log"
+
+    stage_profile_dir "${work}"
+    mkdir --parents \
+        "${work}/patches/app-misc/demo" \
+        "${work}/patches/app-misc/demo-1.0" \
+        "${work}/patches/app-misc/demo-1.0-r1" \
+        "${work}/patches/ps4/app-misc/demo"
+    : > "${work}/patches/app-misc/demo/01-pn.patch"
+    : > "${work}/patches/app-misc/demo-1.0/02-p.diff"
+    : > "${work}/patches/app-misc/demo-1.0-r1/03-pf.patch"
+    : > "${work}/patches/ps4/app-misc/demo/04-ns.patch"
+
+    (
+        set +e
+        export CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0-r1"
+        export SLOT="0" CC="clang" CXX="clang++" PROFILE_PATCH_NAMESPACE="ps4"
+        einfo() { :; }
+        die() { printf 'DIE:%s\n' "${1}" >&2; exit 1; }
+        eapply() { printf '%s\n' "$(basename "${1}")" >> "${applied_log}"; }
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        _apply_profile_patches
+    )
+
+    local expected
+    expected="$(printf '01-pn.patch\n02-p.diff\n03-pf.patch\n04-ns.patch')"
+    assert_eq "${expected}" "$(cat "${applied_log}")" \
+        "_apply_profile_patches applies PN, P, PF, and namespace patches"
+
+    local err_out
+    local rc=0
+    err_out="$(
+        set +e
+        export CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0-r1"
+        export SLOT="0" CC="clang" CXX="clang++"
+        einfo() { :; }
+        die() { printf 'DIE:%s\n' "${1}" >&2; exit 1; }
+        eapply() { return 1; }
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        _apply_profile_patches 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "_apply_profile_patches fails when eapply fails"
+    assert_contains "${err_out}" "DIE:Failed to apply profile patch" \
+        "_apply_profile_patches calls die on eapply failure"
+}
+
+test_post_src_prepare_kernel_config_merge() {
+    local work="${TMP_DIR}/kconfig"
+    local src_dir="${work}/src"
+    local merge_log="${work}/merge.log"
+
+    stage_profile_dir "${work}"
+    mkdir --parents "${work}/kernel-config.d" "${src_dir}/scripts/kconfig"
+    printf 'CONFIG_FOO=y\n' > "${work}/kernel-config.d/01-foo.config"
+    printf 'CONFIG_BAR=y\n' > "${work}/kernel-config.d/02-bar.config"
+    printf '# base config\n' > "${src_dir}/.config"
+
+    cat << EOF > "${src_dir}/scripts/kconfig/merge_config.sh"
+#!/usr/bin/env bash
+printf '%s\n' "\${*}" > "${merge_log}"
+EOF
+    chmod +x "${src_dir}/scripts/kconfig/merge_config.sh"
+
+    (
+        set +e
+        cd "${src_dir}"
+        CATEGORY="sys-kernel" PN="gentoo-kernel"
+        P="gentoo-kernel-6.12" PF="gentoo-kernel-6.12"
+        SLOT="6.12" CC="clang" CXX="clang++"
+        einfo() { :; }
+        die() { exit 1; }
+        eapply() { :; }
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        post_src_prepare
+    )
+
+    local logged
+    logged="$(cat "${merge_log}")"
+    assert_contains "${logged}" "-m -r .config" \
+        "post_src_prepare invokes merge_config.sh with -m -r .config"
+    assert_contains "${logged}" "01-foo.config" \
+        "post_src_prepare passes 01-foo.config snippet"
+    assert_contains "${logged}" "02-bar.config" \
+        "post_src_prepare passes 02-bar.config snippet"
+
+    rm --force "${merge_log}"
+    (
+        set +e
+        cd "${src_dir}"
+        export CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0"
+        export SLOT="0" CC="clang" CXX="clang++"
+        einfo() { :; }
+        die() { exit 1; }
+        eapply() { :; }
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        post_src_prepare
+    )
+    if [[ -e "${merge_log}" ]]; then
+        fail "post_src_prepare should not merge kernel configs for non-kernel"
+    fi
+}
+
+test_opt_is_gcc
+test_sanitize_flags_gcc
+test_sanitize_flags_clang_noop
+test_source_profile_package_env_file
+test_source_profile_package_env_dir
+test_apply_profile_patches_and_namespace
+test_post_src_prepare_kernel_config_merge
+echo "All profile.bashrc tests passed."
