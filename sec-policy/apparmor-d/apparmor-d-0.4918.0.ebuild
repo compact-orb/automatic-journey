@@ -157,13 +157,15 @@ pkg_postinst() {
 	if [[ -z ${REPLACING_VERSIONS} ]]; then
 		elog "apparmor.d profiles have been installed."
 		elog "To install profiles into /etc/apparmor.d in complain mode:"
-		elog "  aa-install -i -c"
+		elog "  DISTRIBUTION=arch aa-install -i -c"
 		elog "Make sure apparmor.service is enabled:"
 		elog "  systemctl enable --now apparmor.service"
 	elif [[ -z ${ROOT} && -f /etc/apparmor/install.db ]] && use tools; then
 		elog "Refreshing installed AppArmor profiles..."
-		DISTRIBUTION=arch /usr/bin/aa-install --install --no-reload \
-			|| ewarn "aa-install failed; run 'aa-install --install' manually"
+		DISTRIBUTION=arch /usr/bin/aa-install --install --no-reload || {
+			ewarn "aa-install failed; run manually:"
+			ewarn "  DISTRIBUTION=arch aa-install --install"
+		}
 		if systemctl is-active --quiet apparmor.service 2>/dev/null; then
 			/usr/share/apparmor/apparmor_load.sh \
 				|| ewarn "AppArmor profile reload failed"

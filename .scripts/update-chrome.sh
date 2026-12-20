@@ -62,7 +62,28 @@ trap 'rm --force --recursive "${tmp_dir}"' EXIT
 
 # 1. Stage metadata.xml
 if [[ -f "${UPSTREAM_DIR}/metadata.xml" ]]; then
-    cp "${UPSTREAM_DIR}/metadata.xml" "${tmp_dir}/metadata.xml"
+    maintainer_expr='/^[[:space:]]*<maintainer[[:space:]>]/,'
+    maintainer_expr+='/^[[:space:]]*<\/maintainer>$/c\'
+    maintainer_expr+='\t<maintainer type="person">\n'
+    maintainer_expr+='\t\t<email>compact-orb@compact-orb.ovh</email>\n'
+    maintainer_expr+='\t\t<name>Compact Orb</name>\n'
+    maintainer_expr+='\t</maintainer>'
+
+    sed --expression="${maintainer_expr}" \
+        "${UPSTREAM_DIR}/metadata.xml" > "${tmp_dir}/metadata.xml"
+
+    if ! grep --fixed-strings --quiet -- '<maintainer type="person">' \
+        "${tmp_dir}/metadata.xml" ||
+        ! grep --fixed-strings --quiet -- \
+            '<email>compact-orb@compact-orb.ovh</email>' \
+            "${tmp_dir}/metadata.xml" ||
+        ! grep --fixed-strings --quiet -- '<name>Compact Orb</name>' \
+            "${tmp_dir}/metadata.xml" ||
+        grep --fixed-strings --quiet -- 'chromium@gentoo.org' \
+            "${tmp_dir}/metadata.xml"; then
+        echo "Error: Failed to rewrite maintainer in metadata.xml." >&2
+        exit 1
+    fi
 fi
 
 # 2. Stage rendered upstream ebuilds
@@ -77,11 +98,26 @@ for ebuild_path in "${upstream_ebuilds[@]}"; do
     src_uri_expr+='${MY_PN}/${MY_P}_amd64.deb\n'
     src_uri_expr+="\t${WIDEVINE_URL}\n\""
 
+    # Multiline pkg_nofetch and pkg_pretend replacements
+    nofetch_expr='/^pkg_nofetch() {$/,/^}$/c\'
+    nofetch_expr+='pkg_nofetch() {\n'
+    nofetch_expr+='\teerror "Please wait 24 hours and sync the '
+    nofetch_expr+='automatic-journey overlay before reporting a bug '
+    nofetch_expr+='for google-chrome fetch failures."\n}'
+
+    pretend_expr='/^pkg_pretend() {$/,/^}$/c\'
+    pretend_expr+='pkg_pretend() {\n'
+    pretend_expr+='\t# Protect against people using autounmask '
+    pretend_expr+='overzealously\n'
+    pretend_expr+='\tuse amd64 || die "${PN} only works on amd64."\n}'
+
     # Adapt upstream ebuild for this overlay
     sed \
         --expression='s/^KEYWORDS=".*"/KEYWORDS="-* amd64"/' \
         --expression='s/^src_install()/upstream_src_install()/' \
         --expression="${src_uri_expr}" \
+        --expression="${nofetch_expr}" \
+        --expression="${pretend_expr}" \
         "${ebuild_path}" > "${staged_ebuild}"
 
     # Append custom src_install (ebuilds use tabs)
@@ -146,6 +182,22 @@ EOF
     if ! grep --fixed-strings --quiet -- "${WIDEVINE_URL}" \
         <<< "${src_uri_block}"; then
         echo "Error: Failed to rewrite SRC_URI in ${ebuild_name}." >&2
+        exit 1
+    fi
+
+    nofetch_block="$(awk '/^pkg_nofetch\(\) \{$/,/^}$/' "${staged_ebuild}")"
+    if ! grep --fixed-strings --quiet -- \
+        'sync the automatic-journey overlay' <<< "${nofetch_block}"; then
+        echo "Error: Failed to rewrite pkg_nofetch in ${ebuild_name}." >&2
+        exit 1
+    fi
+
+    pretend_block="$(awk '/^pkg_pretend\(\) \{$/,/^}$/' "${staged_ebuild}")"
+    if ! grep --fixed-strings --quiet -- \
+        'use amd64 || die "${PN} only works on amd64."' \
+        <<< "${pretend_block}" ||
+        grep --fixed-strings --quiet -- 'arm64' <<< "${pretend_block}"; then
+        echo "Error: Failed to rewrite pkg_pretend in ${ebuild_name}." >&2
         exit 1
     fi
 

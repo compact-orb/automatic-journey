@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
 <pkgmetadata>
-	<maintainer type="project">
-		<email>chromium@gentoo.org</email>
-		<name>Chromium in Gentoo Project</name>
+	<maintainer type="person">
+		<email>compact-orb@compact-orb.ovh</email>
+		<name>Compact Orb</name>
 	</maintainer>
 	<longdescription>
 		Google Chrome is a browser that combines a minimal design with

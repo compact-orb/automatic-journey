@@ -140,7 +140,13 @@ EOF
 
     cat << 'EOF' > "${upstream_dir}/metadata.xml"
 <?xml version="1.0" encoding="UTF-8"?>
-<pkgmetadata/>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="project">
+		<email>chromium@gentoo.org</email>
+		<name>Chromium in Gentoo Project</name>
+	</maintainer>
+</pkgmetadata>
 EOF
 
     cat << 'EOF' > "${upstream_dir}/google-chrome-130.0.6723.58.ebuild"
@@ -151,6 +157,15 @@ KEYWORDS="-* ~amd64"
 SRC_URI="
 	https://dl.google.com/linux/chrome/deb/pool/main/g/${MY_PN}/${MY_P}_amd64.deb
 "
+
+pkg_nofetch() {
+	eerror "Please wait 24 hours and sync your tree before reporting."
+}
+
+pkg_pretend() {
+	# Protect against people using autounmask overzealously
+	use amd64 || use arm64 || die "${PN} only works on (amd64, arm64)."
+}
 
 src_install() {
 	echo "upstream"
@@ -186,11 +201,56 @@ EOF
     if ! grep --fixed-strings --quiet 'KEYWORDS="-* amd64"' "${rendered}"; then
         fail "rendered ebuild missing rewritten KEYWORDS"
     fi
+    if ! grep --fixed-strings --quiet 'sync the automatic-journey overlay' \
+        "${rendered}"; then
+        fail "rendered ebuild missing rewritten pkg_nofetch"
+    fi
+    if grep --fixed-strings --quiet 'arm64' "${rendered}" ||
+        ! grep --fixed-strings --quiet \
+            'use amd64 || die "${PN} only works on amd64."' "${rendered}"; then
+        fail "rendered ebuild missing amd64-only pkg_pretend"
+    fi
+    if grep --fixed-strings --quiet 'chromium@gentoo.org' \
+        "${overlay_dir}/metadata.xml" ||
+        ! grep --fixed-strings --quiet \
+            '<email>compact-orb@compact-orb.ovh</email>' \
+            "${overlay_dir}/metadata.xml" ||
+        ! grep --fixed-strings --quiet '<name>Compact Orb</name>' \
+            "${overlay_dir}/metadata.xml"; then
+        fail "rendered metadata.xml missing Compact Orb maintainer"
+    fi
     if ! grep --fixed-strings --quiet "DIST libwidevinecdm.so " \
         "${overlay_dir}/Manifest"; then
         fail "update-chrome.sh did not record libwidevinecdm.so in Manifest"
     fi
-    pass "update-chrome.sh offline render and CHROME_OS_UA removal"
+
+    local rerun_out
+    rerun_out="$(
+        PATH="${mock_bin}:${PATH}" \
+            "${REPO_ROOT}/.scripts/update-chrome.sh" \
+            "${upstream_dir}" \
+            "${overlay_dir}" \
+            "https://example.invalid/libwidevinecdm.so"
+    )"
+    if [[ "${rerun_out}" != "Google Chrome is already up to date." ]]; then
+        fail "update-chrome.sh did not early-exit on unchanged rerun"
+    fi
+
+    local bad_upstream="${TMP_DIR}/upstream-chrome-bad"
+    mkdir --parents "${bad_upstream}"
+    cp "${upstream_dir}/Manifest" \
+        "${upstream_dir}/google-chrome-130.0.6723.58.ebuild" \
+        "${bad_upstream}/"
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<pkgmetadata/>\n' \
+        > "${bad_upstream}/metadata.xml"
+    if PATH="${mock_bin}:${PATH}" \
+        "${REPO_ROOT}/.scripts/update-chrome.sh" \
+        "${bad_upstream}" \
+        "${overlay_dir}" \
+        "https://example.invalid/libwidevinecdm.so" >/dev/null 2>&1; then
+        fail "update-chrome.sh should fail fast on missing maintainer block"
+    fi
+    pass "update-chrome.sh offline render, rewrites, and idempotency"
 }
 
 test_lib_net_retry_and_curl
