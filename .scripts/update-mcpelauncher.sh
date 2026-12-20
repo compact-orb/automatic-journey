@@ -62,7 +62,9 @@ update_pkg() {
     if [[ -n "${PR_BRANCH:-}" ]] && pr_branch_has_ebuild_version \
         "${REPO_ROOT}" "${PR_BRANCH}" "games-util/${pkg_name}" \
         "${pkg_name}" "${ver}"; then
-        echo "${pkg_name} is already up to date on origin/${PR_BRANCH#origin/} (${ver})."
+        printf '%s %s\n' \
+            "${pkg_name} is already up to date on" \
+            "origin/${PR_BRANCH#origin/} (${ver})."
         return 0
     fi
 

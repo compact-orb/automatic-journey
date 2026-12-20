@@ -64,7 +64,9 @@ fi
 if [[ -n "${PR_BRANCH:-}" ]] && pr_branch_has_ebuild_version \
     "${REPO_ROOT}" "${PR_BRANCH}" "net-vpn/windscribe-bin" \
     "windscribe-bin" "${TARGET_VER}"; then
-    echo "Windscribe is already up to date on origin/${PR_BRANCH#origin/} (${TARGET_VER})."
+    printf '%s %s\n' \
+        "Windscribe is already up to date on" \
+        "origin/${PR_BRANCH#origin/} (${TARGET_VER})."
     exit 0
 fi
 template_ebuild="${existing_ebuilds[0]}"
