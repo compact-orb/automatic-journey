@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Validate Gentoo Manifest files under a repository root."""
+
+import re
+import sys
+from pathlib import Path
+
+LINE_RE = re.compile(
+    r"^(AUX|DIST|EBUILD|MISC)\s+(\S+)\s+\d+"
+    r"(?:\s+[A-Z0-9]+\s+[0-9a-f]+)+$"
+)
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) > 2:
+        sys.exit("ERROR: Usage: check-manifests.py [root_dir]")
+
+    root = Path(argv[1]) if len(argv) == 2 else Path(".")
+    manifests = sorted(
+        p for p in root.rglob("Manifest")
+        if ".git" not in p.parts
+    )
+    if not manifests:
+        sys.exit("ERROR: No Manifest files found")
+
+    for manifest in manifests:
+        lines = manifest.read_text(encoding="utf-8").splitlines()
+        if not lines:
+            sys.exit(f"ERROR: {manifest} is empty")
+        seen = set()
+        for lineno, line in enumerate(lines, start=1):
+            match = LINE_RE.match(line)
+            if not match:
+                sys.exit(
+                    f"ERROR: {manifest}:{lineno}: "
+                    f"invalid Manifest entry: {line!r}"
+                )
+            key = (match.group(1), match.group(2))
+            if key in seen:
+                sys.exit(
+                    f"ERROR: {manifest}:{lineno}: "
+                    f"duplicate Manifest entry: {key[0]} {key[1]}"
+                )
+            seen.add(key)
+
+    print(f"Validated {len(manifests)} Manifest files.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

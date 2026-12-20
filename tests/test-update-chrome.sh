@@ -879,17 +879,9 @@ EOF
 
 test_update_chrome_workflow() {
     local workflow="${REPO_ROOT}/.github/workflows/update-chrome.yml"
-    local py_bin=""
-    local candidate
+    local py_bin
 
-    for candidate in python3 /usr/bin/python3; do
-        if command -v "${candidate}" >/dev/null 2>&1 &&
-            "${candidate}" -c 'import yaml' 2>/dev/null; then
-            py_bin="${candidate}"
-            break
-        fi
-    done
-    if [[ -z "${py_bin}" ]]; then
+    if ! py_bin="$(find_yaml_python)"; then
         fail "python3 with PyYAML is required for workflow verification"
     fi
 
