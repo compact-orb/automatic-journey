@@ -1209,7 +1209,8 @@ EOF
 
     mkdir --parents "${work}/.github/actions/bad-action"
     cp --recursive "${REPO_ROOT}/.github/workflows" "${work}/.github/"
-    cp "${REPO_ROOT}/lint.sh" "${work}/lint.sh"
+    sed '/^check_shell_scripts$/,$d' "${REPO_ROOT}/lint.sh" \
+        > "${work}/lint-lib.sh"
     cat << 'EOF' > "${work}/.github/actions/bad-action/action.yml"
 name: Bad Action
 runs:
@@ -1220,8 +1221,7 @@ runs:
 EOF
     if err_out="$(
         cd "${work}" && bash -euo pipefail -c \
-            'eval "$(sed "/^check_shell_scripts$/,\$d" ./lint.sh)"
-             check_workflow_yaml' 2>&1
+            'source ./lint-lib.sh && check_workflow_yaml' 2>&1
     )"; then
         fail "check_workflow_yaml accepted composite action missing apt_tokens"
     fi
