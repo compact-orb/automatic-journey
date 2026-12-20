@@ -15,6 +15,41 @@ source "${SCRIPT_DIR}/ebuild-common.sh"
 # shellcheck source=.scripts/lib-pr-branch.sh
 source "${SCRIPT_DIR}/lib-pr-branch.sh"
 
+usage() {
+    cat << 'EOF'
+Usage: update-amneziawg-modules.sh [options] [tag_or_version]
+
+Update the AmneziaWG kernel module ebuild and Manifest in the overlay.
+
+Options:
+  --help, -h  Show this help message
+
+Arguments:
+  tag_or_version  Upstream tag or Gentoo version (default: latest v* tag)
+EOF
+}
+
+while (( ${#} > 0 )); do
+    case "${1}" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            echo "Error: Unknown option: ${1}" >&2
+            usage >&2
+            exit 1
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
 # 1. Determine target tag and Gentoo version
 TARGET_TAG="${1:-}"
 
@@ -60,7 +95,8 @@ fi
 if [[ -n "${PR_BRANCH:-}" ]] && pr_branch_has_ebuild_version \
     "${REPO_ROOT}" "${PR_BRANCH}" "net-vpn/amneziawg-modules" \
     "amneziawg-modules" "${TARGET_VER}"; then
-    echo "AmneziaWG modules is already up to date on origin/${PR_BRANCH#origin/} (${TARGET_VER})."
+    printf 'AmneziaWG modules is already up to date on origin/%s (%s).\n' \
+        "${PR_BRANCH#origin/}" "${TARGET_VER}"
     exit 0
 fi
 

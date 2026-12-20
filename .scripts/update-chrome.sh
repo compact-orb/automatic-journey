@@ -19,8 +19,30 @@ DEFAULT_WV_URL+="/local/libwidevinecdm.so"
 REFRESH_WIDEVINE=0
 POSITIONAL_ARGS=()
 
+usage() {
+    cat << 'EOF'
+Usage: update-chrome.sh [options] [upstream_dir] [overlay_dir] [widevine_url]
+
+Update Google Chrome ebuilds with ChromeOS Widevine CDM.
+
+Options:
+  --help, -h          Show this help message
+  --refresh-widevine  Re-download libwidevinecdm.so even if size is unchanged
+
+Arguments:
+  upstream_dir  Upstream ebuild directory
+                (default: /tmp/gentoo-mirror/www-client/google-chrome)
+  overlay_dir   Target overlay directory (default: www-client/google-chrome)
+  widevine_url  HTTPS URL for libwidevinecdm.so
+EOF
+}
+
 while (( ${#} > 0 )); do
     case "${1}" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
         --refresh-widevine)
             REFRESH_WIDEVINE=1
             shift
@@ -32,6 +54,7 @@ while (( ${#} > 0 )); do
             ;;
         -*)
             echo "Error: Unknown option: ${1}" >&2
+            usage >&2
             exit 1
             ;;
         *)

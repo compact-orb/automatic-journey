@@ -16,6 +16,41 @@ source "${SCRIPT_DIR}/lib-pr-branch.sh"
 OVERLAY_DIR="${REPO_ROOT}/games-util/nightcap"
 UPSTREAM_REPO="https://github.com/CoderDayton/nightcap"
 
+usage() {
+    cat << 'EOF'
+Usage: update-nightcap.sh [options] [tag_or_version]
+
+Update the Nightcap ebuild from upstream GitHub release tags.
+
+Options:
+  --help, -h  Show this help message
+
+Arguments:
+  tag_or_version  Upstream tag or version (default: latest v* tag)
+EOF
+}
+
+while (( ${#} > 0 )); do
+    case "${1}" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            echo "Error: Unknown option: ${1}" >&2
+            usage >&2
+            exit 1
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
 TARGET_TAG="${1:-}"
 
 if [[ -z "${TARGET_TAG}" ]]; then
@@ -57,7 +92,8 @@ fi
 if [[ -n "${PR_BRANCH:-}" ]] && pr_branch_has_ebuild_version \
     "${REPO_ROOT}" "${PR_BRANCH}" "games-util/nightcap" \
     "nightcap" "${TARGET_VER}"; then
-    echo "Nightcap is already up to date on origin/${PR_BRANCH#origin/} (${TARGET_VER})."
+    printf 'Nightcap is already up to date on origin/%s (%s).\n' \
+        "${PR_BRANCH#origin/}" "${TARGET_VER}"
     exit 0
 fi
 

@@ -5,8 +5,29 @@ set -euo pipefail
 
 ALLOW_VERIFIED_MAIN=0
 
+usage() {
+    cat << 'EOF'
+Usage: github-commit.sh [options] [target_dir] [commit_msg]
+
+Create a GitHub-signed commit via the GraphQL API.
+
+Options:
+  --help, -h           Show this help message
+  --verified-upstream  Allow direct commits to the main branch
+
+Arguments:
+  target_dir  Package directory to commit (default: www-client/google-chrome)
+  commit_msg  Commit headline
+              (default: www-client/google-chrome: update from gentoo-mirror)
+EOF
+}
+
 while (( ${#} > 0 )); do
     case "${1}" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
         --verified-upstream)
             ALLOW_VERIFIED_MAIN=1
             shift
@@ -17,6 +38,7 @@ while (( ${#} > 0 )); do
             ;;
         -*)
             echo "Error: Unknown option: ${1}" >&2
+            usage >&2
             exit 1
             ;;
         *)

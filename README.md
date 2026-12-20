@@ -1,0 +1,173 @@
+# automatic-journey
+
+Gentoo ebuild overlay providing hardened LLVM/Clang desktop profiles, a shared
+optimization layer, and custom packages.
+
+> **Warning:** Every profile in this overlay inherits
+> `profiles/features/optimize/make.defaults`, which enforces two high-impact
+> Portage defaults:
+>
+> - `EMERGE_DEFAULT_OPTS="--getbinpkgonly --quiet-build --with-bdeps=n"`
+>   blocks source builds unless you override it in `/etc/portage/make.conf` or
+>   on the command line (for example, `emerge --getbinpkg=n`).
+> - `ACCEPT_LICENSE="*"` accepts all package licenses automatically, including
+>   proprietary licenses.
+>
+> The same file also sets `FEATURES="binpkg-request-signature parallel-install"`
+> and configures `/usr/bin/aria2c` for `FETCHCOMMAND` and `RESUMECOMMAND`. Make
+> sure your binary package host, GPG trust, and `net-misc/aria2` setup are ready
+> before switching a live system to one of these profiles.
+
+## Stack Integration
+
+This overlay is one part of a three-repository Gentoo stack:
+
+- **[`compact-orb/fluffy-couscous`][fluffy-couscous]**: Builds `stage3`
+  archives, signed binary package repositories, UEFI Secure Boot live installer
+  ISOs, and GCE, OCI, and PlayStation 4 disk images using profiles from this
+  overlay.
+- **[`compact-orb/automatic-journey`][automatic-journey]** (this repository):
+  Supplies the target profiles, optimization hooks, patches, and custom ebuilds.
+- **[`compact-orb/potential-memory`][potential-memory]**: Ansible playbook run
+  during installation and image builds to configure Portage, networking,
+  bootloader updates, AppArmor, and host security.
+
+[fluffy-couscous]: https://github.com/compact-orb/fluffy-couscous
+[automatic-journey]: https://github.com/compact-orb/automatic-journey
+[potential-memory]: https://github.com/compact-orb/potential-memory
+
+## Overlay Setup
+
+Configure Portage to sync the repository in
+`/etc/portage/repos.conf/automatic-journey.conf`:
+
+```ini
+[automatic-journey]
+location = /var/db/repos/automatic-journey
+sync-type = git
+sync-uri = https://github.com/compact-orb/automatic-journey.git
+```
+
+If you want Portage to verify signed Git commits, also set
+`sync-git-verify-commit-signature = yes` and point `sync-openpgp-key-path` at
+the repository signing key (as configured by `potential-memory`).
+
+Sync the overlay and select a profile:
+
+```bash
+sudo emaint sync -r automatic-journey
+sudo eselect profile set automatic-journey:amd64/x86-64-v3/gnome
+```
+
+`metadata/layout.conf` declares `masters = gentoo`, `thin-manifests = true`, and
+`profile-formats = portage-2 profile-default-eapi profile-repo-deps`.
+
+## Profiles
+
+`profiles/profiles.desc` defines four experimental (`exp`) profiles. All four
+inherit `gentoo:default/linux/<arch>/23.0/llvm`, `features/llvm-libstdc++`,
+`gentoo:features/hardened/<arch>`, `targets/gnome`
+(`gentoo:targets/desktop/gnome/systemd`), and `features/optimize`:
+
+- **`amd64/goldmont-plus/gnome`** (`amd64`): Targets `-march=goldmont-plus`,
+  `GOAMD64="v2"`, and `VIDEO_CARDS="-* intel"`.
+- **`amd64/ps4/gnome`** (`amd64`): Targets PlayStation 4 / PS4 Pro with
+  `-march=btver2 -mno-sse4a`, `GOAMD64="v2"`, `VIDEO_CARDS="amdgpu radeonsi"`,
+  `USE="-dist-kernel -modules-sign -secureboot -tpm"`, and
+  `PROFILE_PATCH_NAMESPACE="ps4"`.
+- **`amd64/x86-64-v3/gnome`** (`amd64`): Targets `-march=x86-64-v3 -maes
+  -mpclmul`, `GOAMD64="v3"`, `USE="cuda vdpau"`, and a broad `VIDEO_CARDS` set
+  covering AMD, Intel, Nouveau/NVK, and virtual GPUs.
+- **`arm64/armv8.2-a/gnome`** (`arm64`): Targets
+  `-march=armv8.2-a+crypto+dotprod+fp16+rcpc`, `GOARM64="v8.2,crypto"`, and
+  software/virtual `VIDEO_CARDS`.
+
+## Optimization Layer
+
+`profiles/features/optimize/` applies shared compiler flags, Portage behavior,
+and build hooks across all profiles:
+
+- **`make.defaults`**: Enables `-O3`, Clang Polly flags, ThinLTO (`-flto=thin`),
+  `lld` (`-fuse-ld=lld`), `RUSTFLAGS` linker-plugin LTO with `clang`, and
+  default `USE` flags (`apparmor`, `dist-kernel`, `dracut`, `jemalloc`, `jit`,
+  `ktls`, `lto`, `modules-sign`, `mtp`, `networkmanager`, `orc`, `pgo`,
+  `profile`, `secureboot`, `tpm`, `vaapi`, `zeroconf`, `-sysprof`). Also sets
+  `--getbinpkgonly`, `ACCEPT_LICENSE="*"`, `binpkg-request-signature`,
+  `PORTAGE_CHECKSUM_FILTER="* -md5"`, `CHECKCONFIG_DONOTHING="1"`, and `aria2c`
+  fetch commands.
+- **`profile.bashrc`**: Runs custom hooks during Portage phases:
+  - `_source_profile_package_env`: Matches atoms in `package.env` and sources
+    per-package overrides from `env/*.conf` (for example `gcc.conf`,
+    `no-polly.conf`, `full-lto.conf`, `j1.conf`).
+  - `sanitize_flags`: Runs at source time and in `pre_src_prepare`,
+    `pre_src_configure`, and `pre_src_compile`. When a package builds with GCC,
+    it strips Clang/Polly flags (`-Xclang=-mllvm`, `-Xclang=-polly*`,
+    `-Wl,--lto-O3`, `-Wl,--undefined-version`) and translates `-flto=thin` to
+    `-flto=auto` and `-fuse-ld=lld` to `-fuse-ld=bfd`.
+  - `_apply_profile_patches` (in `post_src_prepare`): Applies patches under
+    `profiles/features/optimize/patches/<category>/<pn|p|pf>/`. When
+    `PROFILE_PATCH_NAMESPACE` is set (such as `ps4`), it also applies patches
+    from `patches/${PROFILE_PATCH_NAMESPACE}/<category>/<pn|p|pf>/`.
+  - Kernel config merging (in `post_src_prepare`): For
+    `sys-kernel/gentoo-kernel`, merges all `kernel-config.d/*.config` snippets
+    via `./scripts/kconfig/merge_config.sh -m -r .config`.
+
+For the full list of PlayStation 4 graphics patches and their origins, see
+[`profiles/features/optimize/patches/ps4/README.md`][ps4-patches].
+
+[ps4-patches]: profiles/features/optimize/patches/ps4/README.md
+
+## Packages
+
+The overlay maintains 13 packages across 7 categories:
+
+- **`acct-group`**:
+  - `acct-group/gcm-control`: Group for `net-vpn/glowing-computing-machine`.
+  - `acct-group/windscribe`: Group for `net-vpn/windscribe-bin`.
+- **`acct-user`**:
+  - `acct-user/gcm-control`: User for `net-vpn/glowing-computing-machine`
+    control server.
+  - `acct-user/windscribe`: User for `net-vpn/windscribe-bin` helper service.
+- **`games-util`**:
+  - `games-util/mcpelauncher`: Minecraft Bedrock Launcher for Linux.
+  - `games-util/mcpelauncher-ui-qt`: Minecraft Bedrock Launcher for Linux (UI).
+  - `games-util/nightcap`: Android x86-64 Roblox compatibility runtime.
+- **`net-mail`**:
+  - `net-mail/mail-mcp`: IMAP/SMTP/EWS/Graph API MCP server in Rust.
+- **`net-vpn`**:
+  - `net-vpn/amneziawg-modules`: AmneziaWG Linux kernel module.
+  - `net-vpn/glowing-computing-machine`: Windscribe WireGuard split-tunneler,
+    P2P mesh, Unbound DoT DNS, and control server.
+  - `net-vpn/windscribe-bin`: Windscribe VPN desktop client (prebuilt binary).
+- **`sec-policy`**:
+  - `sec-policy/apparmor-d`: AppArmor profiles and abstractions from
+    `apparmor.d`.
+- **`www-client`**:
+  - `www-client/google-chrome`: Google Chrome browser ebuilds synced from
+    `gentoo-mirror/gentoo` with Widevine support.
+
+## Automated Update Workflows
+
+Five workflows under `.github/workflows/` run daily at `20:00 UTC` and support
+manual `workflow_dispatch`. Each validates changes with `./lint.sh` and opens a
+pull request on an `auto-update/<pkg>` branch:
+
+- **`update-amneziawg-modules.yml`**: Updates `net-vpn/amneziawg-modules` via
+  `.scripts/update-amneziawg-modules.sh` and `reusable-package-update.yml`.
+- **`update-chrome.yml`**: Verifies the GPG signature of
+  `gentoo-mirror/gentoo`, syncs `www-client/google-chrome` via
+  `.scripts/update-chrome.sh`, and supports a `refresh_widevine` dispatch input
+  to re-fetch and re-hash `libwidevinecdm.so`.
+- **`update-mcpelauncher.yml`**: Updates `games-util/mcpelauncher` and
+  `games-util/mcpelauncher-ui-qt` via `.scripts/update-mcpelauncher.sh` and
+  `reusable-package-update.yml`.
+- **`update-nightcap.yml`**: Updates `games-util/nightcap` via
+  `.scripts/update-nightcap.sh` and `reusable-package-update.yml`.
+- **`update-windscribe.yml`**: Updates `net-vpn/windscribe-bin` via
+  `.scripts/update-windscribe.sh` and `reusable-package-update.yml`.
+
+## License
+
+Repository files are dedicated to the public domain under [LICENSE](LICENSE)
+(The Unlicense), except where individual ebuilds or third-party patches carry
+their own license headers.

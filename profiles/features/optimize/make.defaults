@@ -1,31 +1,50 @@
+# Aggressive Clang/LLVM defaults (-O3, Polly loop/vectorizer passes, ThinLTO,
+# dead-section GC, no PLT/unwind tables/semantic interposition). GCC-only
+# packages have Clang flags stripped automatically by profile.bashrc.
 CFLAGS="-O3 -Xclang=-mllvm -Xclang=-polly -Xclang=-mllvm -Xclang=-polly-invariant-load-hoisting -Xclang=-mllvm -Xclang=-polly-vectorizer=stripmine -fdata-sections -ffp-contract=fast -ffunction-sections -flto=thin -fno-asynchronous-unwind-tables -fno-math-errno -fno-plt -fno-semantic-interposition -pipe"
 CXXFLAGS="${CFLAGS}"
 
+# Fortran flags mirroring CFLAGS without Clang-only Polly options.
 FFLAGS="-O3 -fdata-sections -ffunction-sections -flto -fno-asynchronous-unwind-tables -fno-math-errno -fno-plt -fno-semantic-interposition -fno-trapping-math -pipe"
 FCFLAGS="${FFLAGS}"
 
+# LLD linker with ThinLTO (--lto-O3), section GC, and --undefined-version for
+# legacy version scripts that reference missing symbols.
 LDFLAGS="${LDFLAGS} -Wl,--gc-sections -Wl,--lto-O3 -Wl,--undefined-version -flto=thin -fuse-ld=lld"
 
+# Enable cross-language ThinLTO between Rust and C/C++ via Clang linker plugin.
 RUSTFLAGS="--codegen linker-plugin-lto --codegen linker=clang"
 
+# Propagate C/C++/Fortran/linker flags into cgo builds.
 CGO_CFLAGS="${CFLAGS}"
 CGO_CXXFLAGS="${CXXFLAGS}"
 CGO_FFLAGS="${FFLAGS}"
 CGO_LDFLAGS="${LDFLAGS}"
 
+# Profile-wide defaults: dist-kernel/dracut/Secure Boot/AppArmor, LTO/PGO/VA-API
+# optimizations, and -sysprof to avoid profiling runtime overhead/dependencies.
 USE="-sysprof apparmor dist-kernel dracut jemalloc jit ktls lto modules-sign mtp networkmanager orc pgo profile secureboot tpm vaapi zeroconf"
 
+# Target hosts consume prebuilt binpkgs only, omit build-only deps, and keep
+# emerge output concise.
 EMERGE_DEFAULT_OPTS="--getbinpkgonly --quiet-build --with-bdeps=n"
 
+# Require GPG-signed binpkgs and unpack/install packages concurrently.
 FEATURES="binpkg-request-signature parallel-install"
 
+# Drop weak MD5 verification in favor of BLAKE2B/SHA512 hashes.
 PORTAGE_CHECKSUM_FILTER="* -md5"
 
+# Skip linux-info kernel config checks during container/binpkg builds where the
+# host runner kernel differs from the target system kernel.
 CHECKCONFIG_DONOTHING="1"
 
+# Multi-connection distfile downloads via aria2c without preallocating space.
 FETCHCOMMAND="/usr/bin/aria2c --dir=\"\${DISTDIR}\" --file-allocation=none --max-concurrent-downloads=4 --max-connection-per-server=4 --max-tries=3 --out=\"\${FILE}\" --split=4 \"\${URI}\""
 RESUMECOMMAND="/usr/bin/aria2c --continue=true --dir=\"\${DISTDIR}\" --file-allocation=none --max-concurrent-downloads=4 --max-connection-per-server=4 --max-tries=3 --out=\"\${FILE}\" --split=4 \"\${URI}\""
 
+# Permit proprietary firmware, CPU microcode, and binary packages unattended.
 ACCEPT_LICENSE="*"
 
+# Prefer kernel.org edge mirror with official Gentoo distfiles fallback.
 GENTOO_MIRRORS="http://mirrors.edge.kernel.org/gentoo http://distfiles.gentoo.org"
