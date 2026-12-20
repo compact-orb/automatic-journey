@@ -60,7 +60,8 @@ fi
 if [[ -n "${PR_BRANCH:-}" ]] && pr_branch_has_ebuild_version \
     "${REPO_ROOT}" "${PR_BRANCH}" "net-vpn/amneziawg-modules" \
     "amneziawg-modules" "${TARGET_VER}"; then
-    echo "AmneziaWG modules is already up to date on origin/${PR_BRANCH#origin/} (${TARGET_VER})."
+    printf 'AmneziaWG modules is already up to date on origin/%s (%s).\n' \
+        "${PR_BRANCH#origin/}" "${TARGET_VER}"
     exit 0
 fi
 
