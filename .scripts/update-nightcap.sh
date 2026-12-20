@@ -57,9 +57,8 @@ fi
 if [[ -n "${PR_BRANCH:-}" ]] && pr_branch_has_ebuild_version \
     "${REPO_ROOT}" "${PR_BRANCH}" "games-util/nightcap" \
     "nightcap" "${TARGET_VER}"; then
-    printf '%s %s\n' \
-        "Nightcap is already up to date on" \
-        "origin/${PR_BRANCH#origin/} (${TARGET_VER})."
+    printf 'Nightcap is already up to date on origin/%s (%s).\n' \
+        "${PR_BRANCH#origin/}" "${TARGET_VER}"
     exit 0
 fi
 

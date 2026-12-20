@@ -591,8 +591,10 @@ test_pr_branch_helper() {
     local chrome_dir="${repo_dir}/www-client/google-chrome"
     git -C "${repo_dir}" checkout --quiet -b "auto-update/google-chrome"
     rm --force "${chrome_dir}/google-chrome-130.0.0.1.ebuild"
-    printf 'EAPI=8\n' > "${chrome_dir}/google-chrome-131.0.0.2.ebuild"
-    printf 'EAPI=8\n' > "${chrome_dir}/google-chrome-131.0.0.1-r1.ebuild"
+    printf 'EAPI=8\n' \
+        > "${chrome_dir}/google-chrome-131.0.0.2.ebuild"
+    printf 'EAPI=8\n' \
+        > "${chrome_dir}/google-chrome-131.0.0.1-r1.ebuild"
     git -C "${repo_dir}" add --all
     git -C "${repo_dir}" commit --message="pr update" --quiet
     git -C "${repo_dir}" push --quiet origin "auto-update/google-chrome"
@@ -729,7 +731,8 @@ test_pr_branch_skip_windscribe_and_amneziawg() {
     local awg_dir="${repo_dir}/net-vpn/amneziawg-modules"
     git -C "${repo_dir}" checkout --quiet -b "auto-update/amneziawg-modules"
     rm --force "${awg_dir}/amneziawg-modules-1.0.0.ebuild"
-    printf 'EAPI=8\n' > "${awg_dir}/amneziawg-modules-2.0.0_p1.ebuild"
+    printf 'EAPI=8\n' \
+        > "${awg_dir}/amneziawg-modules-2.0.0_p1.ebuild"
     git -C "${repo_dir}" add --all
     git -C "${repo_dir}" commit --message="amneziawg 2.0.0_p1" --quiet
     git -C "${repo_dir}" push --quiet origin "auto-update/amneziawg-modules"
@@ -753,9 +756,7 @@ while (( ${#} > 0 )); do
             out="${2}"
             shift 2
             ;;
-        --connect-timeout|--header|--max-time|--retry|--retry-delay)
-            shift 2
-            ;;
+        --connect-timeout|--header|--max-time|--retry|--retry-delay|\
         --proto|--proto-redir)
             shift 2
             ;;
@@ -871,8 +872,8 @@ test_pr_branch_skip_mcpelauncher_and_nightcap() {
     for pkg in mcpelauncher mcpelauncher-ui-qt nightcap; do
         git -C "${repo_dir}" checkout --quiet -b "auto-update/${pkg}"
         rm --force "${repo_dir}/games-util/${pkg}/${pkg}-1.0.0.ebuild"
-        printf 'EAPI=8\n%s\n' \
-            'EGIT_COMMIT="1111111111111111111111111111111111111111"' \
+        printf 'EAPI=8\nEGIT_COMMIT="%s"\n' \
+            "1111111111111111111111111111111111111111" \
             > "${repo_dir}/games-util/${pkg}/${pkg}-1.2.0.ebuild"
         git -C "${repo_dir}" add --all
         git -C "${repo_dir}" commit --message="${pkg} 1.2.0" --quiet
