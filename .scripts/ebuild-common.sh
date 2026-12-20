@@ -7,6 +7,136 @@ if ! declare -F net_curl >/dev/null 2>&1 ||
     source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-net.sh"
 fi
 
+if ! declare -F _pr_branch_normalize >/dev/null 2>&1 ||
+    ! declare -F pr_branch_has_ebuild_version >/dev/null 2>&1; then
+    # shellcheck source=.scripts/lib-pr-branch.sh
+    source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-pr-branch.sh"
+fi
+
+parse_updater_args() {
+    local usage_fn="${1}"
+    shift
+
+    # shellcheck disable=SC2034
+    UPDATER_ARGS=()
+    while (( ${#} > 0 )); do
+        case "${1}" in
+            -h|--help)
+                "${usage_fn}"
+                exit 0
+                ;;
+            --)
+                shift
+                break
+                ;;
+            -*)
+                echo "Error: Unknown option: ${1}" >&2
+                "${usage_fn}" >&2
+                exit 1
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
+
+    # shellcheck disable=SC2034
+    UPDATER_ARGS=("${@}")
+}
+
+latest_git_tag() {
+    local upstream_repo="${1}"
+    local tag_regex="${2}"
+    local refs_output
+
+    refs_output="$(net_git_ls_remote --refs --tags "${upstream_repo}.git")" ||
+        return
+
+    printf '%s\n' "${refs_output}" |
+        TAG_REGEX="${tag_regex}" awk -F'refs/tags/' '
+            $2 ~ ENVIRON["TAG_REGEX"] { print $2 }
+        ' |
+        sort --version-sort |
+        tail --lines=1
+}
+
+find_template_ebuild() {
+    local overlay_dir="${1}"
+    local pkg_name="${2}"
+    local template
+
+    if ! template="$(
+        select_latest_ebuild "${overlay_dir}" "${pkg_name}"
+    )"; then
+        echo "Error: No template ebuild found in ${overlay_dir}" >&2
+        return 1
+    fi
+
+    printf '%s\n' "${template}"
+}
+
+package_is_up_to_date() {
+    local repo_root="${1}"
+    local target_rel="${2%/}"
+    local pkg_name="${3}"
+    local target_ver="${4}"
+    local display_name="${5:-${pkg_name}}"
+    local overlay_dir="${repo_root}/${target_rel}"
+    local normalized_branch
+
+    if ebuild_is_up_to_date "${overlay_dir}" "${pkg_name}" "${target_ver}"
+    then
+        printf '%s is already up to date (%s).\n' \
+            "${display_name}" "${target_ver}"
+        return 0
+    fi
+
+    if [[ -n "${PR_BRANCH:-}" ]] && pr_branch_has_ebuild_version \
+        "${repo_root}" "${PR_BRANCH}" "${target_rel}" \
+        "${pkg_name}" "${target_ver}"; then
+        normalized_branch="$(_pr_branch_normalize "${PR_BRANCH}")"
+        printf '%s is already up to date on origin/%s (%s).\n' \
+            "${display_name}" "${normalized_branch}" "${target_ver}"
+        return 0
+    fi
+
+    return 1
+}
+
+commit_staged_ebuild() {
+    local overlay_dir="${1}"
+    local pkg_name="${2}"
+    local staged_ebuild="${3}"
+    local target_ebuild="${4}"
+    local template_ebuild="${5}"
+    local staged_manifest="${6:-}"
+    local -a existing_ebuilds=()
+    local old_ebuild
+    local had_nullglob=0
+
+    if shopt -q nullglob; then
+        had_nullglob=1
+    else
+        shopt -s nullglob
+    fi
+    existing_ebuilds=("${overlay_dir}/${pkg_name}"-*.ebuild)
+    if (( had_nullglob == 0 )); then
+        shopt -u nullglob
+    fi
+
+    echo "Creating ${target_ebuild} from ${template_ebuild}..."
+    cp "${staged_ebuild}" "${target_ebuild}"
+    if [[ -n "${staged_manifest}" ]]; then
+        cp "${staged_manifest}" "${overlay_dir}/Manifest"
+    fi
+
+    for old_ebuild in "${existing_ebuilds[@]}"; do
+        [[ "${old_ebuild}" == "${target_ebuild}" ]] && continue
+        echo "Removing old ebuild: $(basename "${old_ebuild}")"
+        rm --force "${old_ebuild}"
+    done
+}
+
 ebuild_is_up_to_date() {
     local overlay_dir="${1}"
     local pkg_name="${2}"

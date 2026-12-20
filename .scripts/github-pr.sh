@@ -113,58 +113,13 @@ GIT_INDEX_FILE="${tmp_index}" git read-tree "${BASE_OID}"
 GIT_INDEX_FILE="${tmp_index}" git add --all -- "${TARGET_DIR}"
 TREE_OID="$(GIT_INDEX_FILE="${tmp_index}" git write-tree)"
 
-fetch_remote_pr_branch() {
-    local remote_ref="${1}"
-    local attempt=1
-    local max_attempts="${NET_GIT_RETRIES:-4}"
-    local delay="${NET_RETRY_DELAY:-2}"
-    local fetch_err=""
-    local rc=0
-
-    if (( max_attempts < 1 )); then
-        max_attempts=1
-    fi
-
-    remote_branch_exists=0
-    while (( attempt <= max_attempts )); do
-        rc=0
-        fetch_err="$(
-            pr_branch_git fetch --depth=1 --no-tags --quiet origin \
-                "+refs/heads/${PR_BRANCH}:${remote_ref}" 2>&1
-        )" || rc="${?}"
-
-        if (( rc == 0 )); then
-            remote_branch_exists=1
-            return 0
-        fi
-
-        if [[ "${fetch_err}" == *"couldn't find remote ref"* ]]; then
-            return 0
-        fi
-
-        if (( attempt < max_attempts )); then
-            printf 'Warning: git fetch failed (attempt %d/%d, exit %d); ' \
-                "${attempt}" "${max_attempts}" "${rc}" >&2
-            printf 'retrying in %ds...\n' "${delay}" >&2
-            if (( delay > 0 )); then
-                sleep "${delay}"
-            fi
-            delay=$(( delay * 2 ))
-        fi
-        attempt=$(( attempt + 1 ))
-    done
-
-    if [[ -n "${fetch_err}" ]]; then
-        printf '%s\n' "${fetch_err}" >&2
-    fi
-    printf 'Error: failed to fetch origin/%s (exit %d).\n' \
-        "${PR_BRANCH}" "${rc}" >&2
-    return "${rc}"
-}
-
-remote_ref="refs/remotes/origin/${PR_BRANCH}"
+normalized_branch="$(_pr_branch_normalize "${PR_BRANCH}")"
+remote_ref="refs/remotes/origin/${normalized_branch}"
 remote_branch_exists=0
-fetch_remote_pr_branch "${remote_ref}"
+pr_branch_fetch --no-blob-filter --no-open-pr-check --strict "." "${PR_BRANCH}"
+if [[ "${PR_BRANCH_FETCH_STATUS:-}" == "fetched" ]]; then
+    remote_branch_exists=1
+fi
 
 tree_unchanged=0
 if (( remote_branch_exists == 1 )); then

@@ -480,7 +480,161 @@ EOF
     assert_eq "124" "${rc}" "net_git_retry enforces per-attempt timeout"
 }
 
+test_parse_updater_args() {
+    local output
+    local rc=0
+
+    dummy_usage() {
+        printf 'Usage: dummy [options] [args]\n'
+    }
+
+    output="$(parse_updater_args dummy_usage --help)"
+    assert_eq "Usage: dummy [options] [args]" "${output}" \
+        "parse_updater_args --help prints usage"
+
+    output="$(parse_updater_args dummy_usage -h)"
+    assert_eq "Usage: dummy [options] [args]" "${output}" \
+        "parse_updater_args -h prints usage"
+
+    output="$(parse_updater_args dummy_usage --bad-flag 2>&1)" || rc="${?}"
+    assert_eq "1" "${rc}" "parse_updater_args rejects unknown option"
+    assert_contains "${output}" "Unknown option: --bad-flag" \
+        "parse_updater_args reports unknown option"
+    assert_contains "${output}" "Usage:" \
+        "parse_updater_args prints usage on error"
+
+    parse_updater_args dummy_usage -- -v1.0.0 extra
+    assert_eq "2" "${#UPDATER_ARGS[@]}" \
+        "parse_updater_args preserves args after --"
+    assert_eq "-v1.0.0" "${UPDATER_ARGS[0]}" \
+        "parse_updater_args keeps dashed arg after --"
+    assert_eq "extra" "${UPDATER_ARGS[1]}" \
+        "parse_updater_args keeps trailing positional arg"
+}
+
+test_latest_git_tag() {
+    local actual_tag
+
+    actual_tag="$(
+        net_git_ls_remote() {
+            printf 'aaa\trefs/tags/v1.9.0\n'
+            printf 'bbb\trefs/tags/v1.10.0\n'
+            printf 'ccc\trefs/tags/v1X20.0\n'
+            printf 'ddd\trefs/tags/v2.0.0-rc1\n'
+        }
+        latest_git_tag "https://example.invalid/repo" '^v[0-9]+(\.[0-9]+)+$'
+    )"
+    assert_eq "v1.10.0" "${actual_tag}" \
+        "latest_git_tag version-sorts and preserves literal dot in regex"
+
+    if (
+        net_git_ls_remote() { return 128; }
+        latest_git_tag "https://example.invalid/repo" '^v[0-9]+(\.[0-9]+)+$'
+    ) >/dev/null 2>&1; then
+        fail "latest_git_tag should propagate net_git_ls_remote failure"
+    fi
+}
+
+test_find_template_ebuild() {
+    local pkg_dir="${TMP_DIR}/tpl-pkg"
+    local empty_dir="${TMP_DIR}/tpl-empty"
+    local output
+    local rc=0
+
+    mkdir --parents "${pkg_dir}" "${empty_dir}"
+    : > "${pkg_dir}/demo-1.0.0.ebuild"
+    : > "${pkg_dir}/demo-1.2.0.ebuild"
+
+    assert_eq "${pkg_dir}/demo-1.2.0.ebuild" \
+        "$(find_template_ebuild "${pkg_dir}" "demo")" \
+        "find_template_ebuild selects latest ebuild"
+
+    output="$(find_template_ebuild "${empty_dir}" "demo" 2>&1)" || rc="${?}"
+    assert_eq "1" "${rc}" "find_template_ebuild fails on empty directory"
+    assert_contains "${output}" "No template ebuild found" \
+        "find_template_ebuild logs error on empty directory"
+}
+
+test_package_is_up_to_date() {
+    local repo_dir="${TMP_DIR}/pkg-up-to-date"
+    local pkg_dir="${repo_dir}/games-util/nightcap"
+    local output
+
+    mkdir --parents "${pkg_dir}"
+    : > "${pkg_dir}/nightcap-1.0.0.ebuild"
+
+    output="$(
+        package_is_up_to_date "${repo_dir}" "games-util/nightcap" \
+            "nightcap" "1.0.0" "Nightcap"
+    )"
+    assert_eq "Nightcap is already up to date (1.0.0)." "${output}" \
+        "package_is_up_to_date detects local match"
+
+    local expected_pr="Nightcap is already up to date on "
+    expected_pr+="origin/auto-update/nightcap (2.0.0)."
+
+    output="$(
+        pr_branch_has_ebuild_version() { return 0; }
+        PR_BRANCH="refs/heads/auto-update/nightcap" \
+            package_is_up_to_date "${repo_dir}" "games-util/nightcap" \
+                "nightcap" "2.0.0" "Nightcap"
+    )"
+    assert_eq "${expected_pr}" "${output}" \
+        "package_is_up_to_date strips refs/heads/ prefix in skip message"
+
+    output="$(
+        pr_branch_has_ebuild_version() { return 0; }
+        PR_BRANCH="origin/auto-update/nightcap" \
+            package_is_up_to_date "${repo_dir}" "games-util/nightcap" \
+                "nightcap" "2.0.0" "Nightcap"
+    )"
+    assert_eq "${expected_pr}" "${output}" \
+        "package_is_up_to_date strips origin/ prefix in skip message"
+
+    if (
+        pr_branch_has_ebuild_version() { return 1; }
+        PR_BRANCH="auto-update/nightcap" \
+            package_is_up_to_date "${repo_dir}" "games-util/nightcap" \
+                "nightcap" "2.0.0" "Nightcap"
+    ) >/dev/null 2>&1; then
+        fail "package_is_up_to_date should return 1 when update is needed"
+    fi
+}
+
+test_commit_staged_ebuild() {
+    local overlay_dir="${TMP_DIR}/commit-overlay"
+    local stage_dir="${TMP_DIR}/commit-stage"
+    local target_ebuild="${overlay_dir}/demo-2.0.0.ebuild"
+
+    mkdir --parents "${overlay_dir}" "${stage_dir}"
+    printf 'EAPI=8\n# old\n' > "${overlay_dir}/demo-1.0.0.ebuild"
+    printf 'EAPI=8\n# existing-target\n' > "${target_ebuild}"
+    printf 'EAPI=8\n# staged-new\n' > "${stage_dir}/demo-2.0.0.ebuild"
+    printf 'DIST demo-2.0.0.tar.gz 1 BLAKE2B aa SHA512 bb\n' \
+        > "${stage_dir}/Manifest"
+
+    commit_staged_ebuild "${overlay_dir}" "demo" \
+        "${stage_dir}/demo-2.0.0.ebuild" "${target_ebuild}" \
+        "${overlay_dir}/demo-1.0.0.ebuild" "${stage_dir}/Manifest" >/dev/null
+
+    if [[ -e "${overlay_dir}/demo-1.0.0.ebuild" ]]; then
+        fail "commit_staged_ebuild did not remove old ebuild"
+    fi
+    if [[ ! -f "${target_ebuild}" ]]; then
+        fail "commit_staged_ebuild deleted target ebuild during cleanup"
+    fi
+    assert_contains "$(cat "${target_ebuild}")" "# staged-new" \
+        "commit_staged_ebuild wrote staged ebuild content"
+    assert_contains "$(cat "${overlay_dir}/Manifest")" "demo-2.0.0.tar.gz" \
+        "commit_staged_ebuild copied staged Manifest"
+}
+
 test_ebuild_is_up_to_date
+test_parse_updater_args
+test_latest_git_tag
+test_find_template_ebuild
+test_package_is_up_to_date
+test_commit_staged_ebuild
 test_resolve_tag_commit
 test_pin_egit_commit
 test_dist_manifest_entry

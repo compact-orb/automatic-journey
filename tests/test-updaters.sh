@@ -1133,6 +1133,132 @@ EOF
     fi
 }
 
+test_mcpelauncher_all_mode_rollback() {
+    local work="${TMP_DIR}/mcpe-rollback"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local m_dir="${repo_dir}/games-util/mcpelauncher"
+    local ui_dir="${repo_dir}/games-util/mcpelauncher-ui-qt"
+    local sha="3333333333333333333333333333333333333333"
+    local rc=0
+
+    setup_mock_updater_repo "${SCRIPT_DIR}" "${repo_dir}" \
+        "update-mcpelauncher.sh"
+    mkdir --parents "${bin_dir}" "${m_dir}" "${ui_dir}"
+
+    printf 'EAPI=8\nEGIT_COMMIT="0000000000000000000000000000000000000000"\n' \
+        > "${m_dir}/mcpelauncher-1.0.0.ebuild"
+    printf 'EAPI=8\n# intentionally missing EGIT_COMMIT\n' \
+        > "${ui_dir}/mcpelauncher-ui-qt-1.0.0.ebuild"
+
+    cat << EOF > "${bin_dir}/git"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "ls-remote" ]]; then
+    printf '%s\trefs/tags/v2.0.0-qt6\n' "${sha}"
+    exit 0
+fi
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${bin_dir}/git"
+
+    NET_GIT_RETRIES=1 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+        "${repo_dir}/.scripts/update-mcpelauncher.sh" "all" "v2.0.0-qt6" \
+        >/dev/null 2>&1 || rc="${?}"
+
+    if (( rc == 0 )); then
+        fail "update-mcpelauncher.sh all mode should fail on ui-qt error"
+    fi
+    if [[ ! -f "${m_dir}/mcpelauncher-1.0.0.ebuild" ]]; then
+        fail "all-mode failure removed mcpelauncher old ebuild"
+    fi
+    if [[ -e "${m_dir}/mcpelauncher-2.0.0.ebuild" ]]; then
+        fail "all-mode failure left mcpelauncher updated"
+    fi
+    if [[ ! -f "${ui_dir}/mcpelauncher-ui-qt-1.0.0.ebuild" ]]; then
+        fail "all-mode failure removed mcpelauncher-ui-qt old ebuild"
+    fi
+    if [[ -e "${ui_dir}/mcpelauncher-ui-qt-2.0.0.ebuild" ]]; then
+        fail "all-mode failure created mcpelauncher-ui-qt new ebuild"
+    fi
+}
+
+test_nightcap_missing_egit_commit_atomic() {
+    local work="${TMP_DIR}/nightcap-fail"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local ndir="${repo_dir}/games-util/nightcap"
+    local sha="4444444444444444444444444444444444444444"
+    local rc=0
+
+    setup_mock_updater_repo "${SCRIPT_DIR}" "${repo_dir}" "update-nightcap.sh"
+    mkdir --parents "${bin_dir}" "${ndir}"
+    printf 'EAPI=8\n# missing EGIT_COMMIT\n' > "${ndir}/nightcap-1.0.0.ebuild"
+
+    cat << EOF > "${bin_dir}/git"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "ls-remote" ]]; then
+    printf '%s\trefs/tags/v2.0.0\n' "${sha}"
+    exit 0
+fi
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${bin_dir}/git"
+
+    NET_GIT_RETRIES=1 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+        "${repo_dir}/.scripts/update-nightcap.sh" "v2.0.0" \
+        >/dev/null 2>&1 || rc="${?}"
+
+    if (( rc == 0 )); then
+        fail "update-nightcap.sh should fail when EGIT_COMMIT is missing"
+    fi
+    if [[ ! -f "${ndir}/nightcap-1.0.0.ebuild" ]]; then
+        fail "update-nightcap.sh removed old ebuild on pin failure"
+    fi
+    if [[ -e "${ndir}/nightcap-2.0.0.ebuild" ]]; then
+        fail "update-nightcap.sh left new ebuild in overlay on pin failure"
+    fi
+}
+
+test_pr_branch_refs_heads_normalization() {
+    local work="${TMP_DIR}/pr-refs-heads"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local output
+
+    init_test_repo_with_origin "${repo_dir}" "${work}/origin.git"
+    setup_mock_updater_repo "${SCRIPT_DIR}" "${repo_dir}" "update-nightcap.sh"
+    install_mock_gh_pr_list "${bin_dir}"
+
+    mkdir --parents "${repo_dir}/games-util/nightcap"
+    printf 'EAPI=8\nEGIT_COMMIT="0"\n' \
+        > "${repo_dir}/games-util/nightcap/nightcap-1.0.0.ebuild"
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="initial" --quiet
+    git -C "${repo_dir}" push --quiet origin main
+
+    push_pr_branch_ebuild "${repo_dir}" "auto-update/nightcap" \
+        "games-util/nightcap" "nightcap-1.0.0.ebuild" "nightcap-1.2.0.ebuild"
+
+    output="$(
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_OUT="46" \
+        PR_BRANCH="refs/heads/auto-update/nightcap" \
+        PATH="${bin_dir}:${PATH}" \
+            "${repo_dir}/.scripts/update-nightcap.sh" "v1.2.0"
+    )"
+    assert_contains "${output}" \
+        "already up to date on origin/auto-update/nightcap (1.2.0)." \
+        "nightcap normalizes refs/heads/ PR_BRANCH in skip message"
+    assert_not_contains "${output}" "refs/heads/" \
+        "nightcap skip message omits refs/heads/ prefix"
+}
+
 test_scripts_help_flag
 test_windscribe_preserves_revision_ebuild
 test_windscribe_download_failure_atomic
@@ -1150,4 +1276,7 @@ test_pr_branch_newer_version_and_manual_run
 test_pr_branch_skip_git_tag_updaters
 test_reusable_package_update_workflow
 test_updaters_select_latest_template
+test_mcpelauncher_all_mode_rollback
+test_nightcap_missing_egit_commit_atomic
+test_pr_branch_refs_heads_normalization
 echo "All updater tests passed."

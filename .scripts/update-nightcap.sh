@@ -3,6 +3,8 @@
 
 set -euo pipefail
 
+shopt -s nullglob
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
@@ -30,37 +32,13 @@ Arguments:
 EOF
 }
 
-while (( ${#} > 0 )); do
-    case "${1}" in
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        --)
-            shift
-            break
-            ;;
-        -*)
-            echo "Error: Unknown option: ${1}" >&2
-            usage >&2
-            exit 1
-            ;;
-        *)
-            break
-            ;;
-    esac
-done
+parse_updater_args usage "${@}"
 
-TARGET_TAG="${1:-}"
+TARGET_TAG="${UPDATER_ARGS[0]:-}"
 
 if [[ -z "${TARGET_TAG}" ]]; then
     echo "Checking upstream for latest Nightcap tag..."
-    TARGET_TAG="$(net_git_ls_remote --refs --tags "${UPSTREAM_REPO}.git" |
-        awk -F'refs/tags/' '
-            $2 ~ /^v[0-9]+(\.[0-9]+)+$/ { print $2 }
-        ' |
-        sort --version-sort |
-        tail --lines=1)"
+    TARGET_TAG="$(latest_git_tag "${UPSTREAM_REPO}" '^v[0-9]+(\.[0-9]+)+$')"
 fi
 
 TARGET_VER="${TARGET_TAG#v}"
@@ -78,36 +56,25 @@ fi
 FULL_TAG="v${TARGET_VER}"
 echo "Target tag: ${FULL_TAG} (version ${TARGET_VER})"
 
-if ! template_ebuild="$(select_latest_ebuild "${OVERLAY_DIR}" \
-    "nightcap")"; then
-    echo "Error: No template ebuild found in ${OVERLAY_DIR}" >&2
-    exit 1
-fi
-existing_ebuilds=("${OVERLAY_DIR}"/nightcap-*.ebuild)
+template_ebuild="$(find_template_ebuild "${OVERLAY_DIR}" "nightcap")" || exit 1
 
 TARGET_EBUILD="${OVERLAY_DIR}/nightcap-${TARGET_VER}.ebuild"
-if ebuild_is_up_to_date "${OVERLAY_DIR}" "nightcap" "${TARGET_VER}"; then
-    echo "Nightcap is up to date (${TARGET_VER})."
-    exit 0
-fi
-if [[ -n "${PR_BRANCH:-}" ]] && pr_branch_has_ebuild_version \
-    "${REPO_ROOT}" "${PR_BRANCH}" "games-util/nightcap" \
-    "nightcap" "${TARGET_VER}"; then
-    printf 'Nightcap is already up to date on origin/%s (%s).\n' \
-        "${PR_BRANCH#origin/}" "${TARGET_VER}"
+if package_is_up_to_date "${REPO_ROOT}" "games-util/nightcap" \
+    "nightcap" "${TARGET_VER}" "Nightcap"; then
     exit 0
 fi
 
 COMMIT_SHA="$(resolve_tag_commit "${UPSTREAM_REPO}" "${FULL_TAG}")"
 echo "Resolved ${FULL_TAG} -> ${COMMIT_SHA}"
 
-echo "Creating ${TARGET_EBUILD} from ${template_ebuild}..."
-cp "${template_ebuild}" "${TARGET_EBUILD}"
-pin_egit_commit "${TARGET_EBUILD}" "${COMMIT_SHA}"
+tmp_dir="$(mktemp --directory)"
+trap 'rm --force --recursive "${tmp_dir}"' EXIT
 
-for old_ebuild in "${existing_ebuilds[@]}"; do
-    echo "Removing old ebuild: $(basename "${old_ebuild}")"
-    rm --force "${old_ebuild}"
-done
+staged_ebuild="${tmp_dir}/nightcap-${TARGET_VER}.ebuild"
+cp "${template_ebuild}" "${staged_ebuild}"
+pin_egit_commit "${staged_ebuild}" "${COMMIT_SHA}"
+
+commit_staged_ebuild "${OVERLAY_DIR}" "nightcap" \
+    "${staged_ebuild}" "${TARGET_EBUILD}" "${template_ebuild}"
 
 echo "Updated Nightcap ebuild to ${TARGET_VER} (${COMMIT_SHA})."

@@ -113,6 +113,30 @@ pr_branch_has_open_pr() {
 }
 
 pr_branch_fetch() {
+    local check_open_pr=1
+    local strict=0
+    local use_blob_filter=1
+
+    while (( ${#} > 0 )); do
+        case "${1}" in
+            --no-blob-filter)
+                use_blob_filter=0
+                shift
+                ;;
+            --no-open-pr-check)
+                check_open_pr=0
+                shift
+                ;;
+            --strict)
+                strict=1
+                shift
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
+
     local repo_root="${1}"
     local raw_branch="${2}"
     local pr_branch
@@ -122,20 +146,40 @@ pr_branch_fetch() {
     local max_attempts="${NET_GIT_RETRIES:-4}"
     local delay="${NET_RETRY_DELAY:-2}"
     local rc=0
+    local -a git_dir_args=()
+    local -a fetch_args=(--depth=1 --no-tags --quiet)
 
+    # shellcheck disable=SC2034
+    PR_BRANCH_FETCH_STATUS="error"
     pr_branch="$(_pr_branch_normalize "${raw_branch}")"
     if [[ -z "${pr_branch}" ]]; then
         return 1
     fi
 
-    pr_branch_has_open_pr "${repo_root}" "${pr_branch}" || return 1
+    if (( check_open_pr == 1 )); then
+        pr_branch_has_open_pr "${repo_root}" "${pr_branch}" || return 1
+    fi
 
-    if ! git -C "${repo_root}" rev-parse --is-inside-work-tree \
+    if [[ -n "${repo_root}" && "${repo_root}" != "." ]]; then
+        git_dir_args=(-C "${repo_root}")
+    fi
+
+    if ! git "${git_dir_args[@]}" rev-parse --is-inside-work-tree \
         >/dev/null 2>&1 ||
-        ! git -C "${repo_root}" remote get-url origin >/dev/null 2>&1; then
-        printf 'Warning: origin remote unavailable for %s; ' "${pr_branch}" >&2
-        printf 'falling back to main-only check.\n' >&2
+        ! git "${git_dir_args[@]}" remote get-url origin >/dev/null 2>&1; then
+        if (( strict == 1 )); then
+            printf 'Warning: origin remote unavailable for %s.\n' \
+                "${pr_branch}" >&2
+        else
+            printf 'Warning: origin remote unavailable for %s; ' \
+                "${pr_branch}" >&2
+            printf 'falling back to main-only check.\n' >&2
+        fi
         return 1
+    fi
+
+    if (( use_blob_filter == 1 )); then
+        fetch_args=(--depth=1 --filter=blob:none --no-tags --quiet)
     fi
 
     if (( max_attempts < 1 )); then
@@ -146,20 +190,24 @@ pr_branch_fetch() {
     while (( attempt <= max_attempts )); do
         rc=0
         fetch_err="$(
-            pr_branch_git -C "${repo_root}" fetch \
-                --depth=1 \
-                --filter=blob:none \
-                --no-tags \
-                --quiet \
+            pr_branch_git "${git_dir_args[@]}" fetch \
+                "${fetch_args[@]}" \
                 origin \
                 "+refs/heads/${pr_branch}:${remote_ref}" 2>&1
         )" || rc="${?}"
 
         if (( rc == 0 )); then
+            # shellcheck disable=SC2034
+            PR_BRANCH_FETCH_STATUS="fetched"
             return 0
         fi
 
         if [[ "${fetch_err}" == *"couldn't find remote ref"* ]]; then
+            # shellcheck disable=SC2034
+            PR_BRANCH_FETCH_STATUS="missing"
+            if (( strict == 1 )); then
+                return 0
+            fi
             return 1
         fi
 
@@ -174,6 +222,15 @@ pr_branch_fetch() {
         fi
         attempt=$(( attempt + 1 ))
     done
+
+    if (( strict == 1 )); then
+        if [[ -n "${fetch_err}" ]]; then
+            printf '%s\n' "${fetch_err}" >&2
+        fi
+        printf 'Warning: failed to fetch origin/%s (exit %d).\n' \
+            "${pr_branch}" "${rc}" >&2
+        return "${rc}"
+    fi
 
     printf 'Warning: failed to fetch origin/%s (exit %d); ' \
         "${pr_branch}" "${rc}" >&2

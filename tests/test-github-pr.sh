@@ -745,6 +745,50 @@ EOF
         "gh repo view retry proceeds to gh pr create"
 }
 
+test_github_pr_fetch_warning_diagnostics() {
+    local work="${TMP_DIR}/pr-fetch-warn"
+    local gh_log="${work}/gh.log"
+    local stderr_log="${work}/stderr.log"
+    local rc=0
+
+    setup_pr_repo "${work}"
+    install_mock_gh "${work}/bin"
+    printf 'EAPI=8\n# fetch warning\n' \
+        > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+
+    cat << EOF > "${work}/bin/git"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "fetch" ]]; then
+    printf 'fatal: authentication failed\n' >&2
+    exit 128
+fi
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${work}/bin/git"
+
+    (
+        cd "${work}/repo"
+        GH_LOG="${gh_log}" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        NET_GIT_RETRIES=1 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/windscribe-bin" \
+                --message "net-vpn/windscribe-bin: update to 1.0.0" \
+                --target "net-vpn/windscribe-bin" \
+                >/dev/null 2>"${stderr_log}"
+    ) || rc="${?}"
+
+    assert_eq "128" "${rc}" "single-attempt fetch failure exits 128"
+    assert_contains "$(cat "${stderr_log}")" "Warning: failed to fetch" \
+        "github-pr.sh prints warning to stderr via pr_branch_fetch"
+    assert_contains "$(cat "${stderr_log}")" "authentication failed" \
+        "github-pr.sh preserves underlying git fetch stderr"
+}
+
 test_github_pr_option_validation
 test_github_pr_protected_branches
 test_github_pr_clean_tree_noop
@@ -758,4 +802,5 @@ test_github_pr_persistent_fetch_failure
 test_github_pr_transient_git_retries
 test_github_pr_transient_gh_retries
 test_github_pr_repo_view_retry
+test_github_pr_fetch_warning_diagnostics
 echo "All github-pr tests passed."

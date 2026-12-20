@@ -3,6 +3,8 @@
 
 set -euo pipefail
 
+shopt -s nullglob
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 OVERLAY_DIR="${REPO_ROOT}/net-vpn/amneziawg-modules"
@@ -29,38 +31,15 @@ Arguments:
 EOF
 }
 
-while (( ${#} > 0 )); do
-    case "${1}" in
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        --)
-            shift
-            break
-            ;;
-        -*)
-            echo "Error: Unknown option: ${1}" >&2
-            usage >&2
-            exit 1
-            ;;
-        *)
-            break
-            ;;
-    esac
-done
+parse_updater_args usage "${@}"
 
 # 1. Determine target tag and Gentoo version
-TARGET_TAG="${1:-}"
+TARGET_TAG="${UPDATER_ARGS[0]:-}"
 
 if [[ -z "${TARGET_TAG}" ]]; then
     echo "Checking upstream for latest AmneziaWG tag..."
-    TARGET_TAG="$(net_git_ls_remote --refs --tags "${UPSTREAM_REPO}.git" |
-        awk -F'refs/tags/' '
-            $2 ~ /^v[0-9]+(\.[0-9]+)+(-[0-9]+)?$/ { print $2 }
-        ' |
-        sort --version-sort |
-        tail --lines=1)"
+    TARGET_TAG="$(latest_git_tag "${UPSTREAM_REPO}" \
+        '^v[0-9]+(\.[0-9]+)+(-[0-9]+)?$')"
 fi
 
 TARGET_TAG="${TARGET_TAG#v}"
@@ -80,24 +59,12 @@ fi
 echo "Target tag: v${TARGET_TAG} (version ${TARGET_VER})"
 
 # 2. Check existing ebuilds and find template
-if ! template_ebuild="$(select_latest_ebuild "${OVERLAY_DIR}" \
-    "amneziawg-modules")"; then
-    echo "Error: No template ebuild found in ${OVERLAY_DIR}" >&2
-    exit 1
-fi
-existing_ebuilds=("${OVERLAY_DIR}"/amneziawg-modules-*.ebuild)
+template_ebuild="$(find_template_ebuild "${OVERLAY_DIR}" \
+    "amneziawg-modules")" || exit 1
 
 TARGET_EBUILD="${OVERLAY_DIR}/amneziawg-modules-${TARGET_VER}.ebuild"
-if ebuild_is_up_to_date "${OVERLAY_DIR}" "amneziawg-modules" \
-    "${TARGET_VER}"; then
-    echo "AmneziaWG modules is up to date (${TARGET_VER})."
-    exit 0
-fi
-if [[ -n "${PR_BRANCH:-}" ]] && pr_branch_has_ebuild_version \
-    "${REPO_ROOT}" "${PR_BRANCH}" "net-vpn/amneziawg-modules" \
-    "amneziawg-modules" "${TARGET_VER}"; then
-    printf 'AmneziaWG modules is already up to date on origin/%s (%s).\n' \
-        "${PR_BRANCH#origin/}" "${TARGET_VER}"
+if package_is_up_to_date "${REPO_ROOT}" "net-vpn/amneziawg-modules" \
+    "amneziawg-modules" "${TARGET_VER}" "AmneziaWG modules"; then
     exit 0
 fi
 
@@ -118,14 +85,8 @@ dist_manifest_entry "${tar_url}" "${tar_path}" "${tar_name}" \
     > "${staged_manifest}"
 
 # 4. Commit staged ebuild and Manifest into overlay directory
-MANIFEST_FILE="${OVERLAY_DIR}/Manifest"
-echo "Creating ${TARGET_EBUILD} from ${template_ebuild}..."
-cp "${staged_ebuild}" "${TARGET_EBUILD}"
-cp "${staged_manifest}" "${MANIFEST_FILE}"
-
-for old_ebuild in "${existing_ebuilds[@]}"; do
-    echo "Removing old ebuild: $(basename "${old_ebuild}")"
-    rm --force "${old_ebuild}"
-done
+commit_staged_ebuild "${OVERLAY_DIR}" "amneziawg-modules" \
+    "${staged_ebuild}" "${TARGET_EBUILD}" "${template_ebuild}" \
+    "${staged_manifest}"
 
 echo "Updated AmneziaWG modules ebuild and Manifest to ${TARGET_VER}."
