@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# Word-level flag rewriting helpers for Portage compiler/linker variables.
 _opt_translate_flag() {
     local var="$1" from="$2" to="${3-}" new_val="" word
     for word in ${!var}; do
@@ -15,6 +16,8 @@ _opt_strip_flag() {
     _opt_translate_flag "$1" "$2" ""
 }
 
+# Detect GCC/G++ (via tc-is-gcc or CC/CXX basename) because make.defaults sets
+# Clang/LLD-only flags that GCC rejects.
 _opt_is_gcc() {
     if declare -f tc-is-gcc >/dev/null && tc-is-gcc; then
         return 0
@@ -28,6 +31,8 @@ _opt_is_gcc() {
        "${cxx_bin}" =~ (^|-)g\+\+(-[0-9.]+)?$ ]]
 }
 
+# Strip Clang/Polly/LLD-only flags and map ThinLTO/LLD to GCC equivalents
+# (-flto=auto, -fuse-ld=bfd) whenever a package builds with GCC.
 sanitize_flags() {
     if _opt_is_gcc; then
         local v
@@ -51,6 +56,8 @@ sanitize_flags() {
     fi
 }
 
+# Apply profile-scoped patches from patches/<CATEGORY>/{PN,P,PF} (and optional
+# PROFILE_PATCH_NAMESPACE) because /etc/portage/patches cannot live in profiles.
 _apply_profile_patches() {
     local profile_dir
     profile_dir="$(dirname "${BASH_SOURCE[0]}")"
@@ -88,6 +95,9 @@ _apply_profile_patches() {
     done
 }
 
+# Custom package.env loader: Portage does not support per-package env/ files
+# inside repo profiles. Matches cp, cp:slot, cpv, and cpf atoms and sources
+# matching files from env/.
 _source_profile_package_env() {
     local profile_dir
     profile_dir="$(dirname "${BASH_SOURCE[0]}")"
@@ -142,6 +152,8 @@ _source_profile_package_env() {
     done
 }
 
+# Source profile package.env overrides and sanitize flags immediately, then
+# re-sanitize before prepare/configure/compile in case an ebuild switches CC.
 _source_profile_package_env
 sanitize_flags
 pre_src_prepare() { sanitize_flags; }
@@ -151,6 +163,9 @@ pre_src_compile() { sanitize_flags; }
 post_src_prepare() {
     _apply_profile_patches
 
+    # Merge profile kernel-config.d/*.config fragments into .config for
+    # gentoo-kernel using upstream merge_config.sh (-m: make only, -r: warn on
+    # redundant entries).
     if [[ "${CATEGORY}/${PN}" == "sys-kernel/gentoo-kernel" ]]; then
         local profile_dir
         profile_dir="$(dirname "${BASH_SOURCE[0]}")"
