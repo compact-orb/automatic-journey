@@ -53,17 +53,81 @@ check_workflow_yaml() {
     py_bin="$(find_yaml_python)"
     "${py_bin}" - <<'EOF'
 import glob
+import os
 import sys
 import yaml
 
 paths = sorted(glob.glob(".github/workflows/*.yml"))
 if not paths:
     sys.exit("ERROR: No workflow YAML files found")
+
+apt_tokens = (
+    "Acquire::Retries=5",
+    "Acquire::http::Timeout=30",
+    "Acquire::https::Timeout=30",
+    "DPkg::Lock::Timeout=60",
+    "DEBIAN_FRONTEND=noninteractive",
+)
+ci_group = (
+    "${{ github.workflow }}-"
+    "${{ github.event.pull_request.number || github.ref }}"
+)
+ci_cancel = "${{ github.event_name == 'pull_request' }}"
+
 for path in paths:
     with open(path, encoding="utf-8") as handle:
         data = yaml.safe_load(handle)
     if not isinstance(data, dict):
         sys.exit(f"ERROR: {path} did not parse to a YAML mapping")
+
+    name = os.path.basename(path)
+    triggers = data.get("on", data.get(True))
+    is_reusable = isinstance(triggers, dict) and "workflow_call" in triggers
+    concurrency = data.get("concurrency")
+
+    if name == "ci.yml":
+        if not isinstance(concurrency, dict):
+            sys.exit(f"ERROR: {path} must declare top-level concurrency")
+        if concurrency.get("group") != ci_group:
+            sys.exit(f"ERROR: {path} has unexpected concurrency group")
+        if concurrency.get("cancel-in-progress") != ci_cancel:
+            sys.exit(
+                f"ERROR: {path} must cancel only pull_request runs"
+            )
+    elif not is_reusable:
+        if not isinstance(concurrency, dict):
+            sys.exit(f"ERROR: {path} must declare top-level concurrency")
+        if concurrency.get("cancel-in-progress") is not False:
+            sys.exit(
+                f"ERROR: {path} must set cancel-in-progress: false"
+            )
+
+    jobs = data.get("jobs", {})
+    if not isinstance(jobs, dict):
+        sys.exit(f"ERROR: {path} jobs must be a YAML mapping")
+    for job_id, job in jobs.items():
+        if not isinstance(job, dict) or "uses" in job:
+            continue
+        timeout = job.get("timeout-minutes")
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or (
+            timeout <= 0
+        ):
+            sys.exit(
+                f"ERROR: {path} job {job_id} must set timeout-minutes"
+            )
+        for step in job.get("steps", []):
+            if not isinstance(step, dict):
+                continue
+            run_cmd = step.get("run")
+            if not isinstance(run_cmd, str) or "apt-get" not in run_cmd:
+                continue
+            for token in apt_tokens:
+                if token not in run_cmd:
+                    sys.exit(
+                        f"ERROR: {path} job {job_id} apt-get step "
+                        f"missing {token}"
+                    )
+
 print(f"Validated {len(paths)} workflow YAML files.")
 EOF
 }
