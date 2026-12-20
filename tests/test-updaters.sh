@@ -88,6 +88,8 @@ EOF
 
 test_scripts_help_flag() {
     local -a scripts=(
+        "check-chrome-upstream.sh"
+        "fetch-chrome-tree.sh"
         "github-pr.sh"
         "update-amneziawg-modules.sh"
         "update-chrome.sh"
