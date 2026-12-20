@@ -937,6 +937,81 @@ EOF
         "nightcap skips resolve_tag_commit"
 }
 
+test_reusable_package_update_workflow() {
+    local workflow="${SCRIPT_DIR}/../.github/workflows"
+    workflow+="/reusable-package-update.yml"
+    local py_bin=""
+    local candidate
+
+    for candidate in python3 /usr/bin/python3; do
+        if command -v "${candidate}" >/dev/null 2>&1 &&
+            "${candidate}" -c 'import yaml' 2>/dev/null; then
+            py_bin="${candidate}"
+            break
+        fi
+    done
+    if [[ -z "${py_bin}" ]]; then
+        fail "python3 with PyYAML is required for workflow verification"
+    fi
+
+    "${py_bin}" - "${workflow}" << 'EOF'
+from pathlib import Path
+import sys
+import yaml
+
+path = Path(sys.argv[1])
+lines = path.read_text(encoding="utf-8").splitlines()
+for lineno, line in enumerate(lines, start=1):
+    if len(line) > 80:
+        sys.exit(f"{path}:{lineno} exceeds 80 columns ({len(line)})")
+
+data = yaml.safe_load("\n".join(lines))
+jobs = data.get("jobs", {})
+assert list(jobs.keys()) == ["update", "open-pr"], (
+    f"unexpected jobs: {list(jobs.keys())}"
+)
+
+update_job = jobs["update"]
+assert update_job.get("permissions") == {"contents": "read"}, (
+    f"update permissions mismatch: {update_job.get('permissions')}"
+)
+assert update_job.get("outputs", {}).get("has-changes") == (
+    "${{ steps.check-changes.outputs.has-changes }}"
+), "update job must expose has-changes output"
+
+update_steps = {s["name"]: s for s in update_job["steps"]}
+checkout_u = update_steps["Checkout Repository"]
+assert checkout_u["with"].get("persist-credentials") is False
+run_step = update_steps["Run Update Script"]
+assert run_step["env"].get("GH_TOKEN") == "${{ secrets.GITHUB_TOKEN }}"
+val_step = update_steps["Validate Changes"]
+assert "GH_TOKEN" not in (val_step.get("env") or {})
+assert "./lint.sh" in val_step["run"]
+upload_step = update_steps["Upload Updated Package"]
+assert upload_step["with"].get("retention-days") == 1
+assert "has-changes == 'true'" in upload_step["if"]
+
+pr_job = jobs["open-pr"]
+assert pr_job.get("needs") == "update"
+assert pr_job.get("if") == "needs.update.outputs.has-changes == 'true'"
+assert pr_job.get("permissions") == {
+    "contents": "write",
+    "pull-requests": "write",
+}
+
+pr_steps = {s["name"]: s for s in pr_job["steps"]}
+checkout_p = pr_steps["Checkout Repository"]
+assert checkout_p["with"].get("persist-credentials") is False
+dl_step = pr_steps["Download Updated Package"]
+assert dl_step["with"]["path"].startswith("${{ runner.temp }}/")
+restore_step = pr_steps["Restore Updated Package"]
+assert 'rm --force --recursive -- "${target}"' in restore_step["run"]
+pr_step = pr_steps["Open Pull Request"]
+assert pr_step["env"].get("GH_TOKEN") == "${{ secrets.GITHUB_TOKEN }}"
+assert "./.scripts/github-pr.sh" in pr_step["run"]
+EOF
+}
+
 test_syntax_all_scripts
 test_github_pr_missing_option_values
 test_github_pr_protected_branch_and_happy_path
@@ -947,5 +1022,6 @@ test_amneziawg_atomicity_and_happy_path
 test_pr_branch_helper
 test_pr_branch_skip_windscribe_and_amneziawg
 test_pr_branch_skip_mcpelauncher_and_nightcap
+test_reusable_package_update_workflow
 
 echo "All script tests passed."
