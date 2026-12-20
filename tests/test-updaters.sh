@@ -136,6 +136,7 @@ test_scripts_help_flag() {
         "check-chrome-upstream.sh"
         "fetch-chrome-tree.sh"
         "github-pr.sh"
+        "install-lint-tools.sh"
         "update-amneziawg-modules.sh"
         "update-chrome.sh"
         "update-mcpelauncher.sh"
@@ -978,12 +979,13 @@ test_reusable_package_update_workflow() {
         fail "python3 with PyYAML is required for workflow verification"
     fi
 
-    "${py_bin}" - "${workflow}" << 'EOF'
+    "${py_bin}" - "${workflow}" "${REPO_ROOT}/.github/workflows/ci.yml" << 'EOF'
 from pathlib import Path
 import sys
 import yaml
 
 path = Path(sys.argv[1])
+ci_path = Path(sys.argv[2])
 lines = path.read_text(encoding="utf-8").splitlines()
 for lineno, line in enumerate(lines, start=1):
     if len(line) > 80:
@@ -998,10 +1000,16 @@ assert update_job.get("permissions") == {
     "contents": "read",
     "pull-requests": "read",
 }
-assert update_job.get("outputs", {}).get("has-changes") == (
+u_outputs = update_job.get("outputs", {})
+assert u_outputs.get("artifact-name") == (
+    "${{ steps.target.outputs.artifact-name }}"
+)
+assert u_outputs.get("has-changes") == (
     "${{ steps.check-changes.outputs.has-changes }}"
 )
+assert u_outputs.get("target-path") == "${{ steps.target.outputs.path }}"
 u_steps = {s["name"]: s for s in update_job["steps"]}
+assert "Validate Target" in u_steps
 assert (
     u_steps["Checkout Repository"]["with"].get("persist-credentials") is False
 )
@@ -1009,7 +1017,9 @@ assert u_steps["Run Update Script"]["env"].get("GH_TOKEN") == (
     "${{ secrets.GITHUB_TOKEN }}"
 )
 assert "GH_TOKEN" not in (u_steps["Validate Changes"].get("env") or {})
+assert "./.scripts/install-lint-tools.sh" in u_steps["Validate Changes"]["run"]
 assert "./lint.sh" in u_steps["Validate Changes"]["run"]
+assert "apt-get" not in u_steps["Validate Changes"]["run"]
 assert u_steps["Upload Updated Package"]["with"].get("retention-days") == 1
 assert "has-changes == 'true'" in u_steps["Upload Updated Package"]["if"]
 
@@ -1021,23 +1031,92 @@ assert pr_job.get("permissions") == {
     "pull-requests": "write",
 }
 p_steps = {s["name"]: s for s in pr_job["steps"]}
+assert "Validate Target" not in p_steps
 assert (
     p_steps["Checkout Repository"]["with"].get("persist-credentials") is False
 )
-assert p_steps["Download Updated Package"]["with"]["path"].startswith(
-    "${{ runner.temp }}/"
+dl_with = p_steps["Download Updated Package"]["with"]
+assert dl_with["name"] == "${{ needs.update.outputs.artifact-name }}"
+assert dl_with["path"].startswith("${{ runner.temp }}/")
+assert p_steps["Restore Updated Package"]["env"]["TARGET"] == (
+    "${{ needs.update.outputs.target-path }}"
 )
 assert 'rm --force --recursive -- "${target}"' in (
     p_steps["Restore Updated Package"]["run"]
 )
 pr_step = p_steps["Open Pull Request"]
 assert pr_step["env"].get("GH_TOKEN") == "${{ secrets.GITHUB_TOKEN }}"
+assert pr_step["env"].get("TARGET") == (
+    "${{ needs.update.outputs.target-path }}"
+)
 assert "source ./.scripts/ebuild-common.sh" in pr_step["run"]
 assert "select_latest_ebuild" in pr_step["run"]
 assert "ebuilds[0]" not in pr_step["run"]
 assert "extract_version" in pr_step["run"]
 assert "./.scripts/github-pr.sh" in pr_step["run"]
+
+ci_data = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
+ci_steps = {s["name"]: s for s in ci_data["jobs"]["ci"]["steps"]}
+install_run = ci_steps["Install Validation Tools"]["run"]
+assert install_run.strip() == "./.scripts/install-lint-tools.sh"
+assert "apt-get" not in install_run
 EOF
+}
+
+test_install_lint_tools() {
+    local work="${TMP_DIR}/install-lint-tools"
+    local bin_dir="${work}/bin"
+    local sudo_log="${work}/sudo.log"
+    local log_text
+
+    mkdir --parents "${bin_dir}"
+    cat << 'EOF' > "${bin_dir}/shellcheck"
+#!/usr/bin/env bash
+exit 0
+EOF
+    cat << 'EOF' > "${bin_dir}/python3"
+#!/usr/bin/env bash
+exit "${MOCK_PY_EXIT:-0}"
+EOF
+    cat << 'EOF' > "${bin_dir}/sudo"
+#!/usr/bin/env bash
+printf '%s\n' "${*}" >> "${SUDO_LOG}"
+EOF
+    chmod +x "${bin_dir}/shellcheck" "${bin_dir}/python3" "${bin_dir}/sudo"
+
+    # 1. Skips apt-get when both shellcheck and PyYAML are available
+    : > "${sudo_log}"
+    MOCK_PY_EXIT=0 \
+    PATH="${bin_dir}:${PATH}" \
+    SUDO_LOG="${sudo_log}" \
+        "${SCRIPT_DIR}/install-lint-tools.sh"
+    assert_eq "" "$(cat "${sudo_log}")" \
+        "install-lint-tools.sh skips apt-get when tools are present"
+
+    # 2. Installs with required retry/timeout flags when a tool is missing
+    : > "${sudo_log}"
+    MOCK_PY_EXIT=1 \
+    PATH="${bin_dir}:${PATH}" \
+    SUDO_LOG="${sudo_log}" \
+        "${SCRIPT_DIR}/install-lint-tools.sh"
+    log_text="$(cat "${sudo_log}")"
+    assert_contains "${log_text}" "Acquire::Retries=5" \
+        "install-lint-tools.sh sets Acquire::Retries=5"
+    assert_contains "${log_text}" "Acquire::http::Timeout=30" \
+        "install-lint-tools.sh sets Acquire::http::Timeout=30"
+    assert_contains "${log_text}" "Acquire::https::Timeout=30" \
+        "install-lint-tools.sh sets Acquire::https::Timeout=30"
+    assert_contains "${log_text}" "DPkg::Lock::Timeout=60" \
+        "install-lint-tools.sh sets DPkg::Lock::Timeout=60"
+    assert_contains "${log_text}" "DEBIAN_FRONTEND=noninteractive" \
+        "install-lint-tools.sh sets DEBIAN_FRONTEND=noninteractive"
+    assert_contains "${log_text}" "python3-yaml shellcheck" \
+        "install-lint-tools.sh installs python3-yaml and shellcheck"
+
+    # 3. Rejects unknown arguments
+    if "${SCRIPT_DIR}/install-lint-tools.sh" --bogus >/dev/null 2>&1; then
+        fail "install-lint-tools.sh should reject unknown arguments"
+    fi
 }
 
 test_updaters_select_latest_template() {
@@ -1149,5 +1228,6 @@ test_pr_branch_orphaned_and_api_fail_download_updaters
 test_pr_branch_newer_version_and_manual_run
 test_pr_branch_skip_git_tag_updaters
 test_reusable_package_update_workflow
+test_install_lint_tools
 test_updaters_select_latest_template
 echo "All updater tests passed."

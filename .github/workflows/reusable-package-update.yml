@@ -29,7 +29,9 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      artifact-name: ${{ steps.target.outputs.artifact-name }}
       has-changes: ${{ steps.check-changes.outputs.has-changes }}
+      target-path: ${{ steps.target.outputs.path }}
 
     steps:
       - name: Checkout Repository
@@ -92,22 +94,7 @@ jobs:
       - name: Validate Changes
         if: steps.check-changes.outputs.has-changes == 'true'
         run: |
-          if ! command -v shellcheck >/dev/null 2>&1 || \
-              ! python3 -c 'import yaml' 2>/dev/null; then
-            apt_opts=(
-              --option=Acquire::Retries=5
-              --option=Acquire::http::Timeout=30
-              --option=Acquire::https::Timeout=30
-              --option=DPkg::Lock::Timeout=60
-            )
-            sudo apt-get "${apt_opts[@]}" update
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install \
-              --no-install-recommends \
-              "${apt_opts[@]}" \
-              --yes \
-              python3-yaml \
-              shellcheck
-          fi
+          ./.scripts/install-lint-tools.sh
           ./lint.sh
 
       - name: Upload Updated Package
@@ -135,35 +122,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Validate Target
-        id: target
-        env:
-          TARGET: ${{ inputs.target }}
-        run: |
-          target="${TARGET%/}"
-          pattern='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
-          if [[ ! "${target}" =~ ${pattern} ]]; then
-            echo "Error: Invalid target directory: ${TARGET}" >&2
-            exit 1
-          fi
-          if [[ ! -d "${target}" ]]; then
-            echo "Error: Target directory does not exist: ${target}" >&2
-            exit 1
-          fi
-          echo "artifact-name=package-update-${target//\//-}" \
-            >> "${GITHUB_OUTPUT}"
-          echo "path=${target}" >> "${GITHUB_OUTPUT}"
-
       - name: Download Updated Package
         uses: actions/download-artifact@v4
         with:
-          name: ${{ steps.target.outputs.artifact-name }}
+          name: ${{ needs.update.outputs.artifact-name }}
           path: ${{ runner.temp }}/package-artifact
 
       - name: Restore Updated Package
         env:
           ARTIFACT_DIR: ${{ runner.temp }}/package-artifact
-          TARGET: ${{ steps.target.outputs.path }}
+          TARGET: ${{ needs.update.outputs.target-path }}
         run: |
           target="${TARGET%/}"
           if [[ ! -d "${ARTIFACT_DIR}" ]]; then
@@ -186,7 +154,7 @@ jobs:
       - name: Open Pull Request
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET: ${{ steps.target.outputs.path }}
+          TARGET: ${{ needs.update.outputs.target-path }}
         run: |
           source ./.scripts/ebuild-common.sh
           target="${TARGET%/}"

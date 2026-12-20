@@ -7,6 +7,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # shellcheck source=.scripts/ebuild-common.sh
 source "${SCRIPT_DIR}/ebuild-common.sh"
+# shellcheck source=.scripts/lib-net.sh
+source "${SCRIPT_DIR}/lib-net.sh"
 
 DEFAULT_WV_URL="https://lively-flower-f91a.compact-orb.workers.dev"
 DEFAULT_WV_URL+="/local/libwidevinecdm.so"
@@ -60,7 +62,7 @@ jq_filter='.[] | select(.type == "file" and '
 jq_filter+='(.name | test("^google-chrome-.*\\.ebuild$"))) | .name'
 
 if ! upstream_raw="$(
-    gh api \
+    net_gh api \
         --jq "${jq_filter}" \
         repos/gentoo-mirror/gentoo/contents/www-client/google-chrome
 )"; then

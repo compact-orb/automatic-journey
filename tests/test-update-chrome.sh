@@ -326,6 +326,18 @@ fi
 if [[ "${MOCK_GH_FAIL:-0}" == "1" ]]; then
     exit 1
 fi
+if [[ "${MOCK_GH_FAIL_COUNT:-0}" -gt 0 && -n "${MOCK_GH_COUNT_FILE:-}" ]]
+then
+    count=0
+    if [[ -f "${MOCK_GH_COUNT_FILE}" ]]; then
+        count="$(cat "${MOCK_GH_COUNT_FILE}")"
+    fi
+    count=$(( count + 1 ))
+    printf '%s\n' "${count}" > "${MOCK_GH_COUNT_FILE}"
+    if (( count <= MOCK_GH_FAIL_COUNT )); then
+        exit 1
+    fi
+fi
 if [[ -n "${MOCK_GH_OUT:-}" ]]; then
     printf '%s\n' "${MOCK_GH_OUT}"
 fi
@@ -358,7 +370,8 @@ test_check_chrome_upstream_manual_and_fallbacks() {
         "manual run emits should_update=true"
     assert_eq "" "$(cat "${gh_log}")" "manual run skips gh api"
 
-    # 2. Scheduled run with API failure falls back to should_update=true
+    # 2. Scheduled run with API failure retries then falls back
+    : > "${gh_log}"
     : > "${gh_out}"
     output="$(
         cd "${repo_dir}"
@@ -366,6 +379,8 @@ test_check_chrome_upstream_manual_and_fallbacks() {
         GITHUB_EVENT_NAME="schedule" \
         GITHUB_OUTPUT="${gh_out}" \
         MOCK_GH_FAIL=1 \
+        NET_GH_RETRIES=2 \
+        NET_RETRY_DELAY=0 \
         PATH="${bin_dir}:${PATH}" \
             "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
     )"
@@ -373,8 +388,36 @@ test_check_chrome_upstream_manual_and_fallbacks() {
         "API failure emits should_update=true"
     assert_contains "${output}" "Warning: GitHub API request failed" \
         "API failure logs warning"
+    assert_eq "2" "$(grep --count '^api ' "${gh_log}")" \
+        "API failure retries gh api before falling back"
 
-    # 3. Scheduled run with empty API output falls back to should_update=true
+    # 3. Transient gh api failure succeeds on retry and skips update
+    local gh_count="${work}/gh-count"
+    rm --force "${gh_count}"
+    : > "${gh_log}"
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        CURL_STATIC_BODY="widevine-binary-v1" \
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        MOCK_GH_COUNT_FILE="${gh_count}" \
+        MOCK_GH_FAIL_COUNT=1 \
+        MOCK_GH_OUT="google-chrome-130.0.0.1.ebuild" \
+        NET_CURL_RETRIES=0 \
+        NET_GH_RETRIES=2 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=false" "$(cat "${gh_out}")" \
+        "transient gh api failure recovers on retry"
+    assert_eq "2" "$(cat "${gh_count}")" \
+        "transient gh api failure retries once"
+
+    # 4. Scheduled run with empty API output falls back to should_update=true
     : > "${gh_out}"
     output="$(
         cd "${repo_dir}"
@@ -579,6 +622,27 @@ case "\${GH_MODE:-ok}" in
     truncated)
         printf '{"truncated":true,"tree":[]}\n'
         ;;
+    malformed)
+        printf '{"truncated":false,"tree":"not-an-array"}\n'
+        ;;
+    retry_ok)
+        count=0
+        if [[ -f "\${GH_COUNT_FILE}" ]]; then
+            count="\$(cat "\${GH_COUNT_FILE}")"
+        fi
+        count=\$(( count + 1 ))
+        printf '%s\n' "\${count}" > "\${GH_COUNT_FILE}"
+        if (( count == 1 )); then
+            exit 1
+        fi
+        if [[ "\${endpoint}" == *"${root_oid}" ]]; then
+            printf '%s\n' '${root_json}'
+        elif [[ "\${endpoint}" == *"${www_oid}" ]]; then
+            printf '%s\n' '${www_json}'
+        else
+            exit 1
+        fi
+        ;;
     api_fail)
         exit 1
         ;;
@@ -713,6 +777,44 @@ test_fetch_chrome_tree_verified_and_fail_closed() {
         "truncated JSON reports error"
     assert_eq "" "$(cat "${git_log}")" \
         "truncated JSON must not fall back to sparse clone"
+
+    # 4. Malformed tree JSON fails closed without fallback
+    clone_partial_chrome_mirror "${origin_dir}" "${mirror_dir}"
+    : > "${git_log}"
+    rc=0
+    output="$(
+        GENTOO_MIRROR_URL="file://${origin_dir}" \
+        GH_MODE="malformed" \
+        GIT_LOG="${git_log}" \
+        PATH="${bin_dir}:${PATH}" \
+            "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "malformed JSON exits 1"
+    assert_contains "${output}" "truncated or malformed" \
+        "malformed JSON reports error"
+    assert_eq "" "$(cat "${git_log}")" \
+        "malformed JSON must not fall back to sparse clone"
+
+    # 5. Transient gh api failure retries and extracts without fallback
+    local gh_count="${work}/gh-tree-count"
+    rm --force "${gh_count}"
+    clone_partial_chrome_mirror "${origin_dir}" "${mirror_dir}"
+    : > "${git_log}"
+    GENTOO_MIRROR_URL="file://${origin_dir}" \
+    GH_COUNT_FILE="${gh_count}" \
+    GH_MODE="retry_ok" \
+    GIT_LOG="${git_log}" \
+    NET_GH_RETRIES=2 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+        "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" >/dev/null 2>&1
+    assert_eq "3" "$(cat "${gh_count}")" \
+        "fetch-chrome-tree.sh retries transient gh api failure"
+    if [[ ! -f "${extracted}/google-chrome-130.0.0.1.ebuild" ]]; then
+        fail "retried gh api did not extract chrome ebuild"
+    fi
+    assert_eq "" "$(cat "${git_log}")" \
+        "retried gh api must not trigger fallback clone"
 }
 
 test_fetch_chrome_tree_api_fallback() {
@@ -732,6 +834,8 @@ test_fetch_chrome_tree_api_fallback() {
         GENTOO_MIRROR_URL="file://${origin_dir}" \
         GH_MODE="api_fail" \
         GIT_LOG="${git_log}" \
+        NET_GH_RETRIES=2 \
+        NET_RETRY_DELAY=0 \
         PATH="${bin_dir}:${PATH}" \
             "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" 2>&1
     )"
@@ -861,6 +965,7 @@ EOF
     rm --force "${clone_count}" "${env_log}"
     GENTOO_MIRROR_URL="file://${origin_dir}" \
     GH_MODE="api_fail" \
+    NET_GH_RETRIES=1 \
     NET_GIT_RETRIES=2 \
     NET_RETRY_DELAY=0 \
     PATH="${bin_dir}:${PATH}" \
@@ -934,6 +1039,9 @@ assert "has-changes=false" in check_chg["run"]
 
 val_step = u_steps["Validate Changes"]
 assert val_step["if"] == "steps.check-changes.outputs.has-changes == 'true'"
+assert "./.scripts/install-lint-tools.sh" in val_step["run"]
+assert "./lint.sh" in val_step["run"]
+assert "apt-get" not in val_step["run"]
 
 upload_step = u_steps["Upload Updated Package"]
 assert upload_step["if"] == "steps.check-changes.outputs.has-changes == 'true'"

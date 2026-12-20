@@ -143,6 +143,16 @@ apt_tokens = (
     "DPkg::Lock::Timeout=60",
     "DEBIAN_FRONTEND=noninteractive",
 )
+installer = ".scripts/install-lint-tools.sh"
+if not os.path.isfile(installer) or not os.access(installer, os.X_OK):
+    sys.exit(f"ERROR: {installer} must exist and be executable")
+with open(installer, encoding="utf-8") as handle:
+    installer_text = handle.read()
+if "apt-get" not in installer_text:
+    sys.exit(f"ERROR: {installer} must invoke apt-get")
+for token in apt_tokens:
+    if token not in installer_text:
+        sys.exit(f"ERROR: {installer} missing {token}")
 ci_group = (
     "${{ github.workflow }}-"
     "${{ github.event.pull_request.number || github.ref }}"
