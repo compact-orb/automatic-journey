@@ -16,7 +16,6 @@ source "${SCRIPT_DIR}/ebuild-common.sh"
 DEFAULT_WV_URL="https://lively-flower-f91a.compact-orb.workers.dev"
 DEFAULT_WV_URL+="/local/libwidevinecdm.so"
 
-REFRESH_WIDEVINE=0
 POSITIONAL_ARGS=()
 
 usage() {
@@ -27,7 +26,7 @@ Update Google Chrome ebuilds with ChromeOS Widevine CDM.
 
 Options:
   --help, -h          Show this help message
-  --refresh-widevine  Re-download libwidevinecdm.so even if size is unchanged
+  --refresh-widevine  Accepted for compatibility (checksums always recomputed)
 
 Arguments:
   upstream_dir  Upstream ebuild directory
@@ -44,7 +43,6 @@ while (( ${#} > 0 )); do
             exit 0
             ;;
         --refresh-widevine)
-            REFRESH_WIDEVINE=1
             shift
             ;;
         --)
@@ -258,112 +256,16 @@ for staged_ebuild in "${tmp_dir}"/google-chrome-*.ebuild; do
 done
 
 manifest_file="${OVERLAY_DIR}/Manifest"
-existing_widevine_line=""
-if [[ -f "${manifest_file}" ]]; then
-    existing_widevine_line="$(
-        grep --extended-regexp '^DIST libwidevinecdm\.so ' "${manifest_file}" |
-            head --lines=1 || true
-    )"
-fi
 
-# 4. Exit early if all staged files match local copies and Widevine entry exists
-if (( REFRESH_WIDEVINE == 0 )) && [[ -n "${existing_widevine_line}" ]]; then
-    candidate_manifest="${tmp_dir}/candidate.Manifest"
-    cp "${upstream_deb_manifest}" "${candidate_manifest}"
-    printf '%s\n' "${existing_widevine_line}" >> "${candidate_manifest}"
-    sort --output="${candidate_manifest}" --unique "${candidate_manifest}"
+# 4. Download libwidevinecdm.so and compute full checksums
+tmp_widevine="${tmp_dir}/libwidevinecdm.so"
+echo "Downloading ${WIDEVINE_URL} to compute checksums..." >&2
+widevine_manifest_line="$(
+    dist_manifest_entry "${WIDEVINE_URL}" "${tmp_widevine}" \
+        "libwidevinecdm.so"
+)"
 
-    up_to_date=1
-
-    if [[ -f "${tmp_dir}/metadata.xml" ]]; then
-        if [[ ! -f "${OVERLAY_DIR}/metadata.xml" ]] ||
-            ! cmp --silent "${tmp_dir}/metadata.xml" \
-                "${OVERLAY_DIR}/metadata.xml"; then
-            up_to_date=0
-        fi
-    fi
-
-    if (( up_to_date == 1 )); then
-        for staged_ebuild in "${tmp_dir}"/google-chrome-*.ebuild; do
-            ebuild_name="$(basename "${staged_ebuild}")"
-            if [[ ! -f "${OVERLAY_DIR}/${ebuild_name}" ]] ||
-                ! cmp --silent "${staged_ebuild}" \
-                    "${OVERLAY_DIR}/${ebuild_name}"; then
-                up_to_date=0
-                break
-            fi
-        done
-    fi
-
-    if (( up_to_date == 1 )); then
-        for local_ebuild_path in "${OVERLAY_DIR}"/google-chrome-*.ebuild; do
-            local_name="$(basename "${local_ebuild_path}")"
-            if [[ ! -f "${tmp_dir}/${local_name}" ]]; then
-                up_to_date=0
-                break
-            fi
-        done
-    fi
-
-    if (( up_to_date == 1 )); then
-        if [[ ! -f "${manifest_file}" ]] ||
-            ! cmp --silent "${candidate_manifest}" "${manifest_file}"; then
-            up_to_date=0
-        fi
-    fi
-
-    if (( up_to_date == 1 )); then
-        echo "Google Chrome is already up to date."
-        exit 0
-    fi
-fi
-
-# 5. Resolve libwidevinecdm.so Manifest entry (reuse via HEAD if size unchanged)
-widevine_manifest_line=""
-if (( REFRESH_WIDEVINE == 0 )) && [[ -n "${existing_widevine_line}" ]]; then
-    recorded_wv_size="$(awk '{print $3}' <<< "${existing_widevine_line}")"
-    if [[ "${recorded_wv_size}" =~ ^[0-9]+$ ]]; then
-        remote_wv_size=""
-        if head_headers="$(NET_MAX_TIME="${NET_MAX_TIME:-30}" \
-            net_curl --head --location "${WIDEVINE_URL}" 2>/dev/null)"; then
-            remote_wv_size="$(
-                printf '%s\n' "${head_headers}" |
-                    tr --delete '\r' |
-                    awk '
-                        {
-                            line = tolower($0)
-                            if (line ~ /^http\//) {
-                                val = ""
-                            } else if (line ~ /^content-length:[[:space:]]*/) {
-                                sub(/^content-length:[[:space:]]*/, "", line)
-                                split(line, parts, /[[:space:]]+/)
-                                val = parts[1]
-                            }
-                        }
-                        END { print val }
-                    '
-            )"
-        fi
-
-        if [[ -n "${remote_wv_size}" &&
-            "${remote_wv_size}" == "${recorded_wv_size}" ]]; then
-            echo "Reusing existing Manifest entry for libwidevinecdm.so" \
-                "(${recorded_wv_size} bytes unchanged)."
-            widevine_manifest_line="${existing_widevine_line}"
-        fi
-    fi
-fi
-
-if [[ -z "${widevine_manifest_line}" ]]; then
-    tmp_widevine="${tmp_dir}/libwidevinecdm.so"
-    echo "Downloading ${WIDEVINE_URL} to compute checksums..."
-    widevine_manifest_line="$(
-        dist_manifest_entry "${WIDEVINE_URL}" "${tmp_widevine}" \
-            "libwidevinecdm.so"
-    )"
-fi
-
-# 6. Build and validate final Manifest in staging directory
+# 5. Build and validate final Manifest in staging directory
 final_manifest="${tmp_dir}/Manifest"
 cp "${upstream_deb_manifest}" "${final_manifest}"
 printf '%s\n' "${widevine_manifest_line}" >> "${final_manifest}"
@@ -396,6 +298,51 @@ if (( wv_count != 1 )); then
     echo "Error: Expected 1 Manifest entry for libwidevinecdm.so," \
         "found ${wv_count}." >&2
     exit 1
+fi
+
+# 6. Exit early if all staged files (including verified Manifest) match local
+up_to_date=1
+
+if [[ -f "${tmp_dir}/metadata.xml" ]]; then
+    if [[ ! -f "${OVERLAY_DIR}/metadata.xml" ]] ||
+        ! cmp --silent "${tmp_dir}/metadata.xml" \
+            "${OVERLAY_DIR}/metadata.xml"; then
+        up_to_date=0
+    fi
+fi
+
+if (( up_to_date == 1 )); then
+    for staged_ebuild in "${tmp_dir}"/google-chrome-*.ebuild; do
+        ebuild_name="$(basename "${staged_ebuild}")"
+        if [[ ! -f "${OVERLAY_DIR}/${ebuild_name}" ]] ||
+            ! cmp --silent "${staged_ebuild}" \
+                "${OVERLAY_DIR}/${ebuild_name}"; then
+            up_to_date=0
+            break
+        fi
+    done
+fi
+
+if (( up_to_date == 1 )); then
+    for local_ebuild_path in "${OVERLAY_DIR}"/google-chrome-*.ebuild; do
+        local_name="$(basename "${local_ebuild_path}")"
+        if [[ ! -f "${tmp_dir}/${local_name}" ]]; then
+            up_to_date=0
+            break
+        fi
+    done
+fi
+
+if (( up_to_date == 1 )); then
+    if [[ ! -f "${manifest_file}" ]] ||
+        ! cmp --silent "${final_manifest}" "${manifest_file}"; then
+        up_to_date=0
+    fi
+fi
+
+if (( up_to_date == 1 )); then
+    echo "Google Chrome is already up to date."
+    exit 0
 fi
 
 # 7. Apply staged updates to overlay directory

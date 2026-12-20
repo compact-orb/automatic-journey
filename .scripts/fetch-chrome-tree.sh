@@ -3,6 +3,11 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# shellcheck source=.scripts/lib-net.sh
+source "${SCRIPT_DIR}/lib-net.sh"
+
 DEFAULT_MIRROR_DIR="/tmp/gentoo-mirror"
 DEFAULT_REPO_URL="https://github.com/gentoo-mirror/gentoo.git"
 
@@ -52,11 +57,13 @@ MIRROR_PARENT="$(dirname "${MIRROR_DIR}")"
 REPO_URL="${GENTOO_MIRROR_URL:-${DEFAULT_REPO_URL}}"
 
 fallback_sparse_clone() {
-    printf 'Warning: GitHub API request failed; ' >&2
+    local reason="${1:-GitHub API request failed}"
+
+    printf 'Warning: %s; ' "${reason}" >&2
     printf 'falling back to sparse-checkout clone.\n' >&2
     cd "${MIRROR_PARENT}"
     rm --force --recursive -- "${MIRROR_DIR}"
-    git clone \
+    net_git_retry clone \
         --depth=1 \
         --filter=blob:none \
         --no-checkout \
@@ -65,7 +72,7 @@ fallback_sparse_clone() {
         "${MIRROR_DIR}"
     cd "${MIRROR_DIR}"
     git sparse-checkout set www-client/google-chrome
-    git checkout
+    net_git_retry checkout
     git verify-commit HEAD
 }
 
@@ -150,13 +157,17 @@ elif (( rc != 0 )); then
     exit "${rc}"
 fi
 
-printf '%s\n' "${chrome_tree}" |
-    GIT_NO_LAZY_FETCH=1 git -c fetch.negotiationAlgorithm=noop fetch \
+if ! printf '%s\n' "${chrome_tree}" |
+    GIT_NO_LAZY_FETCH=1 net_git_retry \
+        -c fetch.negotiationAlgorithm=noop fetch \
         --no-filter \
         --no-tags \
         --no-write-fetch-head \
         --stdin \
-        origin
+        origin; then
+    fallback_sparse_clone "Tree OID fetch failed"
+    exit 0
+fi
 
 mkdir --parents www-client/google-chrome
 GIT_NO_LAZY_FETCH=1 git archive "${chrome_tree}" |

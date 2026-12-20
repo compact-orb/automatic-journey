@@ -19,13 +19,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  update-chrome:
+  update:
     name: Update Chrome
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+    outputs:
+      has-changes: ${{ steps.check-changes.outputs.has-changes }}
 
     steps:
       - name: Checkout Repository
@@ -48,7 +49,8 @@ jobs:
       - name: Clone gentoo-mirror/gentoo Commit
         if: steps.check-upstream.outputs.should_update == 'true'
         run: |
-          git clone \
+          source ./.scripts/lib-net.sh
+          net_git_retry clone \
             --depth=1 \
             --filter=tree:0 \
             --no-checkout \
@@ -84,21 +86,20 @@ jobs:
 
       - name: Check for Changes
         id: check-changes
-        if: steps.check-upstream.outputs.should_update == 'true'
         run: |
           status_output="$(
             git status --porcelain -- www-client/google-chrome
           )"
           if [[ -n "${status_output}" ]]; then
             echo "Changes detected in www-client/google-chrome."
-            echo "has_changes=true" >> "${GITHUB_OUTPUT}"
+            echo "has-changes=true" >> "${GITHUB_OUTPUT}"
           else
             echo "No changes in www-client/google-chrome; skipping."
-            echo "has_changes=false" >> "${GITHUB_OUTPUT}"
+            echo "has-changes=false" >> "${GITHUB_OUTPUT}"
           fi
 
       - name: Validate Changes
-        if: steps.check-changes.outputs.has_changes == 'true'
+        if: steps.check-changes.outputs.has-changes == 'true'
         run: |
           if ! command -v shellcheck >/dev/null 2>&1 || \
               ! python3 -c 'import yaml' 2>/dev/null; then
@@ -118,8 +119,61 @@ jobs:
           fi
           ./lint.sh
 
+      - name: Upload Updated Package
+        if: steps.check-changes.outputs.has-changes == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          if-no-files-found: error
+          name: package-update-www-client-google-chrome
+          path: www-client/google-chrome
+          retention-days: 1
+
+  open-pr:
+    name: Open PR for www-client/google-chrome
+    needs: update
+    if: needs.update.outputs.has-changes == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download Updated Package
+        uses: actions/download-artifact@v4
+        with:
+          name: package-update-www-client-google-chrome
+          path: ${{ runner.temp }}/package-artifact
+
+      - name: Restore Updated Package
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/package-artifact
+          TARGET: www-client/google-chrome
+        run: |
+          target="${TARGET%/}"
+          if [[ ! -d "${ARTIFACT_DIR}" ]]; then
+            echo "Error: Artifact directory missing: ${ARTIFACT_DIR}" >&2
+            exit 1
+          fi
+          if [[ -z "$(find "${ARTIFACT_DIR}" -mindepth 1 -maxdepth 1 \
+              -print -quit)" ]]; then
+            echo "Error: Artifact directory is empty." >&2
+            exit 1
+          fi
+          if find "${ARTIFACT_DIR}" -type l | grep --quiet .; then
+            echo "Error: Refusing symlink in package artifact." >&2
+            exit 1
+          fi
+          rm --force --recursive -- "${target}"
+          mkdir --parents -- "${target}"
+          cp --archive -- "${ARTIFACT_DIR}/." "${target}/"
+
       - name: Open Pull Request
-        if: steps.check-changes.outputs.has_changes == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
