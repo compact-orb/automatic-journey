@@ -187,16 +187,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET: ${{ steps.target.outputs.path }}
         run: |
-          shopt -s nullglob
           source ./.scripts/ebuild-common.sh
           target="${TARGET%/}"
           pkg="${target##*/}"
-          ebuilds=("${target}/${pkg}"-*.ebuild)
-          if (( ${#ebuilds[@]} == 0 )); then
+          if ! latest_ebuild="$(
+            select_latest_ebuild "${target}" "${pkg}"
+          )"; then
             echo "Error: No ebuild found in ${target}." >&2
             exit 1
           fi
-          version="$(extract_version "${target}" "${ebuilds[0]}")"
+          version="$(extract_version "${target}" "${latest_ebuild}")"
           ./.scripts/github-pr.sh \
             --branch "auto-update/${pkg}" \
             --message "${target}: update to ${version}" \

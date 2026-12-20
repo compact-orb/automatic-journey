@@ -78,11 +78,12 @@ fi
 FULL_TAG="v${TARGET_VER}"
 echo "Target tag: ${FULL_TAG} (version ${TARGET_VER})"
 
-existing_ebuilds=("${OVERLAY_DIR}"/nightcap-*.ebuild)
-if [[ ! -e "${existing_ebuilds[0]}" ]]; then
+if ! template_ebuild="$(select_latest_ebuild "${OVERLAY_DIR}" \
+    "nightcap")"; then
     echo "Error: No template ebuild found in ${OVERLAY_DIR}" >&2
     exit 1
 fi
+existing_ebuilds=("${OVERLAY_DIR}"/nightcap-*.ebuild)
 
 TARGET_EBUILD="${OVERLAY_DIR}/nightcap-${TARGET_VER}.ebuild"
 if ebuild_is_up_to_date "${OVERLAY_DIR}" "nightcap" "${TARGET_VER}"; then
@@ -100,7 +101,6 @@ fi
 COMMIT_SHA="$(resolve_tag_commit "${UPSTREAM_REPO}" "${FULL_TAG}")"
 echo "Resolved ${FULL_TAG} -> ${COMMIT_SHA}"
 
-template_ebuild="${existing_ebuilds[0]}"
 echo "Creating ${TARGET_EBUILD} from ${template_ebuild}..."
 cp "${template_ebuild}" "${TARGET_EBUILD}"
 pin_egit_commit "${TARGET_EBUILD}" "${COMMIT_SHA}"
