@@ -1,5 +1,6 @@
 [Unit]
 After=network.target
+Description=Secure IMAP/SMTP/EWS/Graph API MCP server
 
 [Service]
 CapabilityBoundingSet=
