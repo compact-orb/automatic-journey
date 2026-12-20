@@ -75,12 +75,12 @@ QA_DESKTOP_FILE="usr/share/applications/google-chrome.*\\.desktop"
 CHROME_HOME="opt/google/chrome${PN#google-chrome}"
 
 pkg_nofetch() {
-	eerror "Please wait 24 hours and sync your tree before reporting a bug for google-chrome fetch failures."
+	eerror "Please wait 24 hours and sync the automatic-journey overlay before reporting a bug for google-chrome fetch failures."
 }
 
 pkg_pretend() {
 	# Protect against people using autounmask overzealously
-	use amd64 || use arm64 || die "${PN} only works on supported architectures (amd64, arm64)."
+	use amd64 || die "${PN} only works on amd64."
 }
 
 pkg_setup() {
@@ -141,23 +141,30 @@ src_install() {
 		die "Failed to copy Widevine CDM"
 
 	# Add ChromeOS User-Agent and GPU video acceleration flags
+	local chrome_ua="Mozilla/5.0 (X11; CrOS x86_64 10066.0.0)"
+	chrome_ua+=" AppleWebKit/537.36 (KHTML, like Gecko)"
+	chrome_ua+=" Chrome/${PV%%.*}.0.0.0 Safari/537.36"
+	local chrome_flags="--enable-features=AcceleratedVideoDecodeLinuxGL"
+	chrome_flags+=",AcceleratedVideoDecodeLinuxZeroCopyGL"
+	chrome_flags+=",AcceleratedVideoEncoder,VaapiOnNvidiaGPUs"
+
 	dodir /etc/default
 	cat <<- CONF > "${ED}/etc/default/google-chrome"
 	# ChromeOS User Agent for Widevine DRM streaming
-	CHROME_USER_AGENT="Mozilla/5.0 (X11; CrOS x86_64 10066.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${PV%%.*}.0.0.0 Safari/537.36"
+	CHROME_USER_AGENT="${chrome_ua}"
 	# Hardware video acceleration flags
-	CHROME_FLAGS="--enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,AcceleratedVideoEncoder,VaapiOnNvidiaGPUs"
+	CHROME_FLAGS="${chrome_flags}"
 	CONF
 
 	local hook
 	hook='if [[ -f /etc/default/google-chrome ]]; then\n'
 	hook+='\tsource /etc/default/google-chrome\n'
 	hook+='fi\n'
-	hook+='if [[ -n "${CHROME_FLAGS}" ]]; then\n'
+	hook+='if [[ -n "${CHROME_FLAGS:-}" ]]; then\n'
 	hook+='\tset -- ${CHROME_FLAGS} "$@"\n'
 	hook+='fi\n'
-	hook+='if [[ -n "${CHROME_USER_AGENT:-\${CHROME_OS_UA}}" ]]; then\n'
-	hook+='\tset -- --user-agent="${CHROME_USER_AGENT:-\${CHROME_OS_UA}}" "$@"\n'
+	hook+='if [[ -n "${CHROME_USER_AGENT:-}" ]]; then\n'
+	hook+='\tset -- --user-agent="${CHROME_USER_AGENT}" "$@"\n'
 	hook+='fi\n&'
 
 	sed --in-place \
