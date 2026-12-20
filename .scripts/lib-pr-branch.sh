@@ -10,6 +10,9 @@ _pr_branch_normalize() {
 }
 
 pr_branch_git() {
+    local low_speed_limit="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
+    local low_speed_time="${GIT_HTTP_LOW_SPEED_TIME:-30}"
+
     if [[ -n "${GH_TOKEN:-}" ]]; then
         local server_url="${GITHUB_SERVER_URL:-https://github.com}"
         server_url="${server_url%/}"
@@ -19,12 +22,18 @@ pr_branch_git() {
         )"
         LC_ALL=C \
         GIT_TERMINAL_PROMPT=0 \
+        GIT_HTTP_LOW_SPEED_LIMIT="${low_speed_limit}" \
+        GIT_HTTP_LOW_SPEED_TIME="${low_speed_time}" \
         GIT_CONFIG_COUNT=1 \
         GIT_CONFIG_KEY_0="http.${server_url}/.extraheader" \
         GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic_auth}" \
             git "${@}"
     else
-        LC_ALL=C GIT_TERMINAL_PROMPT=0 git "${@}"
+        LC_ALL=C \
+        GIT_TERMINAL_PROMPT=0 \
+        GIT_HTTP_LOW_SPEED_LIMIT="${low_speed_limit}" \
+        GIT_HTTP_LOW_SPEED_TIME="${low_speed_time}" \
+            git "${@}"
     fi
 }
 
@@ -33,7 +42,10 @@ pr_branch_fetch() {
     local raw_branch="${2}"
     local pr_branch
     local remote_ref
-    local fetch_err
+    local fetch_err=""
+    local attempt=1
+    local max_attempts="${NET_GIT_RETRIES:-4}"
+    local delay="${NET_RETRY_DELAY:-2}"
     local rc=0
 
     pr_branch="$(_pr_branch_normalize "${raw_branch}")"
@@ -49,28 +61,47 @@ pr_branch_fetch() {
         return 1
     fi
 
-    remote_ref="refs/remotes/origin/${pr_branch}"
-    fetch_err="$(
-        pr_branch_git -C "${repo_root}" fetch \
-            --depth=1 \
-            --filter=blob:none \
-            --no-tags \
-            --quiet \
-            origin \
-            "+refs/heads/${pr_branch}:${remote_ref}" 2>&1
-    )" || rc="${?}"
+    if (( max_attempts < 1 )); then
+        max_attempts=1
+    fi
 
-    if (( rc != 0 )); then
+    remote_ref="refs/remotes/origin/${pr_branch}"
+    while (( attempt <= max_attempts )); do
+        rc=0
+        fetch_err="$(
+            pr_branch_git -C "${repo_root}" fetch \
+                --depth=1 \
+                --filter=blob:none \
+                --no-tags \
+                --quiet \
+                origin \
+                "+refs/heads/${pr_branch}:${remote_ref}" 2>&1
+        )" || rc="${?}"
+
+        if (( rc == 0 )); then
+            return 0
+        fi
+
         if [[ "${fetch_err}" == *"couldn't find remote ref"* ]]; then
             return 1
         fi
-        printf 'Warning: failed to fetch origin/%s (exit %d); ' \
-            "${pr_branch}" "${rc}" >&2
-        printf 'falling back to main-only check.\n' >&2
-        return 1
-    fi
 
-    return 0
+        if (( attempt < max_attempts )); then
+            printf 'Warning: git fetch origin/%s failed ' "${pr_branch}" >&2
+            printf '(attempt %d/%d, exit %d); retrying in %ds...\n' \
+                "${attempt}" "${max_attempts}" "${rc}" "${delay}" >&2
+            if (( delay > 0 )); then
+                sleep "${delay}"
+            fi
+            delay=$(( delay * 2 ))
+        fi
+        attempt=$(( attempt + 1 ))
+    done
+
+    printf 'Warning: failed to fetch origin/%s (exit %d); ' \
+        "${pr_branch}" "${rc}" >&2
+    printf 'falling back to main-only check.\n' >&2
+    return 1
 }
 
 pr_branch_list_ebuilds() {

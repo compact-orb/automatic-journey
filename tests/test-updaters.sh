@@ -258,9 +258,11 @@ test_pr_branch_git_auth() {
     cat << EOF > "${bin_dir}/git"
 #!/usr/bin/env bash
 set -euo pipefail
-printf 'lc=%s|prompt=%s|count=%s|key=%s|val=%s\n' \
-    "\${LC_ALL:-}" "\${GIT_TERMINAL_PROMPT:-}" "\${GIT_CONFIG_COUNT:-}" \
-    "\${GIT_CONFIG_KEY_0:-}" "\${GIT_CONFIG_VALUE_0:-}" >> "\${GIT_AUTH_LOG}"
+printf 'lc=%s|prompt=%s|limit=%s|time=%s|count=%s|key=%s|val=%s\n' \
+    "\${LC_ALL:-}" "\${GIT_TERMINAL_PROMPT:-}" \
+    "\${GIT_HTTP_LOW_SPEED_LIMIT:-}" "\${GIT_HTTP_LOW_SPEED_TIME:-}" \
+    "\${GIT_CONFIG_COUNT:-}" "\${GIT_CONFIG_KEY_0:-}" \
+    "\${GIT_CONFIG_VALUE_0:-}" >> "\${GIT_AUTH_LOG}"
 exec "${REAL_GIT}" "\${@}"
 EOF
     chmod +x "${bin_dir}/git"
@@ -275,7 +277,7 @@ EOF
         PATH="${bin_dir}:${PATH}" \
             pr_branch_git -C "${repo_dir}" status --short 2>&1
     )"
-    local expected_line="lc=C|prompt=0|count=1|"
+    local expected_line="lc=C|prompt=0|limit=1000|time=30|count=1|"
     expected_line+="key=http.https://github.com/.extraheader|"
     expected_line+="val=AUTHORIZATION: basic ${expected_b64}"
     assert_eq "${expected_line}" "$(cat "${git_auth_log}")" \
@@ -300,7 +302,7 @@ EOF
     GIT_AUTH_LOG="${git_auth_log}" \
     PATH="${bin_dir}:${PATH}" \
         pr_branch_git -C "${repo_dir}" status --short >/dev/null
-    expected_line="lc=C|prompt=0|count=1|"
+    expected_line="lc=C|prompt=0|limit=1000|time=30|count=1|"
     expected_line+="key=http.https://ghe.example.invalid/.extraheader|"
     expected_line+="val=AUTHORIZATION: basic ${expected_b64}"
     assert_eq "${expected_line}" "$(cat "${git_auth_log}")" \
@@ -314,7 +316,8 @@ EOF
             source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
             pr_branch_git -C "'"${repo_dir}"'" status --short >/dev/null
         '
-    assert_eq "lc=C|prompt=0|count=|key=|val=" "$(cat "${git_auth_log}")" \
+    assert_eq "lc=C|prompt=0|limit=1000|time=30|count=|key=|val=" \
+        "$(cat "${git_auth_log}")" \
         "pr_branch_git omits auth when GH_TOKEN is unset"
 }
 
@@ -434,10 +437,74 @@ EOF
     local rc=0
     local err_output
     err_output="$(
-        pr_branch_fetch "${repo_dir}" "auto-update/pkg" 2>&1
+        NET_GIT_RETRIES=2 \
+        NET_RETRY_DELAY=0 \
+            pr_branch_fetch "${repo_dir}" "auto-update/pkg" 2>&1
     )" || rc="${?}"
     assert_eq "1" "${rc}" "fetch error fails open with rc 1"
     assert_contains "${err_output}" "Warning:" "fetch error logs warning"
+}
+
+test_pr_branch_fetch_retries_and_missing_ref() {
+    local work="${TMP_DIR}/pr-branch-fetch-retry"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local fetch_count="${work}/fetch-count"
+    local rc=0
+
+    init_test_repo_with_origin "${repo_dir}" "${work}/origin.git"
+    mkdir --parents "${bin_dir}" "${repo_dir}/pkg"
+    printf 'EAPI=8\n' > "${repo_dir}/pkg/pkg-1.0.ebuild"
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="initial" --quiet
+    git -C "${repo_dir}" push --quiet origin main
+    push_pr_branch_ebuild "${repo_dir}" "auto-update/pkg" "pkg" \
+        "pkg-1.0.ebuild" "pkg-2.0.ebuild"
+
+    cat << EOF > "${bin_dir}/git"
+#!/usr/bin/env bash
+set -euo pipefail
+for arg in "\${@}"; do
+    if [[ "\${arg}" == "fetch" ]]; then
+        count=0
+        if [[ -f "${fetch_count}" ]]; then
+            count="\$(cat "${fetch_count}")"
+        fi
+        count=\$(( count + 1 ))
+        printf '%s\n' "\${count}" > "${fetch_count}"
+        if [[ "\${MOCK_FETCH_MODE:-}" == "transient" && \${count} -eq 1 ]]; then
+            printf 'fatal: simulated transport error\n' >&2
+            exit 128
+        fi
+        break
+    fi
+done
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${bin_dir}/git"
+
+    # shellcheck source=.scripts/lib-pr-branch.sh
+    source "${SCRIPT_DIR}/lib-pr-branch.sh"
+
+    rm --force "${fetch_count}"
+    MOCK_FETCH_MODE="transient" \
+    NET_GIT_RETRIES=3 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+        pr_branch_fetch "${repo_dir}" "auto-update/pkg" 2>/dev/null
+    assert_eq "2" "$(cat "${fetch_count}")" \
+        "pr_branch_fetch retries transient failure and recovers"
+
+    rm --force "${fetch_count}"
+    rc=0
+    NET_GIT_RETRIES=3 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+        pr_branch_fetch "${repo_dir}" "auto-update/missing" \
+        >/dev/null 2>&1 || rc="${?}"
+    assert_eq "1" "${rc}" "pr_branch_fetch returns 1 for missing remote ref"
+    assert_eq "1" "$(cat "${fetch_count}")" \
+        "pr_branch_fetch exits immediately without retry on missing ref"
 }
 
 setup_pr_skip_download_repo() {
@@ -799,6 +866,7 @@ test_amneziawg_happy_path
 test_pr_branch_git_auth
 test_pr_branch_list_and_match
 test_pr_branch_fetch_auth_and_fail_open
+test_pr_branch_fetch_retries_and_missing_ref
 test_pr_branch_skip_download_updaters
 test_pr_branch_newer_version_and_manual_run
 test_pr_branch_skip_git_tag_updaters

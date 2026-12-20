@@ -725,6 +725,101 @@ test_fetch_chrome_tree_fetch_fallback() {
     fi
 }
 
+test_fetch_chrome_tree_retries_and_cleanup() {
+    local work="${TMP_DIR}/fetch-chrome-retry-cleanup"
+    local origin_dir="${work}/origin.git"
+    local mirror_dir="${work}/gentoo-mirror"
+    local bin_dir="${work}/bin"
+    local fetch_count="${work}/fetch-count"
+    local clone_count="${work}/clone-count"
+    local env_log="${work}/git-env.log"
+    local extracted="${mirror_dir}/www-client/google-chrome"
+
+    setup_fetch_chrome_tree_work "${work}"
+
+    cat << EOF > "${bin_dir}/git"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "verify-commit" ]]; then
+    exit 0
+fi
+if [[ "\${*}" == *"--stdin"* ]]; then
+    printf 'fetch|prompt=%s|limit=%s|time=%s\n' \
+        "\${GIT_TERMINAL_PROMPT:-}" "\${GIT_HTTP_LOW_SPEED_LIMIT:-}" \
+        "\${GIT_HTTP_LOW_SPEED_TIME:-}" >> "${env_log}"
+    count=0
+    if [[ -f "${fetch_count}" ]]; then
+        count="\$(cat "${fetch_count}")"
+    fi
+    count=\$(( count + 1 ))
+    printf '%s\n' "\${count}" > "${fetch_count}"
+    if (( count == 1 )); then
+        cat >/dev/null
+        exit 128
+    fi
+fi
+if [[ "\${1:-}" == "clone" ]]; then
+    printf 'clone|prompt=%s|limit=%s|time=%s\n' \
+        "\${GIT_TERMINAL_PROMPT:-}" "\${GIT_HTTP_LOW_SPEED_LIMIT:-}" \
+        "\${GIT_HTTP_LOW_SPEED_TIME:-}" >> "${env_log}"
+    count=0
+    if [[ -f "${clone_count}" ]]; then
+        count="\$(cat "${clone_count}")"
+    fi
+    count=\$(( count + 1 ))
+    printf '%s\n' "\${count}" > "${clone_count}"
+    if (( count == 1 )); then
+        mkdir --parents "${mirror_dir}"
+        printf 'partial\n' > "${mirror_dir}/partial.tmp"
+        exit 128
+    fi
+    if [[ -e "${mirror_dir}" ]]; then
+        printf 'Error: partial mirror dir was not cleaned\n' >&2
+        exit 99
+    fi
+fi
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${bin_dir}/git"
+
+    # 1. Transient git fetch --stdin failure retries and re-pipes tree OID
+    clone_partial_chrome_mirror "${origin_dir}" "${mirror_dir}"
+    rm --force "${fetch_count}" "${env_log}"
+    GENTOO_MIRROR_URL="file://${origin_dir}" \
+    GH_MODE="ok" \
+    NET_GIT_RETRIES=2 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+        "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" >/dev/null 2>&1
+    assert_eq "2" "$(cat "${fetch_count}")" \
+        "fetch-chrome-tree.sh retries git fetch --stdin once"
+    assert_contains "$(cat "${env_log}")" "fetch|prompt=0|limit=1000|time=30" \
+        "fetch-chrome-tree.sh passes low-speed env vars to git fetch"
+    if [[ ! -f "${extracted}/google-chrome-130.0.0.1.ebuild" ]]; then
+        fail "retried git fetch --stdin did not extract chrome ebuild"
+    fi
+
+    # 2. fallback_sparse_clone cleans partial mirror_dir before retrying
+    clone_partial_chrome_mirror "${origin_dir}" "${mirror_dir}"
+    rm --force "${clone_count}" "${env_log}"
+    GENTOO_MIRROR_URL="file://${origin_dir}" \
+    GH_MODE="api_fail" \
+    NET_GIT_RETRIES=2 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+        "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" >/dev/null 2>&1
+    assert_eq "2" "$(cat "${clone_count}")" \
+        "fallback_sparse_clone retries after cleaning partial mirror dir"
+    assert_contains "$(cat "${env_log}")" "clone|prompt=0|limit=1000|time=30" \
+        "fallback_sparse_clone passes low-speed env vars to git clone"
+    if [[ -e "${mirror_dir}/partial.tmp" ]]; then
+        fail "fallback_sparse_clone left partial file from failed attempt"
+    fi
+    if [[ ! -f "${extracted}/google-chrome-130.0.0.1.ebuild" ]]; then
+        fail "retried fallback_sparse_clone did not extract chrome ebuild"
+    fi
+}
+
 test_update_chrome_workflow() {
     local workflow="${REPO_ROOT}/.github/workflows/update-chrome.yml"
     local py_bin=""
@@ -763,7 +858,10 @@ check_up = u_steps["Check Upstream Chrome Ebuilds"]
 assert check_up["run"].strip() == "./.scripts/check-chrome-upstream.sh"
 
 clone_step = u_steps["Clone gentoo-mirror/gentoo Commit"]
-assert "net_git_retry clone" in clone_step["run"]
+assert "source ./.scripts/lib-net.sh" in clone_step["run"]
+assert "rm --force --recursive -- /tmp/gentoo-mirror" in clone_step["run"]
+assert "net_git clone" in clone_step["run"]
+assert "net_retry" in clone_step["run"]
 
 fetch_tree = u_steps["Fetch Verified Chrome Tree"]
 assert fetch_tree["run"].strip() == "./.scripts/fetch-chrome-tree.sh"
@@ -814,5 +912,6 @@ test_check_chrome_upstream_matching_and_updates
 test_fetch_chrome_tree_verified_and_fail_closed
 test_fetch_chrome_tree_api_fallback
 test_fetch_chrome_tree_fetch_fallback
+test_fetch_chrome_tree_retries_and_cleanup
 test_update_chrome_workflow
 echo "All update-chrome tests passed."

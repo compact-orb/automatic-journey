@@ -22,13 +22,14 @@ net_retry() {
         return 1
     fi
 
-    local cmd_label="${1}"
-    if (( ${#} > 1 )) && [[ "${2}" != -* && "${2}" != *://* ]]; then
+    local cmd_label="${NET_RETRY_LABEL:-${1}}"
+    if [[ -z "${NET_RETRY_LABEL:-}" ]] &&
+        (( ${#} > 1 )) && [[ "${2}" != -* && "${2}" != *://* ]]; then
         cmd_label+=" ${2}"
     fi
 
     local attempt=1
-    local max_attempts="${NET_GIT_RETRIES:-4}"
+    local max_attempts="${NET_RETRY_ATTEMPTS:-${NET_GIT_RETRIES:-4}}"
     local delay="${NET_RETRY_DELAY:-2}"
     local rc=0
 
@@ -58,11 +59,41 @@ net_retry() {
     return "${rc}"
 }
 
+net_git() {
+    GIT_TERMINAL_PROMPT=0 \
+    GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}" \
+    GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-30}" \
+        git "${@}"
+}
+
+_net_gh_once() {
+    local timeout_sec="${NET_GH_TIMEOUT:-60}"
+
+    if (( timeout_sec > 0 )) && command -v timeout >/dev/null 2>&1; then
+        timeout "${timeout_sec}" gh "${@}"
+    else
+        gh "${@}"
+    fi
+}
+
+net_gh() {
+    local label="gh"
+    if (( ${#} > 0 )) && [[ "${1}" != -* && "${1}" != *://* ]]; then
+        label+=" ${1}"
+    fi
+
+    NET_RETRY_ATTEMPTS="${NET_GH_RETRIES:-4}" \
+    NET_RETRY_LABEL="${label}" \
+        net_retry _net_gh_once "${@}"
+}
+
 net_git_retry() {
     local attempt=1
     local max_attempts="${NET_GIT_RETRIES:-4}"
     local delay="${NET_RETRY_DELAY:-2}"
     local timeout_sec="${NET_GIT_TIMEOUT:-120}"
+    local low_speed_limit="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
+    local low_speed_time="${GIT_HTTP_LOW_SPEED_TIME:-30}"
     local has_stdin=0
     local stdin_file=""
     local arg
@@ -87,17 +118,25 @@ net_git_retry() {
     while (( attempt <= max_attempts )); do
         rc=0
         if (( has_stdin == 1 )); then
-            if (( timeout_sec > 0 )); then
-                timeout "${timeout_sec}" git "${@}" < "${stdin_file}" ||
+            if (( timeout_sec > 0 )) && command -v timeout >/dev/null 2>&1
+            then
+                GIT_TERMINAL_PROMPT=0 \
+                GIT_HTTP_LOW_SPEED_LIMIT="${low_speed_limit}" \
+                GIT_HTTP_LOW_SPEED_TIME="${low_speed_time}" \
+                    timeout "${timeout_sec}" git "${@}" < "${stdin_file}" ||
                     rc="${?}"
             else
-                git "${@}" < "${stdin_file}" || rc="${?}"
+                net_git "${@}" < "${stdin_file}" || rc="${?}"
             fi
         else
-            if (( timeout_sec > 0 )); then
-                timeout "${timeout_sec}" git "${@}" || rc="${?}"
+            if (( timeout_sec > 0 )) && command -v timeout >/dev/null 2>&1
+            then
+                GIT_TERMINAL_PROMPT=0 \
+                GIT_HTTP_LOW_SPEED_LIMIT="${low_speed_limit}" \
+                GIT_HTTP_LOW_SPEED_TIME="${low_speed_time}" \
+                    timeout "${timeout_sec}" git "${@}" || rc="${?}"
             else
-                git "${@}" || rc="${?}"
+                net_git "${@}" || rc="${?}"
             fi
         fi
 
@@ -127,5 +166,6 @@ net_git_retry() {
 }
 
 net_git_ls_remote() {
-    net_git_retry ls-remote "${@}"
+    NET_RETRY_LABEL="git ls-remote" \
+        net_retry net_git ls-remote "${@}"
 }

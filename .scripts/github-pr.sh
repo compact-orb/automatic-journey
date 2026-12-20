@@ -94,7 +94,7 @@ if [[ -z "${status_output}" ]]; then
     exit 0
 fi
 
-REPO="${GITHUB_REPOSITORY:-$(gh repo view --jq .nameWithOwner \
+REPO="${GITHUB_REPOSITORY:-$(net_gh repo view --jq .nameWithOwner \
     --json nameWithOwner 2>/dev/null || true)}"
 BASE_OID="$(git rev-parse HEAD)"
 
@@ -234,7 +234,7 @@ build_pr_body() {
 PR_BODY="$(build_pr_body)"
 
 find_open_pr() {
-    net_retry gh pr list \
+    net_gh pr list \
         --base "${BASE_BRANCH}" \
         --head "${PR_BRANCH}" \
         --jq '.[0].number // empty' \
@@ -249,7 +249,7 @@ create_pr_attempt() {
     local existing_pr=""
 
     if create_out="$(
-        gh pr create \
+        _net_gh_once pr create \
             --base "${BASE_BRANCH}" \
             --body "${PR_BODY}" \
             --head "${PR_BRANCH}" \
@@ -269,7 +269,7 @@ create_pr_attempt() {
         if [[ -n "${existing_pr}" ]]; then
             printf 'Updating existing PR #%s on %s.\n' \
                 "${existing_pr}" "${REPO}"
-            net_retry gh pr edit "${existing_pr}" \
+            net_gh pr edit "${existing_pr}" \
                 --body "${PR_BODY}" \
                 --repo "${REPO}" \
                 --title "${COMMIT_MSG}"
@@ -291,7 +291,7 @@ if [[ -n "${EXISTING_PR}" ]]; then
             "${EXISTING_PR}" "${REPO}"
     else
         printf 'Updating existing PR #%s on %s.\n' "${EXISTING_PR}" "${REPO}"
-        net_retry gh pr edit "${EXISTING_PR}" \
+        net_gh pr edit "${EXISTING_PR}" \
             --body "${PR_BODY}" \
             --repo "${REPO}" \
             --title "${COMMIT_MSG}"
@@ -299,5 +299,7 @@ if [[ -n "${EXISTING_PR}" ]]; then
 else
     printf 'Opening new PR on %s (%s -> %s).\n' \
         "${REPO}" "${PR_BRANCH}" "${BASE_BRANCH}"
-    net_retry create_pr_attempt
+    NET_RETRY_ATTEMPTS="${NET_GH_RETRIES:-4}" \
+    NET_RETRY_LABEL="gh pr create" \
+        net_retry create_pr_attempt
 fi

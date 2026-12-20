@@ -263,10 +263,11 @@ test_github_pr_ephemeral_git_auth() {
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "\${1:-}" == "fetch" || "\${1:-}" == "push" ]]; then
-    printf '%s|prompt=%s|count=%s|key=%s|val=%s\n' \
-        "\${1}" "\${GIT_TERMINAL_PROMPT:-}" "\${GIT_CONFIG_COUNT:-}" \
-        "\${GIT_CONFIG_KEY_0:-}" "\${GIT_CONFIG_VALUE_0:-}" \
-        >> "\${GIT_AUTH_LOG}"
+    printf '%s|prompt=%s|limit=%s|time=%s|count=%s|key=%s|val=%s\n' \
+        "\${1}" "\${GIT_TERMINAL_PROMPT:-}" \
+        "\${GIT_HTTP_LOW_SPEED_LIMIT:-}" "\${GIT_HTTP_LOW_SPEED_TIME:-}" \
+        "\${GIT_CONFIG_COUNT:-}" "\${GIT_CONFIG_KEY_0:-}" \
+        "\${GIT_CONFIG_VALUE_0:-}" >> "\${GIT_AUTH_LOG}"
 fi
 exec "${REAL_GIT}" "\${@}"
 EOF
@@ -285,8 +286,9 @@ EOF
                 --target "net-vpn/windscribe-bin" 2>&1
     )"
 
-    local expected_hdr="prompt=0|count=1|key=http.https://github.com/."
-    expected_hdr+="extraheader|val=AUTHORIZATION: basic ${expected_b64}"
+    local expected_hdr="prompt=0|limit=1000|time=30|count=1|"
+    expected_hdr+="key=http.https://github.com/.extraheader|"
+    expected_hdr+="val=AUTHORIZATION: basic ${expected_b64}"
     local auth_log
     auth_log="$(cat "${git_auth_log}")"
     assert_contains "${auth_log}" "fetch|${expected_hdr}" \
@@ -692,6 +694,57 @@ EOF
         "gh pr create conflict falls back to updating existing PR #88"
 }
 
+test_github_pr_repo_view_retry() {
+    local work="${TMP_DIR}/pr-repo-view-retry"
+    local gh_log="${work}/gh.log"
+    local repo_count="${work}/repo-view-count"
+
+    setup_pr_repo "${work}"
+    mkdir --parents "${work}/bin"
+    printf 'EAPI=8\n# repo view retry\n' \
+        > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+
+    cat << EOF > "${work}/bin/gh"
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "\${*}" >> "\${GH_LOG}"
+if [[ "\${1:-}" == "repo" && "\${2:-}" == "view" ]]; then
+    count=0
+    if [[ -f "${repo_count}" ]]; then
+        count="\$(cat "${repo_count}")"
+    fi
+    count=\$(( count + 1 ))
+    printf '%s\n' "\${count}" > "${repo_count}"
+    if (( count == 1 )); then
+        printf 'HTTP 502 Bad Gateway\n' >&2
+        exit 1
+    fi
+    printf 'compact-orb/automatic-journey\n'
+    exit 0
+fi
+exit 0
+EOF
+    chmod +x "${work}/bin/gh"
+
+    (
+        cd "${work}/repo"
+        env --unset=GITHUB_REPOSITORY \
+            GH_LOG="${gh_log}" \
+            GITHUB_REF_NAME="main" \
+            NET_GH_RETRIES=2 \
+            NET_RETRY_DELAY=0 \
+            PATH="${work}/bin:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/windscribe-bin" \
+                --message "net-vpn/windscribe-bin: update to 1.0.0" \
+                --target "net-vpn/windscribe-bin" >/dev/null 2>&1
+    )
+    assert_eq "2" "$(cat "${repo_count}")" \
+        "gh repo view retries once before succeeding"
+    assert_contains "$(cat "${gh_log}")" "pr create" \
+        "gh repo view retry proceeds to gh pr create"
+}
+
 test_github_pr_option_validation
 test_github_pr_protected_branches
 test_github_pr_clean_tree_noop
@@ -704,4 +757,5 @@ test_github_pr_missing_remote_ref_stale_tracking
 test_github_pr_persistent_fetch_failure
 test_github_pr_transient_git_retries
 test_github_pr_transient_gh_retries
+test_github_pr_repo_view_retry
 echo "All github-pr tests passed."
