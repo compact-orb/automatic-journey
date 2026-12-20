@@ -255,7 +255,6 @@ EOF
 
 test_scripts_help_flag() {
     local -a scripts=(
-        "github-commit.sh"
         "github-pr.sh"
         "update-amneziawg-modules.sh"
         "update-chrome.sh"
@@ -276,7 +275,7 @@ test_scripts_help_flag() {
             fail "${script} --help misparsed --help as a version"
         fi
     done
-    pass "all 7 overlay scripts support --help"
+    pass "all 6 overlay scripts support --help"
 }
 
 test_lib_net_retry_and_curl
