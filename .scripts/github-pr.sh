@@ -5,6 +5,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# shellcheck source=.scripts/lib-net.sh
+source "${SCRIPT_DIR}/lib-net.sh"
 # shellcheck source=.scripts/lib-pr-branch.sh
 source "${SCRIPT_DIR}/lib-pr-branch.sh"
 
@@ -111,12 +113,61 @@ GIT_INDEX_FILE="${tmp_index}" git read-tree "${BASE_OID}"
 GIT_INDEX_FILE="${tmp_index}" git add --all -- "${TARGET_DIR}"
 TREE_OID="$(GIT_INDEX_FILE="${tmp_index}" git write-tree)"
 
+fetch_remote_pr_branch() {
+    local remote_ref="${1}"
+    local attempt=1
+    local max_attempts="${NET_GIT_RETRIES:-4}"
+    local delay="${NET_RETRY_DELAY:-2}"
+    local fetch_err=""
+    local rc=0
+
+    if (( max_attempts < 1 )); then
+        max_attempts=1
+    fi
+
+    remote_branch_exists=0
+    while (( attempt <= max_attempts )); do
+        rc=0
+        fetch_err="$(
+            pr_branch_git fetch --depth=1 --no-tags --quiet origin \
+                "+refs/heads/${PR_BRANCH}:${remote_ref}" 2>&1
+        )" || rc="${?}"
+
+        if (( rc == 0 )); then
+            remote_branch_exists=1
+            return 0
+        fi
+
+        if [[ "${fetch_err}" == *"couldn't find remote ref"* ]]; then
+            return 0
+        fi
+
+        if (( attempt < max_attempts )); then
+            printf 'Warning: git fetch failed (attempt %d/%d, exit %d); ' \
+                "${attempt}" "${max_attempts}" "${rc}" >&2
+            printf 'retrying in %ds...\n' "${delay}" >&2
+            if (( delay > 0 )); then
+                sleep "${delay}"
+            fi
+            delay=$(( delay * 2 ))
+        fi
+        attempt=$(( attempt + 1 ))
+    done
+
+    if [[ -n "${fetch_err}" ]]; then
+        printf '%s\n' "${fetch_err}" >&2
+    fi
+    printf 'Error: failed to fetch origin/%s (exit %d).\n' \
+        "${PR_BRANCH}" "${rc}" >&2
+    return "${rc}"
+}
+
 remote_ref="refs/remotes/origin/${PR_BRANCH}"
-pr_branch_git fetch --depth=1 --no-tags --quiet origin \
-    "refs/heads/${PR_BRANCH}:${remote_ref}" 2>/dev/null || true
+remote_branch_exists=0
+fetch_remote_pr_branch "${remote_ref}"
 
 tree_unchanged=0
-if git rev-parse --quiet --verify "${remote_ref}" >/dev/null 2>&1; then
+if (( remote_branch_exists == 1 )); then
     remote_tree="$(git rev-parse "${remote_ref}^{tree}")"
     if [[ "${remote_tree}" == "${TREE_OID}" ]]; then
         tree_unchanged=1
@@ -135,7 +186,8 @@ if (( tree_unchanged == 0 )); then
             "${TREE_OID}"
     )"
     printf 'Pushing update branch %s to %s...\n' "${PR_BRANCH}" "${REPO}"
-    pr_branch_git push --force origin "${COMMIT_OID}:refs/heads/${PR_BRANCH}"
+    net_retry pr_branch_git push --force origin \
+        "${COMMIT_OID}:refs/heads/${PR_BRANCH}"
 else
     printf 'Remote branch %s already matches generated tree.\n' "${PR_BRANCH}"
 fi
@@ -181,13 +233,57 @@ build_pr_body() {
 
 PR_BODY="$(build_pr_body)"
 
-EXISTING_PR="$(gh pr list \
-    --base "${BASE_BRANCH}" \
-    --head "${PR_BRANCH}" \
-    --jq '.[0].number // empty' \
-    --json number \
-    --repo "${REPO}" \
-    --state open)"
+find_open_pr() {
+    net_retry gh pr list \
+        --base "${BASE_BRANCH}" \
+        --head "${PR_BRANCH}" \
+        --jq '.[0].number // empty' \
+        --json number \
+        --repo "${REPO}" \
+        --state open
+}
+
+create_pr_attempt() {
+    local create_out=""
+    local rc=0
+    local existing_pr=""
+
+    if create_out="$(
+        gh pr create \
+            --base "${BASE_BRANCH}" \
+            --body "${PR_BODY}" \
+            --head "${PR_BRANCH}" \
+            --repo "${REPO}" \
+            --title "${COMMIT_MSG}" 2>&1
+    )"; then
+        if [[ -n "${create_out}" ]]; then
+            printf '%s\n' "${create_out}"
+        fi
+        return 0
+    else
+        rc="${?}"
+    fi
+
+    if [[ "${create_out}" == *"already exists"* ]]; then
+        existing_pr="$(find_open_pr || true)"
+        if [[ -n "${existing_pr}" ]]; then
+            printf 'Updating existing PR #%s on %s.\n' \
+                "${existing_pr}" "${REPO}"
+            net_retry gh pr edit "${existing_pr}" \
+                --body "${PR_BODY}" \
+                --repo "${REPO}" \
+                --title "${COMMIT_MSG}"
+            return 0
+        fi
+    fi
+
+    if [[ -n "${create_out}" ]]; then
+        printf '%s\n' "${create_out}" >&2
+    fi
+    return "${rc}"
+}
+
+EXISTING_PR="$(find_open_pr)"
 
 if [[ -n "${EXISTING_PR}" ]]; then
     if (( tree_unchanged == 1 )); then
@@ -195,7 +291,7 @@ if [[ -n "${EXISTING_PR}" ]]; then
             "${EXISTING_PR}" "${REPO}"
     else
         printf 'Updating existing PR #%s on %s.\n' "${EXISTING_PR}" "${REPO}"
-        gh pr edit "${EXISTING_PR}" \
+        net_retry gh pr edit "${EXISTING_PR}" \
             --body "${PR_BODY}" \
             --repo "${REPO}" \
             --title "${COMMIT_MSG}"
@@ -203,10 +299,5 @@ if [[ -n "${EXISTING_PR}" ]]; then
 else
     printf 'Opening new PR on %s (%s -> %s).\n' \
         "${REPO}" "${PR_BRANCH}" "${BASE_BRANCH}"
-    gh pr create \
-        --base "${BASE_BRANCH}" \
-        --body "${PR_BODY}" \
-        --head "${PR_BRANCH}" \
-        --repo "${REPO}" \
-        --title "${COMMIT_MSG}"
+    net_retry create_pr_attempt
 fi

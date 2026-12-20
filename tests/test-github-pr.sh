@@ -306,6 +306,392 @@ EOF
         "github-pr.sh output must not log base64 auth"
 }
 
+test_github_pr_force_pushed_tracking_ref() {
+    local work="${TMP_DIR}/pr-force-fetch"
+    local gh_log="${work}/gh.log"
+    local pkg_dir="${work}/repo/net-vpn/windscribe-bin"
+    local ebuild="${pkg_dir}/windscribe-bin-1.0.0.ebuild"
+    local pr_branch="auto-update/windscribe-bin"
+    local remote_ref="refs/remotes/origin/${pr_branch}"
+    local commit_a
+    local commit_b
+    local tracking_oid
+    local output
+
+    setup_pr_repo "${work}"
+    install_mock_gh "${work}/bin" "61"
+
+    git -C "${work}/repo" checkout --quiet -b "${pr_branch}"
+    printf 'EAPI=8\n# commit A\n' > "${ebuild}"
+    git -C "${work}/repo" add --all
+    git -C "${work}/repo" commit --message="commit A" --quiet
+    commit_a="$(git -C "${work}/repo" rev-parse HEAD)"
+    git -C "${work}/repo" push --quiet origin "${pr_branch}"
+    git -C "${work}/repo" checkout --quiet main
+    git -C "${work}/repo" branch -D "${pr_branch}" >/dev/null
+
+    git -C "${work}/repo" fetch --depth=1 --no-tags --quiet origin \
+        "+refs/heads/${pr_branch}:${remote_ref}"
+    tracking_oid="$(git -C "${work}/repo" rev-parse "${remote_ref}")"
+    assert_eq "${commit_a}" "${tracking_oid}" \
+        "initial tracking ref points to commit A"
+
+    git -C "${work}/repo" checkout --quiet -b "${pr_branch}" main
+    printf 'EAPI=8\n# commit B\n' > "${ebuild}"
+    git -C "${work}/repo" add --all
+    git -C "${work}/repo" commit --message="commit B" --quiet
+    commit_b="$(git -C "${work}/repo" rev-parse HEAD)"
+    git -C "${work}/repo" push --quiet --force origin "${pr_branch}"
+    git -C "${work}/repo" checkout --quiet main
+    git -C "${work}/repo" branch -D "${pr_branch}" >/dev/null
+
+    printf 'EAPI=8\n# commit B\n' > "${ebuild}"
+
+    output="$(
+        cd "${work}/repo"
+        GH_LOG="${gh_log}" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        NET_GIT_RETRIES=2 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "${pr_branch}" \
+                --message "net-vpn/windscribe-bin: update to 1.0.0" \
+                --target "net-vpn/windscribe-bin" 2>&1
+    )"
+
+    tracking_oid="$(git -C "${work}/repo" rev-parse "${remote_ref}")"
+    assert_eq "${commit_b}" "${tracking_oid}" \
+        "force-fetch updates tracking ref after non-fast-forward push"
+    assert_contains "${output}" "already matches generated tree" \
+        "force-fetch detects unchanged tree on rewritten remote branch"
+    assert_not_contains "$(cat "${gh_log}")" "pr edit" \
+        "force-fetch skips gh pr edit when rewritten remote matches"
+    assert_not_contains "$(cat "${gh_log}")" "pr create" \
+        "force-fetch skips gh pr create when rewritten remote matches"
+}
+
+test_github_pr_missing_remote_ref_stale_tracking() {
+    local work="${TMP_DIR}/pr-missing-ref"
+    local gh_log="${work}/gh.log"
+    local fetch_count_file="${work}/fetch-count"
+    local pkg_dir="${work}/repo/net-vpn/windscribe-bin"
+    local ebuild="${pkg_dir}/windscribe-bin-1.0.0.ebuild"
+    local pr_branch="auto-update/windscribe-bin"
+    local remote_ref="refs/remotes/origin/${pr_branch}"
+
+    setup_pr_repo "${work}"
+    install_mock_gh "${work}/bin"
+
+    git -C "${work}/repo" checkout --quiet -b "${pr_branch}"
+    printf 'EAPI=8\n# deleted remote content\n' > "${ebuild}"
+    git -C "${work}/repo" add --all
+    git -C "${work}/repo" commit --message="remote branch" --quiet
+    git -C "${work}/repo" push --quiet origin "${pr_branch}"
+    git -C "${work}/repo" checkout --quiet main
+    git -C "${work}/repo" branch -D "${pr_branch}" >/dev/null
+
+    git -C "${work}/repo" fetch --depth=1 --no-tags --quiet origin \
+        "+refs/heads/${pr_branch}:${remote_ref}"
+    git -C "${work}/origin.git" branch -D "${pr_branch}" >/dev/null
+
+    cat << EOF > "${work}/bin/git"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "fetch" ]]; then
+    count=0
+    if [[ -f "${fetch_count_file}" ]]; then
+        count="\$(cat "${fetch_count_file}")"
+    fi
+    count=\$(( count + 1 ))
+    printf '%s\n' "\${count}" > "${fetch_count_file}"
+fi
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${work}/bin/git"
+
+    printf 'EAPI=8\n# deleted remote content\n' > "${ebuild}"
+
+    (
+        cd "${work}/repo"
+        GH_LOG="${gh_log}" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        NET_GIT_RETRIES=3 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "${pr_branch}" \
+                --message "net-vpn/windscribe-bin: update to 1.0.0" \
+                --target "net-vpn/windscribe-bin" >/dev/null 2>&1
+    )
+
+    assert_eq "1" "$(cat "${fetch_count_file}")" \
+        "missing remote ref does not retry fetch"
+    if ! git -C "${work}/origin.git" rev-parse --quiet --verify \
+        "refs/heads/${pr_branch}" >/dev/null; then
+        fail "stale local tracking ref prevented pushing recreated PR branch"
+    fi
+    assert_contains "$(cat "${gh_log}")" "pr create" \
+        "missing remote ref proceeds to gh pr create"
+}
+
+test_github_pr_persistent_fetch_failure() {
+    local work="${TMP_DIR}/pr-fetch-fail"
+    local gh_log="${work}/gh.log"
+    local fetch_count_file="${work}/fetch-count"
+    local push_count_file="${work}/push-count"
+    local rc=0
+    local output
+
+    setup_pr_repo "${work}"
+    install_mock_gh "${work}/bin"
+    printf 'EAPI=8\n# updated\n' \
+        > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+
+    cat << EOF > "${work}/bin/git"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "fetch" ]]; then
+    count=0
+    if [[ -f "${fetch_count_file}" ]]; then
+        count="\$(cat "${fetch_count_file}")"
+    fi
+    count=\$(( count + 1 ))
+    printf '%s\n' "\${count}" > "${fetch_count_file}"
+    printf 'fatal: unable to access origin: simulated network error\n' >&2
+    exit 128
+fi
+if [[ "\${1:-}" == "push" ]]; then
+    printf '1\n' > "${push_count_file}"
+fi
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${work}/bin/git"
+
+    output="$(
+        cd "${work}/repo"
+        GH_LOG="${gh_log}" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        NET_GIT_RETRIES=3 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/windscribe-bin" \
+                --message "net-vpn/windscribe-bin: update to 1.0.0" \
+                --target "net-vpn/windscribe-bin" 2>&1
+    )" || rc="${?}"
+
+    assert_eq "128" "${rc}" "persistent fetch failure exits non-zero"
+    assert_eq "3" "$(cat "${fetch_count_file}")" \
+        "persistent fetch failure retries NET_GIT_RETRIES times"
+    assert_contains "${output}" "failed to fetch" \
+        "persistent fetch failure logs error"
+    if [[ -f "${push_count_file}" ]]; then
+        fail "persistent fetch failure must not attempt git push"
+    fi
+    if [[ -f "${gh_log}" ]]; then
+        fail "persistent fetch failure must not invoke gh"
+    fi
+}
+
+test_github_pr_transient_git_retries() {
+    local work="${TMP_DIR}/pr-git-retry"
+    local gh_log="${work}/gh.log"
+    local fetch_count_file="${work}/fetch-count"
+    local push_count_file="${work}/push-count"
+
+    setup_pr_repo "${work}"
+    install_mock_gh "${work}/bin"
+    printf 'EAPI=8\n# transient git retry\n' \
+        > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+
+    cat << EOF > "${work}/bin/git"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "fetch" ]]; then
+    count=0
+    if [[ -f "${fetch_count_file}" ]]; then
+        count="\$(cat "${fetch_count_file}")"
+    fi
+    count=\$(( count + 1 ))
+    printf '%s\n' "\${count}" > "${fetch_count_file}"
+    if (( count == 1 )); then
+        printf 'fatal: transient fetch failure\n' >&2
+        exit 128
+    fi
+elif [[ "\${1:-}" == "push" ]]; then
+    count=0
+    if [[ -f "${push_count_file}" ]]; then
+        count="\$(cat "${push_count_file}")"
+    fi
+    count=\$(( count + 1 ))
+    printf '%s\n' "\${count}" > "${push_count_file}"
+    if (( count == 1 )); then
+        printf 'fatal: transient push failure\n' >&2
+        exit 128
+    fi
+fi
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${work}/bin/git"
+
+    (
+        cd "${work}/repo"
+        GH_LOG="${gh_log}" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        NET_GIT_RETRIES=3 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/windscribe-bin" \
+                --message "net-vpn/windscribe-bin: update to 1.0.0" \
+                --target "net-vpn/windscribe-bin" >/dev/null 2>&1
+    )
+
+    assert_eq "2" "$(cat "${fetch_count_file}")" \
+        "transient fetch error retries and recovers"
+    assert_eq "2" "$(cat "${push_count_file}")" \
+        "transient push error retries and recovers"
+    if ! git -C "${work}/origin.git" rev-parse --quiet --verify \
+        "refs/heads/auto-update/windscribe-bin" >/dev/null; then
+        fail "transient push retry did not push branch to origin"
+    fi
+    assert_contains "$(cat "${gh_log}")" "pr create" \
+        "transient git retries proceed to gh pr create"
+}
+
+test_github_pr_transient_gh_retries() {
+    local work="${TMP_DIR}/pr-gh-retry"
+    local gh_log="${work}/gh.log"
+    local state_dir="${work}/state"
+
+    setup_pr_repo "${work}"
+    mkdir --parents "${work}/bin" "${state_dir}"
+    printf 'EAPI=8\n# transient gh create\n' \
+        > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+
+    cat << EOF > "${work}/bin/gh"
+#!/usr/bin/env bash
+set -euo pipefail
+sub="\${1:-}_\${2:-}"
+printf '%s\n' "\${*}" >> "\${GH_LOG}"
+count_file="${state_dir}/\${sub}"
+count=0
+if [[ -f "\${count_file}" ]]; then
+    count="\$(cat "\${count_file}")"
+fi
+count=\$(( count + 1 ))
+printf '%s\n' "\${count}" > "\${count_file}"
+
+case "\${GH_MODE}" in
+    create_retry)
+        if [[ "\${sub}" == "pr_list" && \${count} -eq 1 ]]; then
+            printf 'HTTP 502 Bad Gateway\n' >&2
+            exit 1
+        fi
+        if [[ "\${sub}" == "pr_create" && \${count} -eq 1 ]]; then
+            printf 'HTTP 503 Service Unavailable\n' >&2
+            exit 1
+        fi
+        ;;
+    edit_retry)
+        if [[ "\${sub}" == "pr_list" ]]; then
+            printf '55\n'
+            exit 0
+        fi
+        if [[ "\${sub}" == "pr_edit" && \${count} -eq 1 ]]; then
+            printf 'HTTP 502 Bad Gateway\n' >&2
+            exit 1
+        fi
+        ;;
+    create_conflict)
+        if [[ "\${sub}" == "pr_list" ]]; then
+            if (( count == 1 )); then
+                exit 0
+            fi
+            printf '88\n'
+            exit 0
+        fi
+        if [[ "\${sub}" == "pr_create" ]]; then
+            if (( count == 1 )); then
+                printf 'Post error: connection reset by peer\n' >&2
+                exit 1
+            fi
+            printf 'a pull request for branch already exists\n' >&2
+            exit 1
+        fi
+        ;;
+esac
+exit 0
+EOF
+    chmod +x "${work}/bin/gh"
+
+    (
+        cd "${work}/repo"
+        GH_LOG="${gh_log}" \
+        GH_MODE="create_retry" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        NET_GIT_RETRIES=3 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/windscribe-bin" \
+                --message "net-vpn/windscribe-bin: update to 1.0.0" \
+                --target "net-vpn/windscribe-bin" >/dev/null 2>&1
+    )
+    assert_eq "2" "$(cat "${state_dir}/pr_list")" \
+        "gh pr list retries once before succeeding"
+    assert_eq "2" "$(cat "${state_dir}/pr_create")" \
+        "gh pr create retries once before succeeding"
+
+    rm --force "${state_dir}"/* "${gh_log}"
+    printf 'EAPI=8\n# transient gh edit\n' \
+        > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+    (
+        cd "${work}/repo"
+        GH_LOG="${gh_log}" \
+        GH_MODE="edit_retry" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        NET_GIT_RETRIES=3 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/windscribe-bin" \
+                --message "net-vpn/windscribe-bin: update to 1.0.1" \
+                --target "net-vpn/windscribe-bin" >/dev/null 2>&1
+    )
+    assert_eq "2" "$(cat "${state_dir}/pr_edit")" \
+        "gh pr edit retries once before succeeding"
+
+    rm --force "${state_dir}"/* "${gh_log}"
+    printf 'EAPI=8\n# create conflict recovery\n' \
+        > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+    (
+        cd "${work}/repo"
+        GH_LOG="${gh_log}" \
+        GH_MODE="create_conflict" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        NET_GIT_RETRIES=3 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/windscribe-bin" \
+                --message "net-vpn/windscribe-bin: update to 1.0.2" \
+                --target "net-vpn/windscribe-bin" >/dev/null 2>&1
+    )
+    assert_eq "2" "$(cat "${state_dir}/pr_create")" \
+        "gh pr create conflict stops after already-exists recovery"
+    assert_contains "$(cat "${gh_log}")" "pr edit 88" \
+        "gh pr create conflict falls back to updating existing PR #88"
+}
+
 test_github_pr_option_validation
 test_github_pr_protected_branches
 test_github_pr_clean_tree_noop
@@ -313,4 +699,9 @@ test_github_pr_create_happy_path
 test_github_pr_tree_unchanged_noop
 test_github_pr_edit_existing
 test_github_pr_ephemeral_git_auth
+test_github_pr_force_pushed_tracking_ref
+test_github_pr_missing_remote_ref_stale_tracking
+test_github_pr_persistent_fetch_failure
+test_github_pr_transient_git_retries
+test_github_pr_transient_gh_retries
 echo "All github-pr tests passed."
