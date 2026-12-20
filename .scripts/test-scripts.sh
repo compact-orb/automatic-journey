@@ -935,6 +935,363 @@ assert "./.scripts/github-pr.sh" in pr_step["run"]
 EOF
 }
 
+test_check_chrome_upstream() {
+    local work="${tmp_dir}/check-chrome-upstream"
+    local origin_dir="${work}/origin.git"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local gh_log="${work}/gh.log"
+    local gh_out="${work}/github_output"
+    local output
+
+    mkdir --parents "${origin_dir}" "${bin_dir}"
+    git -C "${origin_dir}" init --bare --initial-branch=main --quiet
+    init_test_repo "${repo_dir}"
+
+    local chrome_dir="${repo_dir}/www-client/google-chrome"
+    mkdir --parents "${chrome_dir}"
+    printf 'EAPI=8\n' > "${chrome_dir}/google-chrome-130.0.0.1.ebuild"
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="initial" --quiet
+    git -C "${repo_dir}" remote add origin "${origin_dir}"
+    git -C "${repo_dir}" push --quiet origin main
+
+    git -C "${repo_dir}" checkout --quiet -b "auto-update/google-chrome"
+    rm --force "${chrome_dir}/google-chrome-130.0.0.1.ebuild"
+    printf 'EAPI=8\n' > "${chrome_dir}/google-chrome-131.0.0.1.ebuild"
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="pr bump" --quiet
+    git -C "${repo_dir}" push --quiet origin "auto-update/google-chrome"
+    git -C "${repo_dir}" checkout --quiet main
+    git -C "${repo_dir}" branch -D "auto-update/google-chrome" >/dev/null
+
+    cat << 'EOF' > "${bin_dir}/gh"
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "${*}" >> "${GH_LOG}"
+if [[ "${MOCK_GH_FAIL:-0}" == "1" ]]; then
+    exit 1
+fi
+if [[ -n "${MOCK_GH_OUT:-}" ]]; then
+    printf '%s\n' "${MOCK_GH_OUT}"
+fi
+EOF
+    chmod +x "${bin_dir}/gh"
+
+    # 1. Manual run skips API call and sets should_update=true
+    : > "${gh_log}"
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="workflow_dispatch" \
+        GITHUB_OUTPUT="${gh_out}" \
+        PATH="${bin_dir}:${PATH}" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "manual run emits should_update=true"
+    assert_eq "" "$(cat "${gh_log}")" "manual run skips gh api"
+
+    # 2. Scheduled run with API failure falls back to should_update=true
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        MOCK_GH_FAIL=1 \
+        PATH="${bin_dir}:${PATH}" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "API failure emits should_update=true"
+    assert_contains "${output}" "Warning: GitHub API request failed" \
+        "API failure logs warning"
+
+    # 3. Scheduled run with empty API output falls back to should_update=true
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        MOCK_GH_OUT="" \
+        PATH="${bin_dir}:${PATH}" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "empty API response emits should_update=true"
+    assert_contains "${output}" "No upstream google-chrome ebuilds" \
+        "empty API response logs warning"
+
+    # 4. Scheduled run matching local ebuilds skips update
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        MOCK_GH_OUT="google-chrome-130.0.0.1.ebuild" \
+        PATH="${bin_dir}:${PATH}" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=false" "$(cat "${gh_out}")" \
+        "matching local ebuild emits should_update=false"
+
+    # 5. Scheduled run matching open PR branch skips update
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
+        PATH="${bin_dir}:${PATH}" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=false" "$(cat "${gh_out}")" \
+        "matching PR branch emits should_update=false"
+    assert_contains "${output}" "origin/auto-update/google-chrome" \
+        "PR branch match logs branch name"
+
+    # 6. Scheduled run with newer upstream triggers update
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        MOCK_GH_OUT="google-chrome-132.0.0.1.ebuild" \
+        PATH="${bin_dir}:${PATH}" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "newer upstream emits should_update=true"
+}
+
+test_fetch_chrome_tree() {
+    local work="${tmp_dir}/fetch-chrome-tree"
+    local origin_dir="${work}/origin.git"
+    local seed_dir="${work}/seed"
+    local mirror_dir="${work}/gentoo-mirror"
+    local bin_dir="${work}/bin"
+    local git_log="${work}/git.log"
+    local output
+    local rc=0
+
+    mkdir --parents "${origin_dir}" "${bin_dir}"
+    git -C "${origin_dir}" init --bare --initial-branch=main --quiet
+    git -C "${origin_dir}" config uploadpack.allowFilter true
+    git -C "${origin_dir}" config uploadpack.allowAnySHA1InWant true
+
+    init_test_repo "${seed_dir}"
+    mkdir --parents "${seed_dir}/www-client/google-chrome"
+    printf 'EAPI=8\n# verified chrome\n' \
+        > "${seed_dir}/www-client/google-chrome/google-chrome-130.0.0.1.ebuild"
+    printf 'DIST google-chrome.deb 1 BLAKE2B aa SHA512 bb\n' \
+        > "${seed_dir}/www-client/google-chrome/Manifest"
+    git -C "${seed_dir}" add --all
+    git -C "${seed_dir}" commit --message="seed chrome" --quiet
+    git -C "${seed_dir}" remote add origin "${origin_dir}"
+    git -C "${seed_dir}" push --quiet origin main
+
+    local root_oid www_oid chrome_oid
+    root_oid="$(git -C "${origin_dir}" rev-parse 'HEAD^{tree}')"
+    www_oid="$(git -C "${origin_dir}" rev-parse 'HEAD:www-client')"
+    chrome_oid="$(
+        git -C "${origin_dir}" rev-parse 'HEAD:www-client/google-chrome'
+    )"
+
+    local root_json www_json bad_oid
+    bad_oid="0000000000000000000000000000000000000000"
+    root_json="$(
+        printf '{"truncated":false,"tree":[{"mode":"040000",'
+        printf '"type":"tree","sha":"%s","path":"www-client"}]}' \
+            "${www_oid}"
+    )"
+    www_json="$(
+        printf '{"truncated":false,"tree":[{"mode":"040000",'
+        printf '"type":"tree","sha":"%s","path":"google-chrome"}]}' \
+            "${chrome_oid}"
+    )"
+
+    cat << EOF > "${bin_dir}/gh"
+#!/usr/bin/env bash
+set -euo pipefail
+endpoint="\${2:-}"
+case "\${GH_MODE:-ok}" in
+    ok)
+        if [[ "\${endpoint}" == *"${root_oid}" ]]; then
+            printf '%s\n' '${root_json}'
+        elif [[ "\${endpoint}" == *"${www_oid}" ]]; then
+            printf '%s\n' '${www_json}'
+        else
+            exit 1
+        fi
+        ;;
+    mismatch)
+        printf '{"truncated":false,"tree":[{"mode":"040000",'
+        printf '"type":"tree","sha":"%s","path":"www-client"}]}\n' \
+            "${bad_oid}"
+        ;;
+    truncated)
+        printf '{"truncated":true,"tree":[]}\n'
+        ;;
+    api_fail)
+        exit 1
+        ;;
+    *)
+        exit 1
+        ;;
+esac
+EOF
+    chmod +x "${bin_dir}/gh"
+
+    cat << EOF > "${bin_dir}/git"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "verify-commit" ]]; then
+    printf 'verify-commit %s\n' "\${2:-}" >> "\${GIT_LOG}"
+    exit 0
+fi
+if [[ "\${1:-}" == "clone" ]]; then
+    printf 'clone %s\n' "\${*}" >> "\${GIT_LOG}"
+fi
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${bin_dir}/git"
+
+    # Helper to create fresh partial clone
+    clone_partial() {
+        rm --force --recursive "${mirror_dir}"
+        "${REAL_GIT}" clone \
+            --depth=1 \
+            --filter=tree:0 \
+            --no-checkout \
+            --quiet \
+            "file://${origin_dir}" \
+            "${mirror_dir}"
+    }
+
+    # 1. Happy path verifies tree hashes and extracts google-chrome
+    clone_partial
+    : > "${git_log}"
+    GENTOO_MIRROR_URL="file://${origin_dir}" \
+    GH_MODE="ok" \
+    GIT_LOG="${git_log}" \
+    PATH="${bin_dir}:${PATH}" \
+        "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" >/dev/null
+    local extracted="${mirror_dir}/www-client/google-chrome"
+    if [[ ! -f "${extracted}/google-chrome-130.0.0.1.ebuild" ]]; then
+        fail "fetch-chrome-tree.sh did not extract chrome ebuild"
+    fi
+    assert_eq "" "$(cat "${git_log}")" \
+        "happy path must not trigger fallback clone"
+
+    # 2. Tree-hash mismatch fails closed without fallback
+    clone_partial
+    : > "${git_log}"
+    rc=0
+    output="$(
+        GENTOO_MIRROR_URL="file://${origin_dir}" \
+        GH_MODE="mismatch" \
+        GIT_LOG="${git_log}" \
+        PATH="${bin_dir}:${PATH}" \
+            "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "tree-hash mismatch exits 1"
+    assert_contains "${output}" "Tree hash mismatch" \
+        "tree-hash mismatch reports error"
+    assert_eq "" "$(cat "${git_log}")" \
+        "tree-hash mismatch must not fall back to sparse clone"
+    if [[ -e "${extracted}" ]]; then
+        fail "tree-hash mismatch must not extract chrome tree"
+    fi
+
+    # 3. Truncated JSON fails closed without fallback
+    clone_partial
+    : > "${git_log}"
+    rc=0
+    output="$(
+        GENTOO_MIRROR_URL="file://${origin_dir}" \
+        GH_MODE="truncated" \
+        GIT_LOG="${git_log}" \
+        PATH="${bin_dir}:${PATH}" \
+            "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "truncated JSON exits 1"
+    assert_contains "${output}" "truncated or malformed" \
+        "truncated JSON reports error"
+    assert_eq "" "$(cat "${git_log}")" \
+        "truncated JSON must not fall back to sparse clone"
+
+    # 4. API failure triggers fallback_sparse_clone and verify-commit
+    clone_partial
+    : > "${git_log}"
+    output="$(
+        GENTOO_MIRROR_URL="file://${origin_dir}" \
+        GH_MODE="api_fail" \
+        GIT_LOG="${git_log}" \
+        PATH="${bin_dir}:${PATH}" \
+            "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" 2>&1
+    )"
+    assert_contains "${output}" "falling back to sparse-checkout clone" \
+        "API failure logs fallback warning"
+    assert_contains "$(cat "${git_log}")" "--sparse" \
+        "API failure runs sparse clone"
+    assert_contains "$(cat "${git_log}")" "verify-commit HEAD" \
+        "fallback clone verifies commit signature"
+    if [[ ! -f "${extracted}/google-chrome-130.0.0.1.ebuild" ]]; then
+        fail "fallback_sparse_clone did not check out chrome ebuild"
+    fi
+}
+
+test_update_chrome_workflow() {
+    local workflow="${SCRIPT_DIR}/../.github/workflows/update-chrome.yml"
+    local py_bin=""
+    local candidate
+
+    for candidate in python3 /usr/bin/python3; do
+        if command -v "${candidate}" >/dev/null 2>&1 &&
+            "${candidate}" -c 'import yaml' 2>/dev/null; then
+            py_bin="${candidate}"
+            break
+        fi
+    done
+    if [[ -z "${py_bin}" ]]; then
+        fail "python3 with PyYAML is required for workflow verification"
+    fi
+
+    "${py_bin}" - "${workflow}" << 'EOF'
+from pathlib import Path
+import sys
+import yaml
+
+path = Path(sys.argv[1])
+data = yaml.safe_load(path.read_text(encoding="utf-8"))
+steps = {s["name"]: s for s in data["jobs"]["update-chrome"]["steps"]}
+
+check_up = steps["Check Upstream Chrome Ebuilds"]
+assert check_up["run"].strip() == "./.scripts/check-chrome-upstream.sh"
+
+fetch_tree = steps["Fetch Verified Chrome Tree"]
+assert fetch_tree["run"].strip() == "./.scripts/fetch-chrome-tree.sh"
+
+check_chg = steps["Check for Changes"]
+assert check_chg["id"] == "check-changes"
+assert "git status --porcelain -- www-client/google-chrome" in check_chg["run"]
+assert "has_changes=true" in check_chg["run"]
+assert "has_changes=false" in check_chg["run"]
+
+val_step = steps["Validate Changes"]
+assert val_step["if"] == "steps.check-changes.outputs.has_changes == 'true'"
+
+pr_step = steps["Open Pull Request"]
+assert pr_step["if"] == "steps.check-changes.outputs.has_changes == 'true'"
+EOF
+}
+
 test_syntax_all_scripts
 test_github_pr_missing_option_values
 test_github_pr_protected_branch_and_happy_path
@@ -945,5 +1302,8 @@ test_pr_branch_helper
 test_pr_branch_skip_windscribe_and_amneziawg
 test_pr_branch_skip_mcpelauncher_and_nightcap
 test_reusable_package_update_workflow
+test_check_chrome_upstream
+test_fetch_chrome_tree
+test_update_chrome_workflow
 
 echo "All script tests passed."
