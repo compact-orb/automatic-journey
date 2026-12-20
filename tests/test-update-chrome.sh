@@ -314,6 +314,15 @@ setup_check_chrome_upstream_work() {
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "${*}" >> "${GH_LOG}"
+if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
+    if [[ "${MOCK_GH_PR_FAIL:-0}" == "1" ]]; then
+        exit 1
+    fi
+    if [[ -n "${MOCK_GH_PR_OUT:-}" ]]; then
+        printf '%s\n' "${MOCK_GH_PR_OUT}"
+    fi
+    exit 0
+fi
 if [[ "${MOCK_GH_FAIL:-0}" == "1" ]]; then
     exit 1
 fi
@@ -436,7 +445,9 @@ test_check_chrome_upstream_matching_and_updates() {
         GH_LOG="${gh_log}" \
         GITHUB_EVENT_NAME="schedule" \
         GITHUB_OUTPUT="${gh_out}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
         MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
+        MOCK_GH_PR_OUT="42" \
         NET_CURL_RETRIES=0 \
         NET_RETRY_DELAY=0 \
         PATH="${bin_dir}:${PATH}" \
@@ -456,7 +467,9 @@ test_check_chrome_upstream_matching_and_updates() {
         GH_LOG="${gh_log}" \
         GITHUB_EVENT_NAME="schedule" \
         GITHUB_OUTPUT="${gh_out}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
         MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
+        MOCK_GH_PR_OUT="42" \
         NET_CURL_RETRIES=0 \
         NET_RETRY_DELAY=0 \
         PATH="${bin_dir}:${PATH}" \
@@ -473,12 +486,56 @@ test_check_chrome_upstream_matching_and_updates() {
         GH_LOG="${gh_log}" \
         GITHUB_EVENT_NAME="schedule" \
         GITHUB_OUTPUT="${gh_out}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
         MOCK_GH_OUT="google-chrome-132.0.0.1.ebuild" \
+        MOCK_GH_PR_OUT="42" \
         PATH="${bin_dir}:${PATH}" \
             "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
     )"
     assert_eq "should_update=true" "$(cat "${gh_out}")" \
         "newer upstream emits should_update=true"
+
+    # 6. Orphaned PR branch (no open PR) triggers update even on version match
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        CURL_STATIC_BODY="widevine-binary-v1" \
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
+        MOCK_GH_PR_OUT="" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "orphaned PR branch emits should_update=true"
+
+    # 7. API failure during open PR lookup logs warning and triggers update
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        CURL_STATIC_BODY="widevine-binary-v1" \
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
+        MOCK_GH_PR_FAIL=1 \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "open PR API failure emits should_update=true"
+    assert_contains "${output}" "Warning:" \
+        "open PR API failure logs warning"
 }
 
 install_mock_chrome_tree_tools() {
@@ -847,7 +904,10 @@ jobs = data["jobs"]
 assert set(jobs.keys()) == {"update", "open-pr"}
 
 update_job = jobs["update"]
-assert update_job["permissions"] == {"contents": "read"}
+assert update_job["permissions"] == {
+    "contents": "read",
+    "pull-requests": "read",
+}
 assert update_job["timeout-minutes"] == 20
 assert update_job["outputs"]["has-changes"] == (
     "${{ steps.check-changes.outputs.has-changes }}"

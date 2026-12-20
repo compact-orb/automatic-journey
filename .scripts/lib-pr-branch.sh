@@ -37,6 +37,81 @@ pr_branch_git() {
     fi
 }
 
+_pr_branch_resolve_repo() {
+    local repo_root="${1}"
+    local repo="${GITHUB_REPOSITORY:-}"
+
+    if [[ -n "${repo}" ]]; then
+        printf '%s\n' "${repo}"
+        return 0
+    fi
+
+    repo="$(
+        cd "${repo_root}" 2>/dev/null &&
+            gh repo view --jq .nameWithOwner --json nameWithOwner \
+                2>/dev/null || true
+    )"
+    if [[ -n "${repo}" ]]; then
+        printf '%s\n' "${repo}"
+        return 0
+    fi
+
+    return 1
+}
+
+pr_branch_has_open_pr() {
+    local repo_root="${1}"
+    local raw_branch="${2}"
+    local base_branch="${3:-${GITHUB_REF_NAME:-main}}"
+    local pr_branch
+    local repo
+    local pr_out
+    local rc=0
+
+    pr_branch="$(_pr_branch_normalize "${raw_branch}")"
+    if [[ -z "${pr_branch}" ]]; then
+        return 1
+    fi
+
+    if ! command -v gh >/dev/null 2>&1; then
+        printf 'Warning: gh CLI unavailable to check open PR for %s; ' \
+            "${pr_branch}" >&2
+        printf 'falling back to main-only check.\n' >&2
+        return 1
+    fi
+
+    if ! repo="$(_pr_branch_resolve_repo "${repo_root}")"; then
+        printf 'Warning: repository context unavailable for %s; ' \
+            "${pr_branch}" >&2
+        printf 'falling back to main-only check.\n' >&2
+        return 1
+    fi
+
+    pr_out="$(
+        gh pr list \
+            --base "${base_branch}" \
+            --head "${pr_branch}" \
+            --jq '.[0].number // empty' \
+            --json number \
+            --limit 1 \
+            --repo "${repo}" \
+            --state open 2>/dev/null
+    )" || rc="${?}"
+
+    if (( rc != 0 )); then
+        printf 'Warning: failed to query open PR for %s (exit %d); ' \
+            "${pr_branch}" "${rc}" >&2
+        printf 'falling back to main-only check.\n' >&2
+        return 1
+    fi
+
+    if [[ "${pr_out}" =~ ^[0-9]+$ ]]; then
+        return 0
+    fi
+
+    return 1
+}
+
 pr_branch_fetch() {
     local repo_root="${1}"
     local raw_branch="${2}"
@@ -52,6 +127,8 @@ pr_branch_fetch() {
     if [[ -z "${pr_branch}" ]]; then
         return 1
     fi
+
+    pr_branch_has_open_pr "${repo_root}" "${pr_branch}" || return 1
 
     if ! git -C "${repo_root}" rev-parse --is-inside-work-tree \
         >/dev/null 2>&1 ||
