@@ -79,3 +79,16 @@ dist_manifest_entry() {
     printf 'DIST %s %s BLAKE2B %s SHA512 %s\n' \
         "${dist_name}" "${size}" "${b2}" "${sha512}"
 }
+
+extract_version() {
+    local target="${1%/}"
+    local ebuild_path="${2}"
+    local pkg="${target##*/}"
+    local ebuild_name
+    local version
+
+    ebuild_name="$(basename "${ebuild_path}")"
+    version="${ebuild_name#"${pkg}-"}"
+    version="${version%.ebuild}"
+    printf '%s\n' "${version}"
+}

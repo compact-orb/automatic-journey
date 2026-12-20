@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# Offline unit tests for ebuild-common.sh and lib-net.sh helpers.
+
+set -euo pipefail
+
+TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${TESTS_DIR}/.." && pwd)"
+SCRIPT_DIR="${REPO_ROOT}/.scripts"
+
+# shellcheck source=tests/lib/assert.sh
+source "${TESTS_DIR}/lib/assert.sh"
+# shellcheck source=tests/lib/mock-curl.sh
+source "${TESTS_DIR}/lib/mock-curl.sh"
+# shellcheck source=.scripts/ebuild-common.sh
+source "${SCRIPT_DIR}/ebuild-common.sh"
+
+TMP_DIR="$(mktemp --directory)"
+trap 'rm --force --recursive "${TMP_DIR}"' EXIT
+
+test_ebuild_is_up_to_date() {
+    local pkg_dir="${TMP_DIR}/windscribe-bin"
+    mkdir --parents "${pkg_dir}"
+    : > "${pkg_dir}/windscribe-bin-2.25.8-r1.ebuild"
+
+    if ! ebuild_is_up_to_date "${pkg_dir}" "windscribe-bin" "2.25.8"; then
+        fail "expected revisioned ebuild -r1 to match target version"
+    fi
+    if ebuild_is_up_to_date "${pkg_dir}" "windscribe-bin" "2.25.9"; then
+        fail "unexpected match for newer version 2.25.9"
+    fi
+    if ebuild_is_up_to_date "${pkg_dir}" "windscribe-bin" "2.25"; then
+        fail "unexpected prefix match for version 2.25"
+    fi
+
+    : > "${pkg_dir}/windscribe-bin-2.26.0.ebuild"
+    if ! ebuild_is_up_to_date "${pkg_dir}" "windscribe-bin" "2.26.0"; then
+        fail "expected exact ebuild to match target version"
+    fi
+}
+
+test_resolve_tag_commit() {
+    local sha_tag="1111111111111111111111111111111111111111"
+    local sha_peeled="2222222222222222222222222222222222222222"
+    local sha_direct="3333333333333333333333333333333333333333"
+    local actual_sha
+
+    actual_sha="$(
+        net_git_ls_remote() {
+            printf '%s\trefs/tags/v1.0.0\n' "${sha_tag}"
+            printf '%s\trefs/tags/v1.0.0^{}\n' "${sha_peeled}"
+        }
+        resolve_tag_commit "https://example.invalid/repo" "v1.0.0"
+    )"
+    assert_eq "${sha_peeled}" "${actual_sha}" "resolve_tag_commit peeled"
+
+    actual_sha="$(
+        net_git_ls_remote() {
+            printf '%s\trefs/tags/v1.0.0\n' "${sha_direct}"
+        }
+        resolve_tag_commit "https://example.invalid/repo" "v1.0.0"
+    )"
+    assert_eq "${sha_direct}" "${actual_sha}" "resolve_tag_commit direct"
+
+    if (
+        net_git_ls_remote() { printf ''; }
+        resolve_tag_commit "https://example.invalid/repo" "v1.0.0"
+    ) >/dev/null 2>&1; then
+        fail "resolve_tag_commit should fail on empty output"
+    fi
+}
+
+test_pin_egit_commit() {
+    local sha="2222222222222222222222222222222222222222"
+    local good_ebuild="${TMP_DIR}/good.ebuild"
+    local bad_ebuild="${TMP_DIR}/bad.ebuild"
+
+    printf 'EAPI=8\nEGIT_COMMIT="0000000000000000000000000000000000000000"\n' \
+        > "${good_ebuild}"
+    pin_egit_commit "${good_ebuild}" "${sha}"
+    assert_contains "$(cat "${good_ebuild}")" "EGIT_COMMIT=\"${sha}\"" \
+        "pin_egit_commit updates EGIT_COMMIT"
+
+    printf 'EAPI=8\n' > "${bad_ebuild}"
+    if pin_egit_commit "${bad_ebuild}" "${sha}" >/dev/null 2>&1; then
+        fail "pin_egit_commit should fail when EGIT_COMMIT is absent"
+    fi
+    if [[ -e "${bad_ebuild}" ]]; then
+        fail "pin_egit_commit should remove unpinned ebuild on error"
+    fi
+}
+
+test_dist_manifest_entry() {
+    local bin_dir="${TMP_DIR}/bin-dist"
+    local sample_path="${TMP_DIR}/sample-1.0.tar.gz"
+    local actual_dist
+    local expected_dist
+
+    install_mock_curl "${bin_dir}"
+
+    actual_dist="$(
+        CURL_STATIC_BODY="sample-payload" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+            dist_manifest_entry "https://example.invalid/sample.tar.gz" \
+                "${sample_path}" "sample-1.0.tar.gz"
+    )"
+    expected_dist="$(expected_dist_line "${sample_path}" "sample-1.0.tar.gz")"
+    assert_eq "${expected_dist}" "${actual_dist}" "dist_manifest_entry"
+
+    if CURL_SHOULD_FAIL=1 \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+            dist_manifest_entry "https://example.invalid/fail.tar.gz" \
+                "${TMP_DIR}/missing.tar.gz" "fail.tar.gz" \
+                >/dev/null 2>&1; then
+        fail "dist_manifest_entry should fail when curl fails"
+    fi
+}
+
+test_extract_version() {
+    local p1="net-vpn/windscribe-bin/windscribe-bin-2.25.8-r1.ebuild"
+    local p2="games-util/mcpelauncher-ui-qt/"
+    p2+="mcpelauncher-ui-qt-1.1.0-r2.ebuild"
+    local p3="net-vpn/amneziawg-modules/"
+    p3+="amneziawg-modules-1.0.20250521_p1.ebuild"
+
+    assert_eq "2.25.8-r1" \
+        "$(extract_version "net-vpn/windscribe-bin" "${p1}")" \
+        "extract_version windscribe revisioned"
+    assert_eq "1.1.0-r2" \
+        "$(extract_version "games-util/mcpelauncher-ui-qt/" "${p2}")" \
+        "extract_version hyphenated pkg revisioned"
+    assert_eq "1.0.20250521_p1" \
+        "$(extract_version "net-vpn/amneziawg-modules" "${p3}")" \
+        "extract_version patch version"
+}
+
+test_net_curl_flags_and_http_rejection() {
+    local bin_dir="${TMP_DIR}/bin-net-curl"
+    local args_log="${TMP_DIR}/curl-args.log"
+    local required_flag
+
+    install_mock_curl "${bin_dir}"
+
+    CURL_ARGS_LOG="${args_log}" \
+    PATH="${bin_dir}:${PATH}" \
+        net_curl --location "https://example.invalid/file"
+
+    for required_flag in \
+        "--connect-timeout" \
+        "--max-time" \
+        "--proto" \
+        "=https" \
+        "--proto-redir" \
+        "--retry-all-errors" \
+        "--tlsv1.2"; do
+        if ! grep --fixed-strings --line-regexp --quiet -- "${required_flag}" \
+            "${args_log}"; then
+            fail "net_curl missing expected flag: ${required_flag}"
+        fi
+    done
+
+    if NET_CURL_RETRIES=0 net_curl "http://127.0.0.1:1/insecure" \
+        >/dev/null 2>&1; then
+        fail "net_curl should reject plain http:// URLs"
+    fi
+}
+
+test_net_git_ls_remote_retry() {
+    local bin_dir="${TMP_DIR}/bin-net-git"
+    local state_file="${TMP_DIR}/git-attempts"
+    local out
+
+    mkdir --parents "${bin_dir}"
+    cat << EOF > "${bin_dir}/git"
+#!/usr/bin/env bash
+count=0
+if [[ -f "${state_file}" ]]; then
+    count="\$(cat "${state_file}")"
+fi
+count=\$(( count + 1 ))
+printf '%s\n' "\${count}" > "${state_file}"
+if (( count < 2 )); then
+    exit 128
+fi
+printf 'deadbeef\trefs/heads/main\n'
+EOF
+    chmod +x "${bin_dir}/git"
+
+    out="$(
+        NET_GIT_RETRIES=3 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+            net_git_ls_remote "https://example.invalid/repo.git" HEAD \
+            2>/dev/null
+    )"
+    assert_contains "${out}" "deadbeef" \
+        "net_git_ls_remote returns mocked ref after retry"
+    assert_eq "2" "$(cat "${state_file}")" \
+        "net_git_ls_remote retries once before succeeding"
+}
+
+test_ebuild_is_up_to_date
+test_resolve_tag_commit
+test_pin_egit_commit
+test_dist_manifest_entry
+test_extract_version
+test_net_curl_flags_and_http_rejection
+test_net_git_ls_remote_retry
+echo "All ebuild-common tests passed."
