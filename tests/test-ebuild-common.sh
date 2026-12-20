@@ -202,6 +202,48 @@ EOF
         "net_git_ls_remote retries once before succeeding"
 }
 
+test_net_retry() {
+    local bin_dir="${TMP_DIR}/bin-net-retry"
+    local state_file="${TMP_DIR}/net-retry-attempts"
+    local out
+    local rc=0
+
+    mkdir --parents "${bin_dir}"
+    cat << EOF > "${bin_dir}/flaky-cmd"
+#!/usr/bin/env bash
+set -euo pipefail
+count=0
+if [[ -f "${state_file}" ]]; then
+    count="\$(cat "${state_file}")"
+fi
+count=\$(( count + 1 ))
+printf '%s\n' "\${count}" > "${state_file}"
+if (( count < 3 )); then
+    exit 7
+fi
+printf 'recovered\n'
+EOF
+    chmod +x "${bin_dir}/flaky-cmd"
+
+    out="$(
+        NET_GIT_RETRIES=3 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+            net_retry flaky-cmd 2>/dev/null
+    )"
+    assert_eq "recovered" "${out}" "net_retry returns stdout after retries"
+    assert_eq "3" "$(cat "${state_file}")" "net_retry runs until success"
+
+    rm --force "${state_file}"
+    NET_GIT_RETRIES=2 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+        net_retry flaky-cmd >/dev/null 2>&1 || rc="${?}"
+    assert_eq "7" "${rc}" "net_retry returns command exit code on exhaustion"
+    assert_eq "2" "$(cat "${state_file}")" \
+        "net_retry stops after NET_GIT_RETRIES attempts"
+}
+
 test_net_git_retry() {
     local bin_dir="${TMP_DIR}/bin-net-git-retry"
     local state_file="${TMP_DIR}/git-retry-attempts"
@@ -291,5 +333,6 @@ test_dist_manifest_entry
 test_extract_version
 test_net_curl_flags_and_http_rejection
 test_net_git_ls_remote_retry
+test_net_retry
 test_net_git_retry
 echo "All ebuild-common tests passed."

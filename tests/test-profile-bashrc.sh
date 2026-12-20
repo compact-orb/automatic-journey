@@ -277,11 +277,126 @@ EOF
     fi
 }
 
+test_source_profile_package_env_missing_target_fails() {
+    local work="${TMP_DIR}/penv-missing"
+    local err_out
+    local rc=0
+
+    stage_profile_dir "${work}"
+    mkdir --parents "${work}/env"
+    printf 'app-misc/demo missing.conf\n' > "${work}/package.env"
+
+    err_out="$(
+        set +e
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0"
+        SLOT="0" CC="clang" CXX="clang++"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "_source_profile_package_env fails when env target is missing"
+    assert_contains "${err_out}" "Missing profile env file:" \
+        "_source_profile_package_env logs missing env file to stderr"
+
+    rc=0
+    err_out="$(
+        set +e
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0"
+        SLOT="0" CC="clang" CXX="clang++"
+        die() { printf 'DIE:%s\n' "${1}" >&2; exit 42; }
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc" 2>&1
+    )" || rc="${?}"
+    assert_eq "42" "${rc}" \
+        "_source_profile_package_env invokes die when env target is missing"
+    assert_contains "${err_out}" "DIE:Missing profile env file:" \
+        "_source_profile_package_env passes missing env message to die"
+}
+
+test_source_profile_package_env_broken_source_fails() {
+    local work="${TMP_DIR}/penv-broken"
+    local err_out
+    local rc=0
+
+    stage_profile_dir "${work}"
+    mkdir --parents "${work}/env"
+    printf 'return 1\n' > "${work}/env/broken.conf"
+    printf 'if then\n' > "${work}/env/syntax.conf"
+    printf 'app-misc/demo broken.conf\n' > "${work}/package.env"
+
+    err_out="$(
+        set +e
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0"
+        SLOT="0" CC="clang" CXX="clang++"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "_source_profile_package_env fails when env source returns non-zero"
+    assert_contains "${err_out}" "Failed to source profile env file:" \
+        "_source_profile_package_env logs failed source to stderr"
+
+    rc=0
+    err_out="$(
+        set +e
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0"
+        SLOT="0" CC="clang" CXX="clang++"
+        die() { printf 'DIE:%s\n' "${1}" >&2; exit 42; }
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc" 2>&1
+    )" || rc="${?}"
+    assert_eq "42" "${rc}" \
+        "_source_profile_package_env invokes die on failed env source"
+    assert_contains "${err_out}" "DIE:Failed to source profile env file:" \
+        "_source_profile_package_env passes failed source message to die"
+
+    printf 'app-misc/demo syntax.conf\n' > "${work}/package.env"
+    rc=0
+    err_out="$(
+        set +e
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0"
+        SLOT="0" CC="clang" CXX="clang++"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "_source_profile_package_env fails on env file syntax error"
+    assert_contains "${err_out}" "Failed to source profile env file:" \
+        "_source_profile_package_env logs syntax error failure"
+}
+
+test_gnu_objcopy_exports_objcopy_to_children() {
+    local work="${TMP_DIR}/gnu-objcopy"
+    local child_objcopy
+
+    stage_profile_dir "${work}"
+    mkdir --parents "${work}/env"
+    cp "${REPO_ROOT}/profiles/features/optimize/env/gnu-objcopy.conf" \
+        "${work}/env/gnu-objcopy.conf"
+    printf 'sys-apps/fwupd-efi gnu-objcopy.conf\n' > "${work}/package.env"
+
+    child_objcopy="$(
+        unset OBJCOPY
+        CATEGORY="sys-apps" PN="fwupd-efi" P="fwupd-efi-1.0"
+        PF="fwupd-efi-1.0" SLOT="0"
+        export CHOST="x86_64-pc-linux-gnu"
+        CC="clang" CXX="clang++"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        bash -c 'printf "%s\n" "${OBJCOPY-}"'
+    )"
+    assert_eq "x86_64-pc-linux-gnu-objcopy" "${child_objcopy}" \
+        "gnu-objcopy.conf exports OBJCOPY to child processes"
+}
+
 test_opt_is_gcc
 test_sanitize_flags_gcc
 test_sanitize_flags_clang_noop
 test_source_profile_package_env_file
 test_source_profile_package_env_dir
+test_source_profile_package_env_missing_target_fails
+test_source_profile_package_env_broken_source_fails
+test_gnu_objcopy_exports_objcopy_to_children
 test_apply_profile_patches_and_namespace
 test_post_src_prepare_kernel_config_merge
 echo "All profile.bashrc tests passed."

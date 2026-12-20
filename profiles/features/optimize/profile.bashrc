@@ -95,6 +95,18 @@ _apply_profile_patches() {
     done
 }
 
+# Report a profile package.env error via Portage's die when available, or log
+# to stderr and return non-zero otherwise.
+_opt_profile_env_error() {
+    local msg="${1}"
+    if declare -F die >/dev/null; then
+        die "${msg}"
+        return 1
+    fi
+    printf 'ERROR: %s\n' "${msg}" >&2
+    return 1
+}
+
 # Custom package.env loader: Portage does not support per-package env/ files
 # inside repo profiles. Matches cp, cp:slot, cpv, and cpf atoms and sources
 # matching files from env/.
@@ -142,9 +154,15 @@ _source_profile_package_env() {
                 local env_name
                 for env_name in ${env_names}; do
                     local env_path="${env_dir}/${env_name}"
-                    if [[ -f "${env_path}" ]]; then
-                        # shellcheck disable=SC1090
-                        source "${env_path}"
+                    if [[ ! -f "${env_path}" ]]; then
+                        _opt_profile_env_error \
+                            "Missing profile env file: ${env_path}" || return 1
+                    fi
+                    # shellcheck disable=SC1090
+                    if ! source "${env_path}"; then
+                        _opt_profile_env_error \
+                            "Failed to source profile env file: ${env_path}" \
+                            || return 1
                     fi
                 done
             fi
@@ -154,7 +172,7 @@ _source_profile_package_env() {
 
 # Source profile package.env overrides and sanitize flags immediately, then
 # re-sanitize before prepare/configure/compile in case an ebuild switches CC.
-_source_profile_package_env
+_source_profile_package_env || return 1
 sanitize_flags
 pre_src_prepare() { sanitize_flags; }
 pre_src_configure() { sanitize_flags; }
