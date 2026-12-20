@@ -984,17 +984,9 @@ EOF
 
 test_update_chrome_workflow() {
     local workflow="${REPO_ROOT}/.github/workflows/update-chrome.yml"
-    local py_bin=""
-    local candidate
+    local py_bin
 
-    for candidate in python3 /usr/bin/python3; do
-        if command -v "${candidate}" >/dev/null 2>&1 &&
-            "${candidate}" -c 'import yaml' 2>/dev/null; then
-            py_bin="${candidate}"
-            break
-        fi
-    done
-    if [[ -z "${py_bin}" ]]; then
+    if ! py_bin="$(find_yaml_python)"; then
         fail "python3 with PyYAML is required for workflow verification"
     fi
 
@@ -1069,6 +1061,164 @@ assert "www-client/google-chrome: update from gentoo-mirror" in pr_run
 EOF
 }
 
+test_chrome_source_guard_and_deb_filename() {
+    local guard_out
+
+    guard_out="$(
+        bash -c '
+            source "'"${SCRIPT_DIR}"'/update-chrome.sh"
+            printf "e=%s|nullglob=%s|trap=%s\n" \
+                "$([[ $- == *e* ]] && echo on || echo off)" \
+                "$(shopt -q nullglob && echo on || echo off)" \
+                "$(trap -p EXIT)"
+        '
+    )"
+    assert_eq "e=off|nullglob=off|trap=" "${guard_out}" \
+        "sourcing update-chrome.sh leaves shell options and EXIT trap untouched"
+
+    # shellcheck source=.scripts/update-chrome.sh
+    source "${SCRIPT_DIR}/update-chrome.sh"
+
+    assert_eq "google-chrome-stable_130.0.6723.58-1_amd64.deb" \
+        "$(chrome_deb_filename "google-chrome-130.0.6723.58.ebuild")" \
+        "chrome_deb_filename handles standard ebuild version"
+    local rev_ebuild="/tmp/x/google-chrome-130.0.6723.58-r1.ebuild"
+    assert_eq "google-chrome-stable_130.0.6723.58-1_amd64.deb" \
+        "$(chrome_deb_filename "${rev_ebuild}")" \
+        "chrome_deb_filename strips -r1 revision"
+    assert_eq "google-chrome-stable_130.0.6723.58-1_amd64.deb" \
+        "$(chrome_deb_filename "google-chrome-130.0.6723.58-r12.ebuild")" \
+        "chrome_deb_filename strips multi-digit -rN revision"
+    assert_eq "130.0.6723.58-r1" \
+        "$(extract_version "google-chrome" \
+            "google-chrome-130.0.6723.58-r1.ebuild")" \
+        "extract_version still preserves -r1 revision"
+}
+
+test_chrome_manifest_helpers() {
+    local work="${TMP_DIR}/unit-manifest"
+    local upstream_deb="${work}/upstream-deb.Manifest"
+    local assembled="${work}/assembled.Manifest"
+    local count_file="${work}/count.Manifest"
+    local wv_line="DIST libwidevinecdm.so 10 BLAKE2B aa SHA512 bb"
+    local deb_a="google-chrome-stable_130.0.0.1-1_amd64.deb"
+    local deb_b="google-chrome-stable_131.0.0.1-1_amd64.deb"
+    local expected
+
+    mkdir --parents "${work}"
+    # shellcheck source=.scripts/update-chrome.sh
+    source "${SCRIPT_DIR}/update-chrome.sh"
+
+    printf 'DIST %s 20 BLAKE2B cc SHA512 dd\n' "${deb_b}" > "${upstream_deb}"
+    printf 'DIST %s 10 BLAKE2B 11 SHA512 22\n' "${deb_a}" >> "${upstream_deb}"
+    printf 'DIST %s 10 BLAKE2B 11 SHA512 22\n' "${deb_a}" >> "${upstream_deb}"
+
+    assemble_manifest "${upstream_deb}" "${wv_line}" "${assembled}"
+    expected="$(printf '%s\n%s\n%s' \
+        "DIST ${deb_a} 10 BLAKE2B 11 SHA512 22" \
+        "DIST ${deb_b} 20 BLAKE2B cc SHA512 dd" \
+        "${wv_line}")"
+    assert_eq "${expected}" "$(cat "${assembled}")" \
+        "assemble_manifest sorts and deduplicates entries"
+
+    cat << EOF > "${count_file}"
+DIST ${deb_a} 10 BLAKE2B 11 SHA512 22
+DIST ${deb_a} 10 BLAKE2B 33 SHA512 44
+DIST libwidevinecdm.so 10 BLAKE2B aa SHA512 bb
+DIST libwidevinecdm.so.bak 10 BLAKE2B ee SHA512 ff
+EBUILD google-chrome-130.0.0.1.ebuild 10 BLAKE2B 55 SHA512 66
+EOF
+    assert_eq "0" "$(count_manifest_dist_entries "${count_file}" "${deb_b}")" \
+        "count_manifest_dist_entries returns 0 for missing entry"
+    assert_eq "1" \
+        "$(count_manifest_dist_entries "${count_file}" "libwidevinecdm.so")" \
+        "count_manifest_dist_entries matches exact DIST name only"
+    assert_eq "2" "$(count_manifest_dist_entries "${count_file}" "${deb_a}")" \
+        "count_manifest_dist_entries counts duplicate DIST entries"
+
+    local stage_dir="${work}/stage"
+    local final_manifest="${stage_dir}/Manifest"
+    mkdir --parents "${stage_dir}"
+    printf 'EAPI=8\n' > "${stage_dir}/google-chrome-130.0.0.1-r1.ebuild"
+    printf 'DIST %s 10 BLAKE2B 11 SHA512 22\n' "${deb_a}" > "${upstream_deb}"
+
+    build_and_validate_manifest \
+        "${stage_dir}" "${upstream_deb}" "${wv_line}" "${final_manifest}"
+
+    printf 'DIST %s 10 BLAKE2B 33 SHA512 44\n' "${deb_a}" >> "${upstream_deb}"
+    if build_and_validate_manifest \
+        "${stage_dir}" "${upstream_deb}" "${wv_line}" "${final_manifest}" \
+        2>/dev/null; then
+        fail "build_and_validate_manifest should fail on duplicate .deb entry"
+    fi
+
+    printf 'DIST %s 10 BLAKE2B 11 SHA512 22\n' "${deb_a}" > "${upstream_deb}"
+    if build_and_validate_manifest \
+        "${stage_dir}" "${upstream_deb}" "" "${final_manifest}" \
+        2>/dev/null; then
+        fail "build_and_validate_manifest should fail when Widevine is missing"
+    fi
+}
+
+test_chrome_stage_metadata_and_ebuild_units() {
+    local work="${TMP_DIR}/unit-stage"
+    local upstream_dir="${work}/upstream"
+    local tmp_dir="${work}/tmp"
+    local wv_url="https://example.invalid/libwidevinecdm.so"
+    local staged="${tmp_dir}/google-chrome-130.0.6723.58.ebuild"
+
+    mkdir --parents "${tmp_dir}"
+    write_upstream_chrome_fixture "${upstream_dir}" "130.0.6723.58"
+
+    # shellcheck source=.scripts/update-chrome.sh
+    source "${SCRIPT_DIR}/update-chrome.sh"
+
+    stage_metadata "${upstream_dir}" "${tmp_dir}"
+    assert_contains "$(cat "${tmp_dir}/metadata.xml")" \
+        '<email>compact-orb@compact-orb.ovh</email>' \
+        "stage_metadata writes Compact Orb email"
+    assert_not_contains "$(cat "${tmp_dir}/metadata.xml")" \
+        'chromium@gentoo.org' \
+        "stage_metadata removes Gentoo maintainer"
+
+    local bad_meta_dir="${work}/bad-meta"
+    mkdir --parents "${bad_meta_dir}"
+    printf '<pkgmetadata/>\n' > "${bad_meta_dir}/metadata.xml"
+    if stage_metadata "${bad_meta_dir}" "${tmp_dir}" 2>/dev/null; then
+        fail "stage_metadata should return non-zero on missing maintainer"
+    fi
+
+    local no_meta_dir="${work}/no-meta"
+    mkdir --parents "${no_meta_dir}"
+    rm --force "${tmp_dir}/metadata.xml"
+    stage_metadata "${no_meta_dir}" "${tmp_dir}"
+    if [[ -e "${tmp_dir}/metadata.xml" ]]; then
+        fail "stage_metadata should no-op when metadata.xml is absent"
+    fi
+
+    stage_ebuild \
+        "${upstream_dir}/google-chrome-130.0.6723.58.ebuild" \
+        "${staged}" \
+        "${wv_url}"
+    bash -n "${staged}"
+    assert_contains "$(cat "${staged}")" 'KEYWORDS="-* amd64"' \
+        "stage_ebuild rewrites KEYWORDS"
+    assert_contains "$(cat "${staged}")" "${wv_url}" \
+        "stage_ebuild injects WIDEVINE_URL into SRC_URI"
+    assert_contains "$(cat "${staged}")" 'upstream_src_install()' \
+        "stage_ebuild renames upstream src_install"
+
+    local bad_ebuild="${work}/google-chrome-130.0.0.1.ebuild"
+    printf 'EAPI=8\n' > "${bad_ebuild}"
+    if stage_ebuild "${bad_ebuild}" "${tmp_dir}/bad.ebuild" "${wv_url}" \
+        2>/dev/null; then
+        fail "stage_ebuild should return non-zero on unrewritable ebuild"
+    fi
+}
+
+test_chrome_source_guard_and_deb_filename
+test_chrome_manifest_helpers
+test_chrome_stage_metadata_and_ebuild_units
 test_chrome_rejects_http_widevine_url
 test_chrome_offline_render_and_rewrites
 test_chrome_idempotent_rerun
