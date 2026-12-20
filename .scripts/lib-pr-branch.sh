@@ -100,7 +100,8 @@ pr_branch_list_ebuilds() {
             [[ -z "${path}" ]] && continue
             name="${path##*/}"
             [[ "${name}" == *.ebuild ]] || continue
-            if [[ -n "${pkg_prefix}" && "${name}" != "${pkg_prefix}"-*.ebuild ]]; then
+            if [[ -n "${pkg_prefix}" ]] && \
+                [[ "${name}" != "${pkg_prefix}"-*.ebuild ]]; then
                 continue
             fi
             printf '%s\n' "${name}"

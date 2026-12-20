@@ -253,7 +253,34 @@ EOF
     pass "update-chrome.sh offline render, rewrites, and idempotency"
 }
 
+test_scripts_help_flag() {
+    local -a scripts=(
+        "github-commit.sh"
+        "github-pr.sh"
+        "update-amneziawg-modules.sh"
+        "update-chrome.sh"
+        "update-mcpelauncher.sh"
+        "update-nightcap.sh"
+        "update-windscribe.sh"
+    )
+    local script
+    local out
+    for script in "${scripts[@]}"; do
+        out="$("${REPO_ROOT}/.scripts/${script}" --help)" || \
+            fail "${script} --help exited non-zero"
+        if ! grep --fixed-strings --quiet "Usage:" <<< "${out}"; then
+            fail "${script} --help did not print Usage: to stdout"
+        fi
+        if grep --fixed-strings --quiet "Invalid version format" \
+            <<< "${out}"; then
+            fail "${script} --help misparsed --help as a version"
+        fi
+    done
+    pass "all 7 overlay scripts support --help"
+}
+
 test_lib_net_retry_and_curl
 test_github_pr_validation
 test_update_chrome_offline_render
+test_scripts_help_flag
 printf 'All %d tests passed.\n' "${PASS_COUNT}"

@@ -588,12 +588,13 @@ test_pr_branch_helper() {
     git -C "${repo_dir}" remote add origin "${origin_dir}"
     git -C "${repo_dir}" push --quiet origin main
 
+    local chrome_dir="${repo_dir}/www-client/google-chrome"
     git -C "${repo_dir}" checkout --quiet -b "auto-update/google-chrome"
-    rm --force "${repo_dir}/www-client/google-chrome/google-chrome-130.0.0.1.ebuild"
+    rm --force "${chrome_dir}/google-chrome-130.0.0.1.ebuild"
     printf 'EAPI=8\n' \
-        > "${repo_dir}/www-client/google-chrome/google-chrome-131.0.0.2.ebuild"
+        > "${chrome_dir}/google-chrome-131.0.0.2.ebuild"
     printf 'EAPI=8\n' \
-        > "${repo_dir}/www-client/google-chrome/google-chrome-131.0.0.1-r1.ebuild"
+        > "${chrome_dir}/google-chrome-131.0.0.1-r1.ebuild"
     git -C "${repo_dir}" add --all
     git -C "${repo_dir}" commit --message="pr update" --quiet
     git -C "${repo_dir}" push --quiet origin "auto-update/google-chrome"
@@ -727,10 +728,11 @@ test_pr_branch_skip_windscribe_and_amneziawg() {
     git -C "${repo_dir}" branch -D "auto-update/windscribe-bin" >/dev/null
 
     # Push open PR branch for amneziawg-modules 2.0.0_p1
+    local awg_dir="${repo_dir}/net-vpn/amneziawg-modules"
     git -C "${repo_dir}" checkout --quiet -b "auto-update/amneziawg-modules"
-    rm --force "${repo_dir}/net-vpn/amneziawg-modules/amneziawg-modules-1.0.0.ebuild"
+    rm --force "${awg_dir}/amneziawg-modules-1.0.0.ebuild"
     printf 'EAPI=8\n' \
-        > "${repo_dir}/net-vpn/amneziawg-modules/amneziawg-modules-2.0.0_p1.ebuild"
+        > "${awg_dir}/amneziawg-modules-2.0.0_p1.ebuild"
     git -C "${repo_dir}" add --all
     git -C "${repo_dir}" commit --message="amneziawg 2.0.0_p1" --quiet
     git -C "${repo_dir}" push --quiet origin "auto-update/amneziawg-modules"
@@ -754,7 +756,8 @@ while (( ${#} > 0 )); do
             out="${2}"
             shift 2
             ;;
-        --connect-timeout|--header|--max-time|--retry|--retry-delay|--proto|--proto-redir)
+        --connect-timeout|--header|--max-time|--retry|--retry-delay|\
+        --proto|--proto-redir)
             shift 2
             ;;
         -*)
@@ -781,7 +784,8 @@ EOF
         PATH="${bin_dir}:${PATH}" \
             "${repo_dir}/.scripts/update-windscribe.sh" "2.25.8"
     )"
-    assert_contains "${output}" "already up to date on origin/auto-update/windscribe-bin" \
+    assert_contains "${output}" \
+        "already up to date on origin/auto-update/windscribe-bin" \
         "windscribe logs PR branch up-to-date"
     assert_eq "" "$(cat "${curl_log}")" \
         "windscribe skips all curl downloads when PR branch matches"
@@ -795,7 +799,8 @@ EOF
         PATH="${bin_dir}:${PATH}" \
             "${repo_dir}/.scripts/update-amneziawg-modules.sh" "v2.0.0-1"
     )"
-    assert_contains "${output}" "already up to date on origin/auto-update/amneziawg-modules" \
+    assert_contains "${output}" \
+        "already up to date on origin/auto-update/amneziawg-modules" \
         "amneziawg logs PR branch up-to-date"
     assert_eq "" "$(cat "${curl_log}")" \
         "amneziawg skips tarball download when PR branch matches"
@@ -813,7 +818,8 @@ EOF
         "newer upstream version downloads amd64 deb"
     assert_contains "$(cat "${curl_log}")" "windscribe_2.26.0_arm64.deb" \
         "newer upstream version downloads arm64 deb"
-    if [[ ! -f "${repo_dir}/net-vpn/windscribe-bin/windscribe-bin-2.26.0.ebuild" ]]; then
+    local ws_dir="${repo_dir}/net-vpn/windscribe-bin"
+    if [[ ! -f "${ws_dir}/windscribe-bin-2.26.0.ebuild" ]]; then
         fail "newer upstream version did not create 2.26.0 ebuild"
     fi
 
@@ -851,8 +857,9 @@ test_pr_branch_skip_mcpelauncher_and_nightcap() {
         "${repo_dir}/games-util/nightcap"
     printf 'EAPI=8\nEGIT_COMMIT="0000000000000000000000000000000000000000"\n' \
         > "${repo_dir}/games-util/mcpelauncher/mcpelauncher-1.0.0.ebuild"
+    local ui_dir="${repo_dir}/games-util/mcpelauncher-ui-qt"
     printf 'EAPI=8\nEGIT_COMMIT="0000000000000000000000000000000000000000"\n' \
-        > "${repo_dir}/games-util/mcpelauncher-ui-qt/mcpelauncher-ui-qt-1.0.0.ebuild"
+        > "${ui_dir}/mcpelauncher-ui-qt-1.0.0.ebuild"
     printf 'EAPI=8\nEGIT_COMMIT="0000000000000000000000000000000000000000"\n' \
         > "${repo_dir}/games-util/nightcap/nightcap-1.0.0.ebuild"
 
@@ -865,7 +872,8 @@ test_pr_branch_skip_mcpelauncher_and_nightcap() {
     for pkg in mcpelauncher mcpelauncher-ui-qt nightcap; do
         git -C "${repo_dir}" checkout --quiet -b "auto-update/${pkg}"
         rm --force "${repo_dir}/games-util/${pkg}/${pkg}-1.0.0.ebuild"
-        printf 'EAPI=8\nEGIT_COMMIT="1111111111111111111111111111111111111111"\n' \
+        printf 'EAPI=8\nEGIT_COMMIT="%s"\n' \
+            "1111111111111111111111111111111111111111" \
             > "${repo_dir}/games-util/${pkg}/${pkg}-1.2.0.ebuild"
         git -C "${repo_dir}" add --all
         git -C "${repo_dir}" commit --message="${pkg} 1.2.0" --quiet
@@ -895,7 +903,8 @@ EOF
             "${repo_dir}/.scripts/update-mcpelauncher.sh" \
                 "mcpelauncher" "v1.2.0-qt6"
     )"
-    assert_contains "${output}" "already up to date on origin/auto-update/mcpelauncher" \
+    assert_contains "${output}" \
+        "already up to date on origin/auto-update/mcpelauncher" \
         "mcpelauncher skips on PR branch match"
     assert_eq "" "$(cat "${ls_remote_log}")" \
         "mcpelauncher skips resolve_tag_commit"
@@ -908,7 +917,8 @@ EOF
             "${repo_dir}/.scripts/update-mcpelauncher.sh" \
                 "mcpelauncher-ui-qt" "v1.2.0-qt6"
     )"
-    assert_contains "${output}" "already up to date on origin/auto-update/mcpelauncher-ui-qt" \
+    assert_contains "${output}" \
+        "already up to date on origin/auto-update/mcpelauncher-ui-qt" \
         "mcpelauncher-ui-qt skips on PR branch match"
     assert_eq "" "$(cat "${ls_remote_log}")" \
         "mcpelauncher-ui-qt skips resolve_tag_commit"
@@ -920,7 +930,8 @@ EOF
         PATH="${bin_dir}:${PATH}" \
             "${repo_dir}/.scripts/update-nightcap.sh" "v1.2.0"
     )"
-    assert_contains "${output}" "already up to date on origin/auto-update/nightcap" \
+    assert_contains "${output}" \
+        "already up to date on origin/auto-update/nightcap" \
         "nightcap skips on PR branch match"
     assert_eq "" "$(cat "${ls_remote_log}")" \
         "nightcap skips resolve_tag_commit"
