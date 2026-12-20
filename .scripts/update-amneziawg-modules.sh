@@ -80,11 +80,12 @@ fi
 echo "Target tag: v${TARGET_TAG} (version ${TARGET_VER})"
 
 # 2. Check existing ebuilds and find template
-existing_ebuilds=("${OVERLAY_DIR}"/amneziawg-modules-*.ebuild)
-if [[ ! -e "${existing_ebuilds[0]}" ]]; then
+if ! template_ebuild="$(select_latest_ebuild "${OVERLAY_DIR}" \
+    "amneziawg-modules")"; then
     echo "Error: No template ebuild found in ${OVERLAY_DIR}" >&2
     exit 1
 fi
+existing_ebuilds=("${OVERLAY_DIR}"/amneziawg-modules-*.ebuild)
 
 TARGET_EBUILD="${OVERLAY_DIR}/amneziawg-modules-${TARGET_VER}.ebuild"
 if ebuild_is_up_to_date "${OVERLAY_DIR}" "amneziawg-modules" \
@@ -99,8 +100,6 @@ if [[ -n "${PR_BRANCH:-}" ]] && pr_branch_has_ebuild_version \
         "${PR_BRANCH#origin/}" "${TARGET_VER}"
     exit 0
 fi
-
-template_ebuild="${existing_ebuilds[0]}"
 
 # 3. Stage ebuild, download source tarball, and build Manifest in tmp_dir
 tmp_dir="$(mktemp --directory)"

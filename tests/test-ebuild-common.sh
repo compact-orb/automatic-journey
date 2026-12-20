@@ -202,11 +202,81 @@ EOF
         "net_git_ls_remote retries once before succeeding"
 }
 
+test_select_latest_ebuild() {
+    local d_num="${TMP_DIR}/sel-num"
+    local d_rev="${TMP_DIR}/sel-rev"
+    local d_suf="${TMP_DIR}/sel-suf"
+    local d_live="${TMP_DIR}/sel-live"
+    local d_only_live="${TMP_DIR}/sel-only-live"
+    local d_pfx="${TMP_DIR}/sel-pfx"
+    local d_empty="${TMP_DIR}/sel-empty"
+
+    mkdir --parents "${d_num}" "${d_rev}" "${d_suf}" \
+        "${d_live}" "${d_only_live}" "${d_pfx}" "${d_empty}"
+
+    : > "${d_num}/foo-1.9.0.ebuild"
+    : > "${d_num}/foo-1.10.0.ebuild"
+    assert_eq "${d_num}/foo-1.10.0.ebuild" \
+        "$(select_latest_ebuild "${d_num}" "foo")" \
+        "select_latest_ebuild multi-digit numeric version"
+
+    : > "${d_rev}/windscribe-bin-2.25.8.ebuild"
+    : > "${d_rev}/windscribe-bin-2.25.8-r1.ebuild"
+    assert_eq "${d_rev}/windscribe-bin-2.25.8-r1.ebuild" \
+        "$(select_latest_ebuild "${d_rev}" "windscribe-bin")" \
+        "select_latest_ebuild revision -r1 over base"
+
+    : > "${d_rev}/windscribe-bin-2.25.8-r10.ebuild"
+    assert_eq "${d_rev}/windscribe-bin-2.25.8-r10.ebuild" \
+        "$(select_latest_ebuild "${d_rev}" "windscribe-bin")" \
+        "select_latest_ebuild revision -r10 over -r1"
+
+    : > "${d_suf}/bar-1.0.0_alpha1.ebuild"
+    : > "${d_suf}/bar-1.0.0_beta1.ebuild"
+    : > "${d_suf}/bar-1.0.0_pre1.ebuild"
+    : > "${d_suf}/bar-1.0.0_rc1.ebuild"
+    : > "${d_suf}/bar-1.0.0.ebuild"
+    assert_eq "${d_suf}/bar-1.0.0.ebuild" \
+        "$(select_latest_ebuild "${d_suf}" "bar")" \
+        "select_latest_ebuild release over pre-releases"
+
+    : > "${d_suf}/bar-1.0.0_p1.ebuild"
+    assert_eq "${d_suf}/bar-1.0.0_p1.ebuild" \
+        "$(select_latest_ebuild "${d_suf}" "bar")" \
+        "select_latest_ebuild patchlevel _p1 over release"
+
+    : > "${d_live}/baz-1.0.0.ebuild"
+    : > "${d_live}/baz-9999.ebuild"
+    : > "${d_live}/baz-1.9999.ebuild"
+    assert_eq "${d_live}/baz-1.0.0.ebuild" \
+        "$(select_latest_ebuild "${d_live}" "baz")" \
+        "select_latest_ebuild excludes 9999 when versioned exists"
+
+    : > "${d_only_live}/baz-9999.ebuild"
+    assert_eq "${d_only_live}/baz-9999.ebuild" \
+        "$(select_latest_ebuild "${d_only_live}" "baz")" \
+        "select_latest_ebuild falls back to 9999 if only live"
+
+    : > "${d_pfx}/mcpelauncher-1.0.0.ebuild"
+    : > "${d_pfx}/mcpelauncher-ui-qt-2.0.0.ebuild"
+    assert_eq "${d_pfx}/mcpelauncher-1.0.0.ebuild" \
+        "$(select_latest_ebuild "${d_pfx}" "mcpelauncher")" \
+        "select_latest_ebuild ignores unrelated hyphenated pkg"
+
+    if select_latest_ebuild "${d_empty}" "foo" >/dev/null 2>&1; then
+        fail "select_latest_ebuild should fail on empty directory"
+    fi
+    if select_latest_ebuild "${TMP_DIR}/missing" "foo" >/dev/null 2>&1; then
+        fail "select_latest_ebuild should fail on missing directory"
+    fi
+}
+
 test_ebuild_is_up_to_date
 test_resolve_tag_commit
 test_pin_egit_commit
 test_dist_manifest_entry
 test_extract_version
+test_select_latest_ebuild
 test_net_curl_flags_and_http_rejection
 test_net_git_ls_remote_retry
 echo "All ebuild-common tests passed."

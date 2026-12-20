@@ -84,11 +84,13 @@ update_pkg() {
     local full_tag="v${ver}-qt6"
     echo "${pkg_name}: target tag ${full_tag} (version ${ver})"
 
-    local existing_ebuilds=("${overlay_dir}/${pkg_name}"-*.ebuild)
-    if [[ ! -e "${existing_ebuilds[0]}" ]]; then
+    local template_ebuild
+    if ! template_ebuild="$(select_latest_ebuild "${overlay_dir}" \
+        "${pkg_name}")"; then
         echo "Error: No template ebuild found in ${overlay_dir}" >&2
         exit 1
     fi
+    local existing_ebuilds=("${overlay_dir}/${pkg_name}"-*.ebuild)
 
     local target_ebuild="${overlay_dir}/${pkg_name}-${ver}.ebuild"
     if ebuild_is_up_to_date "${overlay_dir}" "${pkg_name}" "${ver}"; then
@@ -107,7 +109,6 @@ update_pkg() {
     commit_sha="$(resolve_tag_commit "${upstream_repo}" "${full_tag}")"
     echo "${pkg_name}: resolved ${full_tag} -> ${commit_sha}"
 
-    local template_ebuild="${existing_ebuilds[0]}"
     echo "Creating ${target_ebuild} from ${template_ebuild}..."
     cp "${template_ebuild}" "${target_ebuild}"
     pin_egit_commit "${target_ebuild}" "${commit_sha}"

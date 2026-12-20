@@ -690,9 +690,104 @@ assert 'rm --force --recursive -- "${target}"' in (
 pr_step = p_steps["Open Pull Request"]
 assert pr_step["env"].get("GH_TOKEN") == "${{ secrets.GITHUB_TOKEN }}"
 assert "source ./.scripts/ebuild-common.sh" in pr_step["run"]
+assert "select_latest_ebuild" in pr_step["run"]
+assert "ebuilds[0]" not in pr_step["run"]
 assert "extract_version" in pr_step["run"]
 assert "./.scripts/github-pr.sh" in pr_step["run"]
 EOF
+}
+
+test_updaters_select_latest_template() {
+    local work="${TMP_DIR}/latest-tpl"
+    local ws_dir="${work}/ws/repo/net-vpn/windscribe-bin"
+    local awg_dir="${work}/awg/repo/net-vpn/amneziawg-modules"
+    local git_repo="${work}/git/repo"
+    local bin_dir="${work}/git/bin"
+    local sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+    setup_windscribe_work "${work}/ws"
+    rm --force "${ws_dir}/windscribe-bin-1.0.0.ebuild"
+    printf 'EAPI=8\n# base-template\n' \
+        > "${ws_dir}/windscribe-bin-1.9.0.ebuild"
+    printf 'EAPI=8\n# rev-template\n' \
+        > "${ws_dir}/windscribe-bin-1.9.0-r1.ebuild"
+    CURL_FIXTURES_DIR="${work}/ws/fixtures" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/ws/bin:${PATH}" \
+        "${work}/ws/repo/.scripts/update-windscribe.sh" "2.0.0" >/dev/null
+    assert_contains "$(cat "${ws_dir}/windscribe-bin-2.0.0.ebuild")" \
+        "# rev-template" "windscribe copies -r1 template"
+    if [[ -e "${ws_dir}/windscribe-bin-1.9.0.ebuild" || \
+        -e "${ws_dir}/windscribe-bin-1.9.0-r1.ebuild" ]]; then
+        fail "windscribe did not clean up superseded ebuilds"
+    fi
+
+    setup_amneziawg_work "${work}/awg"
+    rm --force "${awg_dir}/amneziawg-modules-1.0.0.ebuild"
+    printf 'EAPI=8\n# old-1.9\n' \
+        > "${awg_dir}/amneziawg-modules-1.9.0.ebuild"
+    printf 'EAPI=8\n# new-1.10\n' \
+        > "${awg_dir}/amneziawg-modules-1.10.0.ebuild"
+    CURL_FIXTURES_DIR="${work}/awg/fixtures" \
+    NET_CURL_RETRIES=0 \
+    NET_GIT_RETRIES=1 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/awg/bin:${PATH}" \
+        "${work}/awg/repo/.scripts/update-amneziawg-modules.sh" \
+            "v2.0.0-1" >/dev/null
+    assert_contains "$(cat "${awg_dir}/amneziawg-modules-2.0.0_p1.ebuild")" \
+        "# new-1.10" "amneziawg copies 1.10.0 template over 1.9.0"
+    if [[ -e "${awg_dir}/amneziawg-modules-1.9.0.ebuild" || \
+        -e "${awg_dir}/amneziawg-modules-1.10.0.ebuild" ]]; then
+        fail "amneziawg did not clean up superseded ebuilds"
+    fi
+
+    setup_mock_updater_repo "${SCRIPT_DIR}" "${git_repo}" \
+        "update-mcpelauncher.sh" "update-nightcap.sh"
+    mkdir --parents "${bin_dir}" \
+        "${git_repo}/games-util/mcpelauncher" \
+        "${git_repo}/games-util/nightcap"
+    cat << EOF > "${bin_dir}/git"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "ls-remote" ]]; then
+    printf '%s\trefs/tags/v2.0.0-qt6\n' "${sha}"
+    printf '%s\trefs/tags/v2.0.0\n' "${sha}"
+    exit 0
+fi
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${bin_dir}/git"
+
+    local mdir="${git_repo}/games-util/mcpelauncher"
+    printf 'EAPI=8\n# old-mcpe\nEGIT_COMMIT="0"\n' \
+        > "${mdir}/mcpelauncher-1.9.0.ebuild"
+    printf 'EAPI=8\n# new-mcpe\nEGIT_COMMIT="0"\n' \
+        > "${mdir}/mcpelauncher-1.10.0.ebuild"
+    NET_GIT_RETRIES=1 NET_RETRY_DELAY=0 PATH="${bin_dir}:${PATH}" \
+        "${git_repo}/.scripts/update-mcpelauncher.sh" \
+            "mcpelauncher" "v2.0.0-qt6" >/dev/null
+    assert_contains "$(cat "${mdir}/mcpelauncher-2.0.0.ebuild")" \
+        "# new-mcpe" "mcpelauncher copies 1.10.0 template over 1.9.0"
+    if [[ -e "${mdir}/mcpelauncher-1.9.0.ebuild" || \
+        -e "${mdir}/mcpelauncher-1.10.0.ebuild" ]]; then
+        fail "mcpelauncher did not clean up superseded ebuilds"
+    fi
+
+    local ndir="${git_repo}/games-util/nightcap"
+    printf 'EAPI=8\n# rc-nightcap\nEGIT_COMMIT="0"\n' \
+        > "${ndir}/nightcap-1.0.0_rc1.ebuild"
+    printf 'EAPI=8\n# rel-nightcap\nEGIT_COMMIT="0"\n' \
+        > "${ndir}/nightcap-1.0.0.ebuild"
+    NET_GIT_RETRIES=1 NET_RETRY_DELAY=0 PATH="${bin_dir}:${PATH}" \
+        "${git_repo}/.scripts/update-nightcap.sh" "v2.0.0" >/dev/null
+    assert_contains "$(cat "${ndir}/nightcap-2.0.0.ebuild")" \
+        "# rel-nightcap" "nightcap copies 1.0.0 template over _rc1"
+    if [[ -e "${ndir}/nightcap-1.0.0_rc1.ebuild" || \
+        -e "${ndir}/nightcap-1.0.0.ebuild" ]]; then
+        fail "nightcap did not clean up superseded ebuilds"
+    fi
 }
 
 test_scripts_help_flag
@@ -708,4 +803,5 @@ test_pr_branch_skip_download_updaters
 test_pr_branch_newer_version_and_manual_run
 test_pr_branch_skip_git_tag_updaters
 test_reusable_package_update_workflow
+test_updaters_select_latest_template
 echo "All updater tests passed."
