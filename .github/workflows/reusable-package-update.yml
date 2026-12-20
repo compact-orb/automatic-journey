@@ -52,7 +52,23 @@ jobs:
             "${SCRIPT}"
           fi
 
+      - name: Check for Changes
+        id: check-changes
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          target="${TARGET%/}"
+          status_output="$(git status --porcelain -- "${target}")"
+          if [[ -n "${status_output}" ]]; then
+            echo "Changes detected in ${target}."
+            echo "has_changes=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "No changes in ${target}; skipping validation and pull request."
+            echo "has_changes=false" >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Validate Changes
+        if: steps.check-changes.outputs.has_changes == 'true'
         run: |
           if ! command -v shellcheck >/dev/null 2>&1 || \
               ! python3 -c 'import yaml' 2>/dev/null; then
@@ -64,6 +80,7 @@ jobs:
           ./lint.sh
 
       - name: Open Pull Request
+        if: steps.check-changes.outputs.has_changes == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET: ${{ inputs.target }}
