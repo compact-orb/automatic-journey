@@ -1,22 +1,31 @@
 #!/usr/bin/env bash
 # Update Google Chrome ebuilds with ChromeOS Widevine CDM.
 
-set -euo pipefail
+_UPDATE_CHROME_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_UPDATE_CHROME_REPO_ROOT="$(cd "${_UPDATE_CHROME_DIR}/.." && pwd)"
 
-shopt -s nullglob
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-
-# shellcheck source=.scripts/lib-net.sh
-source "${SCRIPT_DIR}/lib-net.sh"
-# shellcheck source=.scripts/ebuild-common.sh
-source "${SCRIPT_DIR}/ebuild-common.sh"
+if ! declare -F net_curl >/dev/null 2>&1; then
+    # shellcheck source=.scripts/lib-net.sh
+    source "${_UPDATE_CHROME_DIR}/lib-net.sh"
+fi
+if ! declare -F dist_manifest_entry >/dev/null 2>&1 ||
+    ! declare -F extract_version >/dev/null 2>&1; then
+    # shellcheck source=.scripts/ebuild-common.sh
+    source "${_UPDATE_CHROME_DIR}/ebuild-common.sh"
+fi
 
 DEFAULT_WV_URL="https://lively-flower-f91a.compact-orb.workers.dev"
 DEFAULT_WV_URL+="/local/libwidevinecdm.so"
+DEFAULT_UPSTREAM="/tmp/gentoo-mirror/www-client/google-chrome"
+DEFAULT_OVERLAY="${_UPDATE_CHROME_REPO_ROOT}/www-client/google-chrome"
 
-POSITIONAL_ARGS=()
+_UPDATE_CHROME_TMP_DIR=""
+
+_cleanup_update_chrome_tmp() {
+    if [[ -n "${_UPDATE_CHROME_TMP_DIR:-}" ]]; then
+        rm --force --recursive "${_UPDATE_CHROME_TMP_DIR}"
+    fi
+}
 
 usage() {
     cat << 'EOF'
@@ -36,53 +45,85 @@ Arguments:
 EOF
 }
 
-while (( ${#} > 0 )); do
-    case "${1}" in
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        --refresh-widevine)
-            shift
-            ;;
-        --)
-            shift
-            POSITIONAL_ARGS+=("$@")
-            break
-            ;;
-        -*)
-            echo "Error: Unknown option: ${1}" >&2
-            usage >&2
-            exit 1
-            ;;
-        *)
-            POSITIONAL_ARGS+=("${1}")
-            shift
-            ;;
-    esac
-done
+parse_args() {
+    local -a positional_args=()
 
-DEFAULT_UPSTREAM="/tmp/gentoo-mirror/www-client/google-chrome"
-UPSTREAM_DIR="${POSITIONAL_ARGS[0]:-${DEFAULT_UPSTREAM}}"
-OVERLAY_DIR="${POSITIONAL_ARGS[1]:-${REPO_ROOT}/www-client/google-chrome}"
-WIDEVINE_URL="${POSITIONAL_ARGS[2]:-${DEFAULT_WV_URL}}"
+    SHOW_HELP=0
+    while (( ${#} > 0 )); do
+        case "${1}" in
+            -h|--help)
+                SHOW_HELP=1
+                return 0
+                ;;
+            --refresh-widevine)
+                shift
+                ;;
+            --)
+                shift
+                positional_args+=("${@}")
+                break
+                ;;
+            -*)
+                echo "Error: Unknown option: ${1}" >&2
+                usage >&2
+                return 1
+                ;;
+            *)
+                positional_args+=("${1}")
+                shift
+                ;;
+        esac
+    done
 
-if [[ "${WIDEVINE_URL}" != https://* ]]; then
-    echo "Error: WIDEVINE_URL must use https://: ${WIDEVINE_URL}" >&2
-    exit 1
-fi
+    UPSTREAM_DIR="${positional_args[0]:-${DEFAULT_UPSTREAM}}"
+    OVERLAY_DIR="${positional_args[1]:-${DEFAULT_OVERLAY}}"
+    WIDEVINE_URL="${positional_args[2]:-${DEFAULT_WV_URL}}"
 
-upstream_ebuilds=("${UPSTREAM_DIR}"/google-chrome-*.ebuild)
-if (( ${#upstream_ebuilds[@]} == 0 )); then
-    echo "Error: No upstream google-chrome ebuilds in ${UPSTREAM_DIR}" >&2
-    exit 1
-fi
+    if [[ "${WIDEVINE_URL}" != https://* ]]; then
+        echo "Error: WIDEVINE_URL must use https://: ${WIDEVINE_URL}" >&2
+        return 1
+    fi
+}
 
-tmp_dir="$(mktemp --directory)"
-trap 'rm --force --recursive "${tmp_dir}"' EXIT
+chrome_deb_filename() {
+    local ebuild_path="${1}"
+    local pv
+
+    pv="$(extract_version "google-chrome" "${ebuild_path}")"
+    pv="${pv%-r[0-9]*}"
+    printf 'google-chrome-stable_%s-1_amd64.deb\n' "${pv}"
+}
+
+assemble_manifest() {
+    local upstream_deb_manifest="${1}"
+    local widevine_manifest_line="${2}"
+    local output_manifest="${3}"
+
+    cp "${upstream_deb_manifest}" "${output_manifest}" || return 1
+    printf '%s\n' "${widevine_manifest_line}" >> "${output_manifest}" ||
+        return 1
+    sort --output="${output_manifest}" --unique "${output_manifest}"
+}
+
+count_manifest_dist_entries() {
+    local manifest_path="${1}"
+    local dist_name="${2}"
+
+    awk -v name="${dist_name}" \
+        '$1 == "DIST" && $2 == name { n++ } END { print n + 0 }' \
+        "${manifest_path}"
+}
 
 # 1. Stage metadata.xml
-if [[ -f "${UPSTREAM_DIR}/metadata.xml" ]]; then
+stage_metadata() {
+    local upstream_dir="${1}"
+    local tmp_dir="${2}"
+    local maintainer_expr
+
+    if [[ ! -f "${upstream_dir}/metadata.xml" ]]; then
+        return 0
+    fi
+
     maintainer_expr='/^[[:space:]]*<maintainer[[:space:]>]/,'
     maintainer_expr+='/^[[:space:]]*<\/maintainer>$/c\'
     maintainer_expr+='\t<maintainer type="person">\n'
@@ -91,7 +132,7 @@ if [[ -f "${UPSTREAM_DIR}/metadata.xml" ]]; then
     maintainer_expr+='\t</maintainer>'
 
     sed --expression="${maintainer_expr}" \
-        "${UPSTREAM_DIR}/metadata.xml" > "${tmp_dir}/metadata.xml"
+        "${upstream_dir}/metadata.xml" > "${tmp_dir}/metadata.xml" || return 1
 
     if ! grep --fixed-strings --quiet -- '<maintainer type="person">' \
         "${tmp_dir}/metadata.xml" ||
@@ -103,21 +144,27 @@ if [[ -f "${UPSTREAM_DIR}/metadata.xml" ]]; then
         grep --fixed-strings --quiet -- 'chromium@gentoo.org' \
             "${tmp_dir}/metadata.xml"; then
         echo "Error: Failed to rewrite maintainer in metadata.xml." >&2
-        exit 1
+        return 1
     fi
-fi
+}
 
 # 2. Stage rendered upstream ebuilds
-for ebuild_path in "${upstream_ebuilds[@]}"; do
+stage_ebuild() {
+    local ebuild_path="${1}"
+    local staged_ebuild="${2}"
+    local widevine_url="${3}"
+    local ebuild_name
+    local src_uri_expr nofetch_expr pretend_expr
+    local src_uri_block nofetch_block pretend_block
+
     ebuild_name="$(basename "${ebuild_path}")"
-    staged_ebuild="${tmp_dir}/${ebuild_name}"
 
     # Multiline SRC_URI replacement
     src_uri_expr='/^SRC_URI="$/,/^"$/c\'
     src_uri_expr+='SRC_URI="\n'
     src_uri_expr+='\thttps://dl.google.com/linux/chrome/deb/pool/main/g/'
     src_uri_expr+='${MY_PN}/${MY_P}_amd64.deb\n'
-    src_uri_expr+="\t${WIDEVINE_URL}\n\""
+    src_uri_expr+="\t${widevine_url}\n\""
 
     # Multiline pkg_nofetch and pkg_pretend replacements
     nofetch_expr='/^pkg_nofetch() {$/,/^}$/c\'
@@ -139,7 +186,7 @@ for ebuild_path in "${upstream_ebuilds[@]}"; do
         --expression="${src_uri_expr}" \
         --expression="${nofetch_expr}" \
         --expression="${pretend_expr}" \
-        "${ebuild_path}" > "${staged_ebuild}"
+        "${ebuild_path}" > "${staged_ebuild}" || return 1
 
     # Append custom src_install (ebuilds use tabs)
     sed ':a; s/^\(\t*\)    /\1\t/; ta' << 'EOF' >> "${staged_ebuild}"
@@ -190,27 +237,27 @@ EOF
     if ! grep --fixed-strings --line-regexp --quiet \
         'KEYWORDS="-* amd64"' "${staged_ebuild}"; then
         echo "Error: Failed to rewrite KEYWORDS in ${ebuild_name}." >&2
-        exit 1
+        return 1
     fi
 
     if ! grep --fixed-strings --quiet \
         'upstream_src_install()' "${staged_ebuild}"; then
         echo "Error: Failed to rename src_install() in ${ebuild_name}." >&2
-        exit 1
+        return 1
     fi
 
     src_uri_block="$(awk '/^SRC_URI="$/,/^"$/' "${staged_ebuild}")"
-    if ! grep --fixed-strings --quiet -- "${WIDEVINE_URL}" \
+    if ! grep --fixed-strings --quiet -- "${widevine_url}" \
         <<< "${src_uri_block}"; then
         echo "Error: Failed to rewrite SRC_URI in ${ebuild_name}." >&2
-        exit 1
+        return 1
     fi
 
     nofetch_block="$(awk '/^pkg_nofetch\(\) \{$/,/^}$/' "${staged_ebuild}")"
     if ! grep --fixed-strings --quiet -- \
         'sync the automatic-journey overlay' <<< "${nofetch_block}"; then
         echo "Error: Failed to rewrite pkg_nofetch in ${ebuild_name}." >&2
-        exit 1
+        return 1
     fi
 
     pretend_block="$(awk '/^pkg_pretend\(\) \{$/,/^}$/' "${staged_ebuild}")"
@@ -219,154 +266,232 @@ EOF
         <<< "${pretend_block}" ||
         grep --fixed-strings --quiet -- 'arm64' <<< "${pretend_block}"; then
         echo "Error: Failed to rewrite pkg_pretend in ${ebuild_name}." >&2
-        exit 1
+        return 1
     fi
 
     if ! bash -n "${staged_ebuild}"; then
         echo "Error: Invalid shell syntax in ${ebuild_name}." >&2
-        exit 1
+        return 1
     fi
-done
+}
 
-# 3. Stage upstream .deb Manifest entries and preserve existing Widevine entry
-upstream_manifest="${UPSTREAM_DIR}/Manifest"
-if [[ ! -f "${upstream_manifest}" ]]; then
-    echo "Error: Missing upstream Manifest: ${upstream_manifest}" >&2
-    exit 1
-fi
+stage_ebuilds() {
+    local tmp_dir="${1}"
+    local widevine_url="${2}"
+    shift 2
 
-upstream_deb_manifest="${tmp_dir}/upstream-deb.Manifest"
-if ! grep --extended-regexp '^DIST google-chrome-stable_.*_amd64\.deb ' \
-    "${upstream_manifest}" > "${upstream_deb_manifest}"; then
-    echo "Error: No upstream amd64 .deb entries in ${upstream_manifest}." >&2
-    exit 1
-fi
+    local ebuild_path ebuild_name
+    for ebuild_path in "${@}"; do
+        ebuild_name="$(basename "${ebuild_path}")"
+        stage_ebuild "${ebuild_path}" "${tmp_dir}/${ebuild_name}" \
+            "${widevine_url}" || return 1
+    done
+}
 
-for staged_ebuild in "${tmp_dir}"/google-chrome-*.ebuild; do
-    ebuild_name="$(basename "${staged_ebuild}")"
-    pv="${ebuild_name#google-chrome-}"
-    pv="${pv%.ebuild}"
-    pv="${pv%-r[0-9]*}"
-    deb_file="google-chrome-stable_${pv}-1_amd64.deb"
-    if ! grep --fixed-strings --quiet -- "DIST ${deb_file} " \
-        "${upstream_deb_manifest}"; then
-        echo "Error: Missing upstream Manifest entry for ${deb_file}." >&2
-        exit 1
+# 3. Stage upstream .deb Manifest entries
+stage_upstream_manifest() {
+    local upstream_dir="${1}"
+    local tmp_dir="${2}"
+    local upstream_manifest="${upstream_dir}/Manifest"
+    local upstream_deb_manifest="${tmp_dir}/upstream-deb.Manifest"
+    local staged_ebuild deb_file
+
+    if [[ ! -f "${upstream_manifest}" ]]; then
+        echo "Error: Missing upstream Manifest: ${upstream_manifest}" >&2
+        return 1
     fi
-done
 
-manifest_file="${OVERLAY_DIR}/Manifest"
+    if ! grep --extended-regexp '^DIST google-chrome-stable_.*_amd64\.deb ' \
+        "${upstream_manifest}" > "${upstream_deb_manifest}"; then
+        echo "Error: No upstream amd64 .deb entries in" \
+            "${upstream_manifest}." >&2
+        return 1
+    fi
+
+    for staged_ebuild in "${tmp_dir}"/google-chrome-*.ebuild; do
+        [[ -f "${staged_ebuild}" ]] || continue
+        deb_file="$(chrome_deb_filename "${staged_ebuild}")"
+        if ! grep --fixed-strings --quiet -- "DIST ${deb_file} " \
+            "${upstream_deb_manifest}"; then
+            echo "Error: Missing upstream Manifest entry for ${deb_file}." >&2
+            return 1
+        fi
+    done
+}
 
 # 4. Download libwidevinecdm.so and compute full checksums
-tmp_widevine="${tmp_dir}/libwidevinecdm.so"
-echo "Downloading ${WIDEVINE_URL} to compute checksums..." >&2
-widevine_manifest_line="$(
-    dist_manifest_entry "${WIDEVINE_URL}" "${tmp_widevine}" \
-        "libwidevinecdm.so"
-)"
+fetch_widevine_manifest_entry() {
+    local widevine_url="${1}"
+    local tmp_dir="${2}"
+    local tmp_widevine="${tmp_dir}/libwidevinecdm.so"
+
+    echo "Downloading ${widevine_url} to compute checksums..." >&2
+    dist_manifest_entry "${widevine_url}" "${tmp_widevine}" "libwidevinecdm.so"
+}
 
 # 5. Build and validate final Manifest in staging directory
-final_manifest="${tmp_dir}/Manifest"
-cp "${upstream_deb_manifest}" "${final_manifest}"
-printf '%s\n' "${widevine_manifest_line}" >> "${final_manifest}"
-sort --output="${final_manifest}" --unique "${final_manifest}"
+build_and_validate_manifest() {
+    local tmp_dir="${1}"
+    local upstream_deb_manifest="${2}"
+    local widevine_manifest_line="${3}"
+    local final_manifest="${4}"
+    local staged_ebuild deb_file deb_count wv_count
 
-for staged_ebuild in "${tmp_dir}"/google-chrome-*.ebuild; do
-    ebuild_name="$(basename "${staged_ebuild}")"
-    pv="${ebuild_name#google-chrome-}"
-    pv="${pv%.ebuild}"
-    pv="${pv%-r[0-9]*}"
-    deb_file="google-chrome-stable_${pv}-1_amd64.deb"
-    deb_count="$(
-        awk -v name="${deb_file}" \
-            '$1 == "DIST" && $2 == name { n++ } END { print n + 0 }' \
-            "${final_manifest}"
-    )"
-    if (( deb_count != 1 )); then
-        echo "Error: Expected 1 Manifest entry for ${deb_file}," \
-            "found ${deb_count}." >&2
-        exit 1
-    fi
-done
+    assemble_manifest "${upstream_deb_manifest}" "${widevine_manifest_line}" \
+        "${final_manifest}" || return 1
 
-wv_count="$(
-    awk -v name="libwidevinecdm.so" \
-        '$1 == "DIST" && $2 == name { n++ } END { print n + 0 }' \
-        "${final_manifest}"
-)"
-if (( wv_count != 1 )); then
-    echo "Error: Expected 1 Manifest entry for libwidevinecdm.so," \
-        "found ${wv_count}." >&2
-    exit 1
-fi
-
-# 6. Exit early if all staged files (including verified Manifest) match local
-up_to_date=1
-
-if [[ -f "${tmp_dir}/metadata.xml" ]]; then
-    if [[ ! -f "${OVERLAY_DIR}/metadata.xml" ]] ||
-        ! cmp --silent "${tmp_dir}/metadata.xml" \
-            "${OVERLAY_DIR}/metadata.xml"; then
-        up_to_date=0
-    fi
-fi
-
-if (( up_to_date == 1 )); then
     for staged_ebuild in "${tmp_dir}"/google-chrome-*.ebuild; do
-        ebuild_name="$(basename "${staged_ebuild}")"
-        if [[ ! -f "${OVERLAY_DIR}/${ebuild_name}" ]] ||
-            ! cmp --silent "${staged_ebuild}" \
-                "${OVERLAY_DIR}/${ebuild_name}"; then
-            up_to_date=0
-            break
+        [[ -f "${staged_ebuild}" ]] || continue
+        deb_file="$(chrome_deb_filename "${staged_ebuild}")"
+        deb_count="$(
+            count_manifest_dist_entries "${final_manifest}" "${deb_file}"
+        )"
+        if (( deb_count != 1 )); then
+            echo "Error: Expected 1 Manifest entry for ${deb_file}," \
+                "found ${deb_count}." >&2
+            return 1
         fi
     done
-fi
 
-if (( up_to_date == 1 )); then
-    for local_ebuild_path in "${OVERLAY_DIR}"/google-chrome-*.ebuild; do
+    wv_count="$(
+        count_manifest_dist_entries "${final_manifest}" "libwidevinecdm.so"
+    )"
+    if (( wv_count != 1 )); then
+        echo "Error: Expected 1 Manifest entry for libwidevinecdm.so," \
+            "found ${wv_count}." >&2
+        return 1
+    fi
+}
+
+# 6. Check whether all staged files (including verified Manifest) match local
+overlay_is_up_to_date() {
+    local tmp_dir="${1}"
+    local overlay_dir="${2}"
+    local final_manifest="${3}"
+    local manifest_file="${overlay_dir}/Manifest"
+    local staged_ebuild ebuild_name local_ebuild_path local_name
+
+    if [[ -f "${tmp_dir}/metadata.xml" ]]; then
+        if [[ ! -f "${overlay_dir}/metadata.xml" ]] ||
+            ! cmp --silent "${tmp_dir}/metadata.xml" \
+                "${overlay_dir}/metadata.xml"; then
+            return 1
+        fi
+    fi
+
+    for staged_ebuild in "${tmp_dir}"/google-chrome-*.ebuild; do
+        [[ -f "${staged_ebuild}" ]] || continue
+        ebuild_name="$(basename "${staged_ebuild}")"
+        if [[ ! -f "${overlay_dir}/${ebuild_name}" ]] ||
+            ! cmp --silent "${staged_ebuild}" \
+                "${overlay_dir}/${ebuild_name}"; then
+            return 1
+        fi
+    done
+
+    for local_ebuild_path in "${overlay_dir}"/google-chrome-*.ebuild; do
+        [[ -f "${local_ebuild_path}" ]] || continue
         local_name="$(basename "${local_ebuild_path}")"
         if [[ ! -f "${tmp_dir}/${local_name}" ]]; then
-            up_to_date=0
-            break
+            return 1
         fi
     done
-fi
 
-if (( up_to_date == 1 )); then
     if [[ ! -f "${manifest_file}" ]] ||
         ! cmp --silent "${final_manifest}" "${manifest_file}"; then
-        up_to_date=0
+        return 1
     fi
-fi
 
-if (( up_to_date == 1 )); then
-    echo "Google Chrome is already up to date."
-    exit 0
-fi
+    return 0
+}
 
 # 7. Apply staged updates to overlay directory
-mkdir --parents "${OVERLAY_DIR}"
+apply_staged_updates() {
+    local tmp_dir="${1}"
+    local upstream_dir="${2}"
+    local overlay_dir="${3}"
+    local final_manifest="${4}"
+    local manifest_file="${overlay_dir}/Manifest"
+    local staged_ebuild ebuild_name local_ebuild_path local_name
 
-if [[ -f "${tmp_dir}/metadata.xml" ]]; then
-    cp "${tmp_dir}/metadata.xml" "${OVERLAY_DIR}/metadata.xml"
-fi
+    mkdir --parents "${overlay_dir}"
 
-for staged_ebuild in "${tmp_dir}"/google-chrome-*.ebuild; do
-    ebuild_name="$(basename "${staged_ebuild}")"
-    echo "Processing ${ebuild_name}..."
-    cp "${staged_ebuild}" "${OVERLAY_DIR}/${ebuild_name}"
-done
-
-for local_ebuild_path in "${OVERLAY_DIR}"/google-chrome-*.ebuild; do
-    local_name="$(basename "${local_ebuild_path}")"
-    if [[ ! -f "${UPSTREAM_DIR}/${local_name}" ]]; then
-        echo "Removing obsolete ebuild: ${local_name}"
-        rm --force "${local_ebuild_path}"
+    if [[ -f "${tmp_dir}/metadata.xml" ]]; then
+        cp "${tmp_dir}/metadata.xml" "${overlay_dir}/metadata.xml"
     fi
-done
 
-echo "Updating Manifest..."
-cp "${final_manifest}" "${manifest_file}"
+    for staged_ebuild in "${tmp_dir}"/google-chrome-*.ebuild; do
+        [[ -f "${staged_ebuild}" ]] || continue
+        ebuild_name="$(basename "${staged_ebuild}")"
+        echo "Processing ${ebuild_name}..."
+        cp "${staged_ebuild}" "${overlay_dir}/${ebuild_name}"
+    done
 
-echo "Updated ebuilds and Manifest."
+    for local_ebuild_path in "${overlay_dir}"/google-chrome-*.ebuild; do
+        [[ -f "${local_ebuild_path}" ]] || continue
+        local_name="$(basename "${local_ebuild_path}")"
+        if [[ ! -f "${upstream_dir}/${local_name}" ]]; then
+            echo "Removing obsolete ebuild: ${local_name}"
+            rm --force "${local_ebuild_path}"
+        fi
+    done
+
+    echo "Updating Manifest..."
+    cp "${final_manifest}" "${manifest_file}"
+
+    echo "Updated ebuilds and Manifest."
+}
+
+main() {
+    set -euo pipefail
+    shopt -s nullglob
+
+    parse_args "${@}" || return 1
+    if (( SHOW_HELP == 1 )); then
+        usage
+        return 0
+    fi
+
+    local -a upstream_ebuilds=("${UPSTREAM_DIR}"/google-chrome-*.ebuild)
+    if (( ${#upstream_ebuilds[@]} == 0 )); then
+        echo "Error: No upstream google-chrome ebuilds in ${UPSTREAM_DIR}" >&2
+        return 1
+    fi
+
+    _UPDATE_CHROME_TMP_DIR="$(mktemp --directory)"
+    trap _cleanup_update_chrome_tmp EXIT
+    local tmp_dir="${_UPDATE_CHROME_TMP_DIR}"
+
+    stage_metadata "${UPSTREAM_DIR}" "${tmp_dir}" || return 1
+    stage_ebuilds "${tmp_dir}" "${WIDEVINE_URL}" "${upstream_ebuilds[@]}" ||
+        return 1
+    stage_upstream_manifest "${UPSTREAM_DIR}" "${tmp_dir}" || return 1
+
+    local widevine_manifest_line
+    widevine_manifest_line="$(
+        fetch_widevine_manifest_entry "${WIDEVINE_URL}" "${tmp_dir}"
+    )" || return 1
+
+    local final_manifest="${tmp_dir}/Manifest"
+    build_and_validate_manifest \
+        "${tmp_dir}" \
+        "${tmp_dir}/upstream-deb.Manifest" \
+        "${widevine_manifest_line}" \
+        "${final_manifest}" || return 1
+
+    if overlay_is_up_to_date "${tmp_dir}" "${OVERLAY_DIR}" \
+        "${final_manifest}"; then
+        echo "Google Chrome is already up to date."
+        return 0
+    fi
+
+    apply_staged_updates \
+        "${tmp_dir}" \
+        "${UPSTREAM_DIR}" \
+        "${OVERLAY_DIR}" \
+        "${final_manifest}"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "${@}"
+fi

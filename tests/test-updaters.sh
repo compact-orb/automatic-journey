@@ -964,17 +964,9 @@ EOF
 
 test_reusable_package_update_workflow() {
     local workflow="${REPO_ROOT}/.github/workflows/reusable-package-update.yml"
-    local py_bin=""
-    local candidate
+    local py_bin
 
-    for candidate in python3 /usr/bin/python3; do
-        if command -v "${candidate}" >/dev/null 2>&1 &&
-            "${candidate}" -c 'import yaml' 2>/dev/null; then
-            py_bin="${candidate}"
-            break
-        fi
-    done
-    if [[ -z "${py_bin}" ]]; then
+    if ! py_bin="$(find_yaml_python)"; then
         fail "python3 with PyYAML is required for workflow verification"
     fi
 
@@ -1150,19 +1142,11 @@ EOF
 }
 
 test_validation_tools_action_and_lint() {
-    local py_bin=""
-    local candidate
+    local py_bin
     local work="${TMP_DIR}/lint-action-check"
     local err_out
 
-    for candidate in python3 /usr/bin/python3; do
-        if command -v "${candidate}" >/dev/null 2>&1 &&
-            "${candidate}" -c 'import yaml' 2>/dev/null; then
-            py_bin="${candidate}"
-            break
-        fi
-    done
-    if [[ -z "${py_bin}" ]]; then
+    if ! py_bin="$(find_yaml_python)"; then
         fail "python3 with PyYAML is required for action verification"
     fi
 
@@ -1209,8 +1193,6 @@ EOF
 
     mkdir --parents "${work}/.github/actions/bad-action"
     cp --recursive "${REPO_ROOT}/.github/workflows" "${work}/.github/"
-    sed '/^check_shell_scripts$/,$d' "${REPO_ROOT}/lint.sh" \
-        > "${work}/lint-lib.sh"
     cat << 'EOF' > "${work}/.github/actions/bad-action/action.yml"
 name: Bad Action
 runs:
@@ -1220,13 +1202,12 @@ runs:
       run: sudo apt-get update
 EOF
     if err_out="$(
-        cd "${work}" && bash -euo pipefail -c \
-            'source ./lint-lib.sh && check_workflow_yaml' 2>&1
+        "${py_bin}" "${SCRIPT_DIR}/check-workflow-yaml.py" "${work}" 2>&1
     )"; then
-        fail "check_workflow_yaml accepted composite action missing apt_tokens"
+        fail "check-workflow-yaml.py accepted action missing apt_tokens"
     fi
     assert_contains "${err_out}" "bad-action/action.yml apt-get step missing" \
-        "check_workflow_yaml reports missing apt token in composite action"
+        "check-workflow-yaml.py reports missing apt token in composite action"
 }
 
 test_scripts_help_flag
