@@ -171,11 +171,15 @@ test_net_curl_flags_and_http_rejection() {
 test_net_git_ls_remote_retry() {
     local bin_dir="${TMP_DIR}/bin-net-git"
     local state_file="${TMP_DIR}/git-attempts"
+    local env_log="${TMP_DIR}/git-ls-remote-env.log"
     local out
 
     mkdir --parents "${bin_dir}"
     cat << EOF > "${bin_dir}/git"
 #!/usr/bin/env bash
+printf 'prompt=%s|limit=%s|time=%s\n' \
+    "\${GIT_TERMINAL_PROMPT:-}" "\${GIT_HTTP_LOW_SPEED_LIMIT:-}" \
+    "\${GIT_HTTP_LOW_SPEED_TIME:-}" >> "${env_log}"
 count=0
 if [[ -f "${state_file}" ]]; then
     count="\$(cat "${state_file}")"
@@ -200,6 +204,87 @@ EOF
         "net_git_ls_remote returns mocked ref after retry"
     assert_eq "2" "$(cat "${state_file}")" \
         "net_git_ls_remote retries once before succeeding"
+    assert_contains "$(cat "${env_log}")" "prompt=0|limit=1000|time=30" \
+        "net_git_ls_remote sets prompt and low-speed env vars"
+}
+
+test_net_git_and_net_gh() {
+    local bin_dir="${TMP_DIR}/bin-net-git-gh"
+    local git_env_log="${TMP_DIR}/net-git-env.log"
+    local gh_state="${TMP_DIR}/gh-attempts"
+    local out rc=0
+
+    mkdir --parents "${bin_dir}"
+    cat << EOF > "${bin_dir}/git"
+#!/usr/bin/env bash
+printf 'prompt=%s|limit=%s|time=%s|args=%s\n' \
+    "\${GIT_TERMINAL_PROMPT:-}" "\${GIT_HTTP_LOW_SPEED_LIMIT:-}" \
+    "\${GIT_HTTP_LOW_SPEED_TIME:-}" "\${*}" > "${git_env_log}"
+EOF
+    chmod +x "${bin_dir}/git"
+
+    PATH="${bin_dir}:${PATH}" net_git status --short
+    assert_eq "prompt=0|limit=1000|time=30|args=status --short" \
+        "$(cat "${git_env_log}")" "net_git sets default low-speed limits"
+
+    GIT_HTTP_LOW_SPEED_LIMIT=2048 \
+    GIT_HTTP_LOW_SPEED_TIME=45 \
+    PATH="${bin_dir}:${PATH}" \
+        net_git fetch origin
+    assert_eq "prompt=0|limit=2048|time=45|args=fetch origin" \
+        "$(cat "${git_env_log}")" "net_git honors custom low-speed limits"
+
+    cat << EOF > "${bin_dir}/gh"
+#!/usr/bin/env bash
+set -euo pipefail
+count=0
+if [[ -f "${gh_state}" ]]; then
+    count="\$(cat "${gh_state}")"
+fi
+count=\$(( count + 1 ))
+printf '%s\n' "\${count}" > "${gh_state}"
+if [[ "\${MOCK_GH_MODE:-}" == "hang" ]]; then
+    sleep 5
+    exit 0
+fi
+if (( count < 2 )); then
+    exit 1
+fi
+printf 'gh-ok-%d\n' "\${count}"
+EOF
+    chmod +x "${bin_dir}/gh"
+
+    rm --force "${gh_state}"
+    out="$(
+        NET_GH_RETRIES=3 \
+        NET_GH_TIMEOUT=5 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+            net_gh api repos/example/repo 2>/dev/null
+    )"
+    assert_eq "gh-ok-2" "${out}" "net_gh recovers after transient failure"
+    assert_eq "2" "$(cat "${gh_state}")" "net_gh retries once"
+
+    rm --force "${gh_state}"
+    rc=0
+    NET_GH_RETRIES=1 \
+    NET_GH_TIMEOUT=5 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+        net_gh api repos/example/repo >/dev/null 2>&1 || rc="${?}"
+    assert_eq "1" "${rc}" "net_gh returns exit code when retries exhausted"
+    assert_eq "1" "$(cat "${gh_state}")" \
+        "net_gh stops after NET_GH_RETRIES attempts"
+
+    rm --force "${gh_state}"
+    rc=0
+    MOCK_GH_MODE="hang" \
+    NET_GH_RETRIES=1 \
+    NET_GH_TIMEOUT=1 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+        net_gh api repos/example/repo >/dev/null 2>&1 || rc="${?}"
+    assert_eq "124" "${rc}" "net_gh enforces per-attempt timeout"
 }
 
 test_select_latest_ebuild() {
@@ -403,6 +488,7 @@ test_extract_version
 test_select_latest_ebuild
 test_net_curl_flags_and_http_rejection
 test_net_git_ls_remote_retry
+test_net_git_and_net_gh
 test_net_retry
 test_net_git_retry
 echo "All ebuild-common tests passed."

@@ -51,12 +51,16 @@ jobs:
         if: steps.check-upstream.outputs.should_update == 'true'
         run: |
           source ./.scripts/lib-net.sh
-          net_git_retry clone \
-            --depth=1 \
-            --filter=tree:0 \
-            --no-checkout \
-            https://github.com/gentoo-mirror/gentoo.git \
-            /tmp/gentoo-mirror
+          clone_gentoo_mirror() {
+            rm --force --recursive -- /tmp/gentoo-mirror
+            net_git clone \
+              --depth=1 \
+              --filter=tree:0 \
+              --no-checkout \
+              https://github.com/gentoo-mirror/gentoo.git \
+              /tmp/gentoo-mirror
+          }
+          NET_RETRY_LABEL="git clone" net_retry clone_gentoo_mirror
 
       - name: Verify Upstream PGP Signature
         if: steps.check-upstream.outputs.should_update == 'true'
