@@ -189,78 +189,59 @@ test_chrome_fails_on_missing_maintainer() {
     fi
 }
 
-test_chrome_head_reuse_unchanged_size() {
-    local work="${TMP_DIR}/head-reuse"
+test_chrome_detects_same_size_widevine_drift() {
+    local work="${TMP_DIR}/widevine-same-size-drift"
     local bin_dir="${work}/bin"
     local upstream_dir="${work}/upstream"
     local overlay_dir="${work}/overlay"
     local curl_log="${work}/curl.log"
-    local existing_wv="DIST libwidevinecdm.so 42 BLAKE2B aaaa SHA512 bbbb"
-    local output
+    local before_manifest after_manifest
 
     install_mock_curl "${bin_dir}"
     write_upstream_chrome_fixture "${upstream_dir}" "131.0.0.1"
-    mkdir --parents "${overlay_dir}"
-    printf '%s\n' "${existing_wv}" > "${overlay_dir}/Manifest"
 
-    output="$(
-        CURL_HEAD_CONTENT_LENGTH="42" \
-        CURL_LOG="${curl_log}" \
-        NET_CURL_RETRIES=0 \
-        NET_RETRY_DELAY=0 \
-        PATH="${bin_dir}:${PATH}" \
-            "${SCRIPT_DIR}/update-chrome.sh" \
-            "${upstream_dir}" \
-            "${overlay_dir}" \
-            "https://example.invalid/libwidevinecdm.so"
-    )"
-
-    assert_contains "${output}" \
-        "Reusing existing Manifest entry for libwidevinecdm.so" \
-        "HEAD reuse logs unchanged Widevine size"
-    assert_contains "$(cat "${curl_log}")" \
-        "HEAD https://example.invalid/libwidevinecdm.so" \
-        "HEAD request is sent"
-    assert_not_contains "$(cat "${curl_log}")" \
-        "GET https://example.invalid/libwidevinecdm.so" \
-        "HEAD reuse skips GET download"
-    assert_contains "$(cat "${overlay_dir}/Manifest")" "${existing_wv}" \
-        "HEAD reuse preserves existing Widevine Manifest entry"
-}
-
-test_chrome_head_redownload_on_size_change() {
-    local work="${TMP_DIR}/head-redownload"
-    local bin_dir="${work}/bin"
-    local upstream_dir="${work}/upstream"
-    local overlay_dir="${work}/overlay"
-    local curl_log="${work}/curl.log"
-
-    install_mock_curl "${bin_dir}"
-    write_upstream_chrome_fixture "${upstream_dir}" "131.0.0.2"
-    mkdir --parents "${overlay_dir}"
-    printf 'DIST libwidevinecdm.so 42 BLAKE2B aaaa SHA512 bbbb\n' \
-        > "${overlay_dir}/Manifest"
-
-    CURL_HEAD_CONTENT_LENGTH="999" \
     CURL_LOG="${curl_log}" \
-    CURL_STATIC_BODY="updated-widevine-bytes" \
+    CURL_STATIC_BODY="widevine-binary-v1" \
     NET_CURL_RETRIES=0 \
     NET_RETRY_DELAY=0 \
     PATH="${bin_dir}:${PATH}" \
         "${SCRIPT_DIR}/update-chrome.sh" \
         "${upstream_dir}" \
         "${overlay_dir}" \
-        "https://example.invalid/libwidevinecdm.so" >/dev/null
+        "https://example.invalid/libwidevinecdm.so" >/dev/null 2>&1
 
-    assert_contains "$(cat "${curl_log}")" \
+    before_manifest="$(cat "${overlay_dir}/Manifest")"
+    : > "${curl_log}"
+
+    # Same byte length as widevine-binary-v1, unchanged Chrome ebuild
+    CURL_LOG="${curl_log}" \
+    CURL_STATIC_BODY="widevine-binary-v2" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+        "${SCRIPT_DIR}/update-chrome.sh" \
+        "${upstream_dir}" \
+        "${overlay_dir}" \
+        "https://example.invalid/libwidevinecdm.so" >/dev/null 2>&1
+
+    after_manifest="$(cat "${overlay_dir}/Manifest")"
+    assert_not_contains "$(cat "${curl_log}")" \
         "HEAD https://example.invalid/libwidevinecdm.so" \
-        "size change probes with HEAD first"
+        "update-chrome.sh does not use HEAD Content-Length shortcut"
     assert_contains "$(cat "${curl_log}")" \
         "GET https://example.invalid/libwidevinecdm.so" \
-        "size change triggers GET download"
-    assert_not_contains "$(cat "${overlay_dir}/Manifest")" \
-        "BLAKE2B aaaa SHA512 bbbb" \
-        "size change replaces stale Widevine Manifest entry"
+        "update-chrome.sh always downloads libwidevinecdm.so to hash"
+    if [[ "${before_manifest}" == "${after_manifest}" ]]; then
+        fail "same-size Widevine binary drift must update Manifest"
+    fi
+
+    local expected_wv
+    printf '%s\n' "widevine-binary-v2" > "${work}/expected-wv.so"
+    expected_wv="$(
+        expected_dist_line "${work}/expected-wv.so" "libwidevinecdm.so"
+    )"
+    assert_contains "${after_manifest}" "${expected_wv}" \
+        "Manifest records updated hashes for same-size Widevine binary"
 }
 
 test_chrome_prunes_obsolete_ebuilds() {
@@ -305,10 +286,16 @@ setup_check_chrome_upstream_work() {
     local chrome_dir="${repo_dir}/www-client/google-chrome"
 
     mkdir --parents "${bin_dir}"
+    install_mock_curl "${bin_dir}"
     init_test_repo_with_origin "${repo_dir}" "${origin_dir}"
+
+    printf '%s\n' "widevine-binary-v1" > "${work}/wv.so"
+    local wv_line
+    wv_line="$(expected_dist_line "${work}/wv.so" "libwidevinecdm.so")"
 
     mkdir --parents "${chrome_dir}"
     printf 'EAPI=8\n' > "${chrome_dir}/google-chrome-130.0.0.1.ebuild"
+    printf '%s\n' "${wv_line}" > "${chrome_dir}/Manifest"
     git -C "${repo_dir}" add --all
     git -C "${repo_dir}" commit --message="initial" --quiet
     git -C "${repo_dir}" push --quiet origin main
@@ -316,6 +303,7 @@ setup_check_chrome_upstream_work() {
     git -C "${repo_dir}" checkout --quiet -b "auto-update/google-chrome"
     rm --force "${chrome_dir}/google-chrome-130.0.0.1.ebuild"
     printf 'EAPI=8\n' > "${chrome_dir}/google-chrome-131.0.0.1.ebuild"
+    printf '%s\n' "${wv_line}" > "${chrome_dir}/Manifest"
     git -C "${repo_dir}" add --all
     git -C "${repo_dir}" commit --message="pr bump" --quiet
     git -C "${repo_dir}" push --quiet origin "auto-update/google-chrome"
@@ -404,37 +392,81 @@ test_check_chrome_upstream_matching_and_updates() {
 
     setup_check_chrome_upstream_work "${work}"
 
-    # 1. Scheduled run matching local ebuilds skips update
+    # 1. Scheduled run matching local ebuilds and Widevine skips update
     : > "${gh_out}"
     output="$(
         cd "${repo_dir}"
+        CURL_STATIC_BODY="widevine-binary-v1" \
         GH_LOG="${gh_log}" \
         GITHUB_EVENT_NAME="schedule" \
         GITHUB_OUTPUT="${gh_out}" \
         MOCK_GH_OUT="google-chrome-130.0.0.1.ebuild" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
         PATH="${bin_dir}:${PATH}" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
             "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
     )"
     assert_eq "should_update=false" "$(cat "${gh_out}")" \
-        "matching local ebuild emits should_update=false"
+        "matching local ebuild and Widevine emits should_update=false"
 
-    # 2. Scheduled run matching open PR branch skips update
+    # 2. Scheduled run with matching ebuilds but same-size Widevine drift
     : > "${gh_out}"
     output="$(
         cd "${repo_dir}"
+        CURL_STATIC_BODY="widevine-binary-v2" \
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        MOCK_GH_OUT="google-chrome-130.0.0.1.ebuild" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "same-size Widevine drift emits should_update=true"
+
+    # 3. Scheduled run matching open PR branch and Widevine skips update
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        CURL_STATIC_BODY="widevine-binary-v1" \
         GH_LOG="${gh_log}" \
         GITHUB_EVENT_NAME="schedule" \
         GITHUB_OUTPUT="${gh_out}" \
         MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
         PATH="${bin_dir}:${PATH}" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
             "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
     )"
     assert_eq "should_update=false" "$(cat "${gh_out}")" \
-        "matching PR branch emits should_update=false"
+        "matching PR branch and Widevine emits should_update=false"
     assert_contains "${output}" "origin/auto-update/google-chrome" \
         "PR branch match logs branch name"
 
-    # 3. Scheduled run with newer upstream triggers update
+    # 4. Scheduled run matching PR branch but drifted Widevine triggers update
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        CURL_STATIC_BODY="widevine-binary-v2" \
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "PR branch with drifted Widevine emits should_update=true"
+
+    # 5. Scheduled run with newer upstream triggers update
     : > "${gh_out}"
     output="$(
         cd "${repo_dir}"
@@ -509,6 +541,10 @@ if [[ "\${1:-}" == "verify-commit" ]]; then
 fi
 if [[ "\${1:-}" == "clone" ]]; then
     printf 'clone %s\n' "\${*}" >> "\${GIT_LOG}"
+fi
+if [[ "\${MOCK_FETCH_FAIL:-0}" == "1" && "\${*}" == *"--stdin"* ]]; then
+    printf 'fetch-fail %s\n' "\${*}" >> "\${GIT_LOG}"
+    exit 128
 fi
 exec "${REAL_GIT}" "\${@}"
 EOF
@@ -653,6 +689,42 @@ test_fetch_chrome_tree_api_fallback() {
     fi
 }
 
+test_fetch_chrome_tree_fetch_fallback() {
+    local work="${TMP_DIR}/fetch-chrome-oid-fallback"
+    local origin_dir="${work}/origin.git"
+    local mirror_dir="${work}/gentoo-mirror"
+    local bin_dir="${work}/bin"
+    local git_log="${work}/git.log"
+    local extracted="${mirror_dir}/www-client/google-chrome"
+    local output
+
+    setup_fetch_chrome_tree_work "${work}"
+    clone_partial_chrome_mirror "${origin_dir}" "${mirror_dir}"
+    : > "${git_log}"
+
+    output="$(
+        GENTOO_MIRROR_URL="file://${origin_dir}" \
+        GH_MODE="ok" \
+        GIT_LOG="${git_log}" \
+        MOCK_FETCH_FAIL=1 \
+        NET_GIT_RETRIES=2 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+            "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" 2>&1
+    )"
+    assert_contains "${output}" "Tree OID fetch failed" \
+        "failed tree OID fetch logs fallback warning"
+    assert_eq "2" "$(grep --count '^fetch-fail ' "${git_log}")" \
+        "tree OID fetch retries before falling back"
+    assert_contains "$(cat "${git_log}")" "--sparse" \
+        "failed tree OID fetch falls back to sparse clone"
+    assert_contains "$(cat "${git_log}")" "verify-commit HEAD" \
+        "sparse fallback verifies commit signature"
+    if [[ ! -f "${extracted}/google-chrome-130.0.0.1.ebuild" ]]; then
+        fail "fetch fallback did not check out chrome ebuild"
+    fi
+}
+
 test_update_chrome_workflow() {
     local workflow="${REPO_ROOT}/.github/workflows/update-chrome.yml"
     local py_bin=""
@@ -676,25 +748,58 @@ import yaml
 
 path = Path(sys.argv[1])
 data = yaml.safe_load(path.read_text(encoding="utf-8"))
-steps = {s["name"]: s for s in data["jobs"]["update-chrome"]["steps"]}
+jobs = data["jobs"]
+assert set(jobs.keys()) == {"update", "open-pr"}
 
-check_up = steps["Check Upstream Chrome Ebuilds"]
+update_job = jobs["update"]
+assert update_job["permissions"] == {"contents": "read"}
+assert update_job["timeout-minutes"] == 20
+assert update_job["outputs"]["has-changes"] == (
+    "${{ steps.check-changes.outputs.has-changes }}"
+)
+u_steps = {s["name"]: s for s in update_job["steps"]}
+
+check_up = u_steps["Check Upstream Chrome Ebuilds"]
 assert check_up["run"].strip() == "./.scripts/check-chrome-upstream.sh"
 
-fetch_tree = steps["Fetch Verified Chrome Tree"]
+clone_step = u_steps["Clone gentoo-mirror/gentoo Commit"]
+assert "net_git_retry clone" in clone_step["run"]
+
+fetch_tree = u_steps["Fetch Verified Chrome Tree"]
 assert fetch_tree["run"].strip() == "./.scripts/fetch-chrome-tree.sh"
 
-check_chg = steps["Check for Changes"]
+check_chg = u_steps["Check for Changes"]
 assert check_chg["id"] == "check-changes"
 assert "git status --porcelain -- www-client/google-chrome" in check_chg["run"]
-assert "has_changes=true" in check_chg["run"]
-assert "has_changes=false" in check_chg["run"]
+assert "has-changes=true" in check_chg["run"]
+assert "has-changes=false" in check_chg["run"]
 
-val_step = steps["Validate Changes"]
-assert val_step["if"] == "steps.check-changes.outputs.has_changes == 'true'"
+val_step = u_steps["Validate Changes"]
+assert val_step["if"] == "steps.check-changes.outputs.has-changes == 'true'"
 
-pr_step = steps["Open Pull Request"]
-assert pr_step["if"] == "steps.check-changes.outputs.has_changes == 'true'"
+upload_step = u_steps["Upload Updated Package"]
+assert upload_step["if"] == "steps.check-changes.outputs.has-changes == 'true'"
+assert upload_step["uses"] == "actions/upload-artifact@v4"
+
+pr_job = jobs["open-pr"]
+assert pr_job["needs"] == "update"
+assert pr_job["if"] == "needs.update.outputs.has-changes == 'true'"
+assert pr_job["timeout-minutes"] == 10
+assert pr_job["permissions"] == {
+    "contents": "write",
+    "pull-requests": "write",
+}
+p_steps = {s["name"]: s for s in pr_job["steps"]}
+assert p_steps["Checkout Repository"]["uses"] == "actions/checkout@v7"
+assert p_steps["Download Updated Package"]["uses"] == (
+    "actions/download-artifact@v4"
+)
+restore_run = p_steps["Restore Updated Package"]["run"]
+assert "-type l" in restore_run
+assert "Artifact directory is empty" in restore_run
+pr_run = p_steps["Open Pull Request"]["run"]
+assert "./.scripts/github-pr.sh" in pr_run
+assert "www-client/google-chrome: update from gentoo-mirror" in pr_run
 EOF
 }
 
@@ -702,12 +807,12 @@ test_chrome_rejects_http_widevine_url
 test_chrome_offline_render_and_rewrites
 test_chrome_idempotent_rerun
 test_chrome_fails_on_missing_maintainer
-test_chrome_head_reuse_unchanged_size
-test_chrome_head_redownload_on_size_change
+test_chrome_detects_same_size_widevine_drift
 test_chrome_prunes_obsolete_ebuilds
 test_check_chrome_upstream_manual_and_fallbacks
 test_check_chrome_upstream_matching_and_updates
 test_fetch_chrome_tree_verified_and_fail_closed
 test_fetch_chrome_tree_api_fallback
+test_fetch_chrome_tree_fetch_fallback
 test_update_chrome_workflow
 echo "All update-chrome tests passed."

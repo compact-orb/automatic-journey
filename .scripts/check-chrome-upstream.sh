@@ -5,6 +5,13 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# shellcheck source=.scripts/ebuild-common.sh
+source "${SCRIPT_DIR}/ebuild-common.sh"
+
+DEFAULT_WV_URL="https://lively-flower-f91a.compact-orb.workers.dev"
+DEFAULT_WV_URL+="/local/libwidevinecdm.so"
+WIDEVINE_URL="${WIDEVINE_URL:-${DEFAULT_WV_URL}}"
+
 usage() {
     cat << 'EOF'
 Usage: check-chrome-upstream.sh [options]
@@ -77,9 +84,54 @@ local_ebuilds="$(
     done | LC_ALL=C sort
 )"
 
+widevine_is_up_to_date() {
+    local recorded_line="${1}"
+    local tmp_dir=""
+    local current_line=""
+
+    if [[ -z "${recorded_line}" ]]; then
+        return 1
+    fi
+
+    if [[ "${WIDEVINE_URL}" != https://* ]]; then
+        printf 'Warning: WIDEVINE_URL must use https://; ' >&2
+        printf 'falling back to full sync.\n' >&2
+        return 1
+    fi
+
+    tmp_dir="$(mktemp --directory)"
+    if ! current_line="$(
+        dist_manifest_entry "${WIDEVINE_URL}" \
+            "${tmp_dir}/libwidevinecdm.so" \
+            "libwidevinecdm.so"
+    )"; then
+        rm --force --recursive "${tmp_dir}"
+        printf 'Warning: Failed to fetch %s; ' "${WIDEVINE_URL}" >&2
+        printf 'falling back to full sync.\n' >&2
+        return 1
+    fi
+    rm --force --recursive "${tmp_dir}"
+
+    [[ "${current_line}" == "${recorded_line}" ]]
+}
+
 if [[ "${upstream_ebuilds}" == "${local_ebuilds}" ]]; then
-    echo "Chrome ebuilds are up to date; skipping clone and update."
-    emit_should_update "false"
+    local_wv_line=""
+    if [[ -f "www-client/google-chrome/Manifest" ]]; then
+        local_wv_line="$(
+            grep --extended-regexp '^DIST libwidevinecdm\.so ' \
+                "www-client/google-chrome/Manifest" |
+                head --lines=1 || true
+        )"
+    fi
+    if widevine_is_up_to_date "${local_wv_line}"; then
+        printf 'Chrome ebuilds and Widevine are up to date; '
+        printf 'skipping clone and update.\n'
+        emit_should_update "false"
+    else
+        echo "Widevine checksum changed; proceeding with full sync."
+        emit_should_update "true"
+    fi
 else
     # shellcheck source=.scripts/lib-pr-branch.sh
     source "${SCRIPT_DIR}/lib-pr-branch.sh"
@@ -92,9 +144,24 @@ else
     )"
     if [[ -n "${pr_ebuilds}" && "${upstream_ebuilds}" == "${pr_ebuilds}" ]];
     then
-        printf 'Chrome ebuilds are already up to date on '
-        printf 'origin/auto-update/google-chrome; skipping clone and update.\n'
-        emit_should_update "false"
+        pr_ref="refs/remotes/origin/auto-update/google-chrome"
+        pr_wv_line="$(
+            pr_branch_git show \
+                "${pr_ref}:www-client/google-chrome/Manifest" 2>/dev/null |
+                grep --extended-regexp '^DIST libwidevinecdm\.so ' |
+                head --lines=1 || true
+        )"
+        if widevine_is_up_to_date "${pr_wv_line}"; then
+            printf 'Chrome ebuilds and Widevine are already up to date on '
+            printf 'origin/auto-update/google-chrome; '
+            printf 'skipping clone and update.\n'
+            emit_should_update "false"
+        else
+            printf 'Widevine checksum changed relative to '
+            printf 'origin/auto-update/google-chrome; '
+            printf 'proceeding with full sync.\n'
+            emit_should_update "true"
+        fi
     else
         echo "Upstream Chrome ebuild list changed; proceeding with full sync."
         emit_should_update "true"
