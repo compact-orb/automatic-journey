@@ -13,6 +13,42 @@ source "${SCRIPT_DIR}/ebuild-common.sh"
 # shellcheck source=.scripts/lib-pr-branch.sh
 source "${SCRIPT_DIR}/lib-pr-branch.sh"
 
+usage() {
+    cat << 'EOF'
+Usage: update-mcpelauncher.sh [options] [target] [tag]
+
+Update Minecraft Bedrock Launcher ebuilds from upstream qt6 tags.
+
+Options:
+  --help, -h  Show this help message
+
+Arguments:
+  target  all, mcpelauncher, or mcpelauncher-ui-qt (default: all)
+  tag     Specific upstream qt6 tag (default: latest v*-qt6 tag)
+EOF
+}
+
+while (( ${#} > 0 )); do
+    case "${1}" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            echo "Error: Unknown option: ${1}" >&2
+            usage >&2
+            exit 1
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
 TARGET_PKG="${1:-all}"
 TARGET_TAG="${2:-}"
 
@@ -62,7 +98,8 @@ update_pkg() {
     if [[ -n "${PR_BRANCH:-}" ]] && pr_branch_has_ebuild_version \
         "${REPO_ROOT}" "${PR_BRANCH}" "games-util/${pkg_name}" \
         "${pkg_name}" "${ver}"; then
-        echo "${pkg_name} is already up to date on origin/${PR_BRANCH#origin/} (${ver})."
+        printf '%s is already up to date on origin/%s (%s).\n' \
+            "${pkg_name}" "${PR_BRANCH#origin/}" "${ver}"
         return 0
     fi
 

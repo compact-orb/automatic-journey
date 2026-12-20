@@ -14,6 +14,41 @@ source "${SCRIPT_DIR}/ebuild-common.sh"
 # shellcheck source=.scripts/lib-pr-branch.sh
 source "${SCRIPT_DIR}/lib-pr-branch.sh"
 
+usage() {
+    cat << 'EOF'
+Usage: update-windscribe.sh [options] [version]
+
+Update the Windscribe ebuild and Manifest in the overlay.
+
+Options:
+  --help, -h  Show this help message
+
+Arguments:
+  version  Target release version or v-tag (default: latest GitHub release)
+EOF
+}
+
+while (( ${#} > 0 )); do
+    case "${1}" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            echo "Error: Unknown option: ${1}" >&2
+            usage >&2
+            exit 1
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
 # 1. Determine target version
 TARGET_VER="${1:-}"
 
@@ -64,7 +99,8 @@ fi
 if [[ -n "${PR_BRANCH:-}" ]] && pr_branch_has_ebuild_version \
     "${REPO_ROOT}" "${PR_BRANCH}" "net-vpn/windscribe-bin" \
     "windscribe-bin" "${TARGET_VER}"; then
-    echo "Windscribe is already up to date on origin/${PR_BRANCH#origin/} (${TARGET_VER})."
+    printf 'Windscribe is already up to date on origin/%s (%s).\n' \
+        "${PR_BRANCH#origin/}" "${TARGET_VER}"
     exit 0
 fi
 template_ebuild="${existing_ebuilds[0]}"
