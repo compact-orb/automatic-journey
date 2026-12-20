@@ -9,10 +9,7 @@ _pr_branch_normalize() {
     printf '%s\n' "${branch}"
 }
 
-_pr_branch_git() {
-    local repo_root="${1}"
-    shift
-
+pr_branch_git() {
     if [[ -n "${GH_TOKEN:-}" ]]; then
         local server_url="${GITHUB_SERVER_URL:-https://github.com}"
         server_url="${server_url%/}"
@@ -25,9 +22,9 @@ _pr_branch_git() {
         GIT_CONFIG_COUNT=1 \
         GIT_CONFIG_KEY_0="http.${server_url}/.extraheader" \
         GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic_auth}" \
-            git -C "${repo_root}" "${@}"
+            git "${@}"
     else
-        LC_ALL=C GIT_TERMINAL_PROMPT=0 git -C "${repo_root}" "${@}"
+        LC_ALL=C GIT_TERMINAL_PROMPT=0 git "${@}"
     fi
 }
 
@@ -54,10 +51,10 @@ pr_branch_fetch() {
 
     remote_ref="refs/remotes/origin/${pr_branch}"
     fetch_err="$(
-        _pr_branch_git "${repo_root}" fetch \
+        pr_branch_git -C "${repo_root}" fetch \
             --depth=1 \
-            --no-tags \
             --filter=blob:none \
+            --no-tags \
             --quiet \
             origin \
             "+refs/heads/${pr_branch}:${remote_ref}" 2>&1

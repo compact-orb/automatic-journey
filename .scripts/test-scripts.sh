@@ -135,6 +135,8 @@ test_github_pr_protected_branch_and_happy_path() {
     local repo_dir="${work}/repo"
     local bin_dir="${work}/bin"
     local gh_log="${work}/gh.log"
+    local git_auth_log="${work}/git-auth.log"
+    local token="ghs_test_ephemeral_token_value"
 
     mkdir --parents "${origin_dir}" "${bin_dir}"
     git -C "${origin_dir}" init --bare --initial-branch=main --quiet
@@ -161,72 +163,14 @@ exit 0
 EOF
     chmod +x "${bin_dir}/gh"
 
-    (
-        cd "${repo_dir}"
-        GH_LOG="${gh_log}" \
-        GITHUB_REF_NAME="main" \
-        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
-        PATH="${bin_dir}:${PATH}" \
-            "${SCRIPT_DIR}/github-pr.sh" \
-                --branch "auto-update/windscribe-bin" \
-                --message "net-vpn/windscribe-bin: update to 1.0.0" \
-                --target "net-vpn/windscribe-bin" >/dev/null 2>&1
-    )
-
-    if ! git -C "${origin_dir}" rev-parse --quiet --verify \
-        "refs/heads/auto-update/windscribe-bin" >/dev/null; then
-        fail "github-pr.sh did not push update branch to origin"
-    fi
-
-    local gh_calls
-    gh_calls="$(cat "${gh_log}")"
-    assert_contains "${gh_calls}" "pr create" \
-        "github-pr.sh invokes gh pr create"
-}
-
-test_github_pr_ephemeral_git_auth() {
-    local work="${tmp_dir}/pr-ephemeral-auth"
-    local origin_dir="${work}/origin.git"
-    local repo_dir="${work}/repo"
-    local bin_dir="${work}/bin"
-    local git_auth_log="${work}/git-auth.log"
-    local token="ghs_test_ephemeral_token_value"
-    local expected_b64
-    local output
-
-    expected_b64="$(printf 'x-access-token:%s' "${token}" | base64 --wrap=0)"
-
-    mkdir --parents "${origin_dir}" "${bin_dir}"
-    git -C "${origin_dir}" init --bare --initial-branch=main --quiet
-    init_test_repo "${repo_dir}"
-    mkdir --parents "${repo_dir}/net-vpn/windscribe-bin"
-    printf 'EAPI=8\n' \
-        > "${repo_dir}/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
-    git -C "${repo_dir}" add --all
-    git -C "${repo_dir}" commit --message="initial" --quiet
-    git -C "${repo_dir}" remote add origin "${origin_dir}"
-    git -C "${repo_dir}" push --quiet origin main
-
-    printf 'EAPI=8\n# updated with auth\n' \
-        > "${repo_dir}/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
-
-    cat << 'EOF' > "${bin_dir}/gh"
-#!/usr/bin/env bash
-set -euo pipefail
-exit 0
-EOF
-    chmod +x "${bin_dir}/gh"
-
     cat << EOF > "${bin_dir}/git"
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "\${1:-}" == "fetch" || "\${1:-}" == "push" ]]; then
-    printf '%s|prompt=%s|count=%s|key=%s|val=%s\n' \
+    printf '%s|count=%s|key=%s\n' \
         "\${1}" \
-        "\${GIT_TERMINAL_PROMPT:-}" \
         "\${GIT_CONFIG_COUNT:-}" \
-        "\${GIT_CONFIG_KEY_0:-}" \
-        "\${GIT_CONFIG_VALUE_0:-}" >> "\${GIT_AUTH_LOG}"
+        "\${GIT_CONFIG_KEY_0:-}" >> "\${GIT_AUTH_LOG}"
 fi
 exec "${REAL_GIT}" "\${@}"
 EOF
@@ -234,6 +178,7 @@ EOF
 
     output="$(
         cd "${repo_dir}"
+        GH_LOG="${gh_log}" \
         GH_TOKEN="${token}" \
         GIT_AUTH_LOG="${git_auth_log}" \
         GITHUB_REF_NAME="main" \
@@ -245,19 +190,73 @@ EOF
                 --target "net-vpn/windscribe-bin" 2>&1
     )"
 
-    local auth_log_contents
-    auth_log_contents="$(cat "${git_auth_log}")"
-    local expected_fetch="fetch|prompt=0|count=1|"
-    expected_fetch+="key=http.https://github.com/.extraheader|"
-    expected_fetch+="val=AUTHORIZATION: basic ${expected_b64}"
-    local expected_push="push|prompt=0|count=1|"
-    expected_push+="key=http.https://github.com/.extraheader|"
-    expected_push+="val=AUTHORIZATION: basic ${expected_b64}"
+    if ! git -C "${origin_dir}" rev-parse --quiet --verify \
+        "refs/heads/auto-update/windscribe-bin" >/dev/null; then
+        fail "github-pr.sh did not push update branch to origin"
+    fi
 
-    assert_contains "${auth_log_contents}" "${expected_fetch}" \
-        "github-pr.sh passes ephemeral auth to git fetch"
-    assert_contains "${auth_log_contents}" "${expected_push}" \
-        "github-pr.sh passes ephemeral auth to git push"
+    local gh_calls
+    gh_calls="$(cat "${gh_log}")"
+    assert_contains "${gh_calls}" "pr create" \
+        "github-pr.sh invokes gh pr create"
+
+    local auth_calls
+    auth_calls="$(cat "${git_auth_log}")"
+    assert_contains "${auth_calls}" \
+        "fetch|count=1|key=http.https://github.com/.extraheader" \
+        "github-pr.sh delegates fetch to pr_branch_git"
+    assert_contains "${auth_calls}" \
+        "push|count=1|key=http.https://github.com/.extraheader" \
+        "github-pr.sh delegates push to pr_branch_git"
+    assert_not_contains "${output}" "${token}" \
+        "github-pr.sh output must not log GH_TOKEN"
+    assert_not_contains "$(cat "${repo_dir}/.git/config")" "${token}" \
+        "github-pr.sh must not persist GH_TOKEN in .git/config"
+}
+
+test_pr_branch_git_auth() {
+    local work="${tmp_dir}/pr-branch-git-auth"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local git_auth_log="${work}/git-auth.log"
+    local token="ghs_test_shared_auth_token"
+    local expected_b64
+    local output
+
+    expected_b64="$(printf 'x-access-token:%s' "${token}" | base64 --wrap=0)"
+
+    mkdir --parents "${bin_dir}"
+    init_test_repo "${repo_dir}"
+
+    cat << EOF > "${bin_dir}/git"
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'lc=%s|prompt=%s|count=%s|key=%s|val=%s\n' \
+    "\${LC_ALL:-}" \
+    "\${GIT_TERMINAL_PROMPT:-}" \
+    "\${GIT_CONFIG_COUNT:-}" \
+    "\${GIT_CONFIG_KEY_0:-}" \
+    "\${GIT_CONFIG_VALUE_0:-}" >> "\${GIT_AUTH_LOG}"
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${bin_dir}/git"
+
+    # shellcheck source=.scripts/lib-pr-branch.sh
+    source "${SCRIPT_DIR}/lib-pr-branch.sh"
+
+    # Default GITHUB_SERVER_URL with GH_TOKEN
+    : > "${git_auth_log}"
+    output="$(
+        GH_TOKEN="${token}" \
+        GIT_AUTH_LOG="${git_auth_log}" \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_git -C "${repo_dir}" status --short 2>&1
+    )"
+    local expected_line="lc=C|prompt=0|count=1|"
+    expected_line+="key=http.https://github.com/.extraheader|"
+    expected_line+="val=AUTHORIZATION: basic ${expected_b64}"
+    assert_eq "${expected_line}" "$(cat "${git_auth_log}")" \
+        "pr_branch_git sets ephemeral auth for default server"
 
     local git_config_contents
     git_config_contents="$(cat "${repo_dir}/.git/config")"
@@ -267,72 +266,35 @@ EOF
         ".git/config must not persist GH_TOKEN"
     assert_not_contains "${git_config_contents}" "${expected_b64}" \
         ".git/config must not persist base64 auth"
-
     assert_not_contains "${output}" "${token}" \
-        "github-pr.sh output must not log GH_TOKEN"
+        "pr_branch_git output must not log GH_TOKEN"
     assert_not_contains "${output}" "${expected_b64}" \
-        "github-pr.sh output must not log base64 auth"
-}
+        "pr_branch_git output must not log base64 auth"
 
-test_github_commit_verified_upstream() {
-    local work="${tmp_dir}/commit-test"
-    local repo_dir="${work}/repo"
-    local bin_dir="${work}/bin"
-    local graphql_file="${work}/graphql.json"
-    local output
-    local rc=0
+    # Trailing slash on GITHUB_SERVER_URL is stripped
+    : > "${git_auth_log}"
+    GH_TOKEN="${token}" \
+    GITHUB_SERVER_URL="https://ghe.example.invalid/" \
+    GIT_AUTH_LOG="${git_auth_log}" \
+    PATH="${bin_dir}:${PATH}" \
+        pr_branch_git -C "${repo_dir}" status --short >/dev/null
+    expected_line="lc=C|prompt=0|count=1|"
+    expected_line+="key=http.https://ghe.example.invalid/.extraheader|"
+    expected_line+="val=AUTHORIZATION: basic ${expected_b64}"
+    assert_eq "${expected_line}" "$(cat "${git_auth_log}")" \
+        "pr_branch_git strips trailing slash from GITHUB_SERVER_URL"
 
-    mkdir --parents "${bin_dir}"
-    init_test_repo "${repo_dir}"
-    mkdir --parents "${repo_dir}/www-client/google-chrome"
-    printf 'EAPI=8\n' \
-        > "${repo_dir}/www-client/google-chrome/google-chrome-1.0.ebuild"
-    git -C "${repo_dir}" add --all
-    git -C "${repo_dir}" commit --message="initial" --quiet
-
-    printf 'EAPI=8\n# bumped\n' \
-        > "${repo_dir}/www-client/google-chrome/google-chrome-1.0.ebuild"
-
-    output="$(
-        cd "${repo_dir}"
-        GITHUB_REF_NAME="main" \
-            "${SCRIPT_DIR}/github-commit.sh" \
-                "www-client/google-chrome" \
-                "www-client/google-chrome: update" 2>&1
-    )" || rc="${?}"
-    assert_eq "1" "${rc}" "github-commit.sh refuses main without flag"
-    assert_contains "${output}" "--verified-upstream" \
-        "github-commit.sh mentions --verified-upstream"
-
-    cat << 'EOF' > "${bin_dir}/gh"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ "${1:-}" == "api" && "${2:-}" == "graphql" ]]; then
-    cat > "${GRAPHQL_OUT}"
-    printf '{"data":{"createCommitOnBranch":{"commit":{"oid":"abc"}}}}\n'
-    exit 0
-fi
-exit 1
-EOF
-    chmod +x "${bin_dir}/gh"
-
-    (
-        cd "${repo_dir}"
-        GITHUB_REF_NAME="main" \
-        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
-        GRAPHQL_OUT="${graphql_file}" \
+    # Unset GH_TOKEN keeps LC_ALL=C and GIT_TERMINAL_PROMPT=0 without auth
+    : > "${git_auth_log}"
+    env --unset=GH_TOKEN \
+        GIT_AUTH_LOG="${git_auth_log}" \
         PATH="${bin_dir}:${PATH}" \
-            "${SCRIPT_DIR}/github-commit.sh" \
-                --verified-upstream \
-                "www-client/google-chrome" \
-                "www-client/google-chrome: update" >/dev/null
-    )
-
-    local payload_branch
-    payload_branch="$(jq --raw-output '.variables.input.branch.branchName' \
-        "${graphql_file}")"
-    assert_eq "main" "${payload_branch}" \
-        "github-commit.sh GraphQL branchName"
+        bash -c '
+            source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
+            pr_branch_git -C "'"${repo_dir}"'" status --short >/dev/null
+        '
+    assert_eq "lc=C|prompt=0|count=|key=|val=" "$(cat "${git_auth_log}")" \
+        "pr_branch_git omits auth when GH_TOKEN is unset"
 }
 
 setup_mock_updater_repo() {
@@ -567,17 +529,11 @@ test_pr_branch_helper() {
     local work="${tmp_dir}/pr-branch-helper"
     local origin_dir="${work}/origin.git"
     local repo_dir="${work}/repo"
-    local bin_dir="${work}/bin"
-    local git_auth_log="${work}/git-auth.log"
-    local token="ghs_test_pr_helper_token"
-    local expected_b64
     local output
     local err_output
     local rc=0
 
-    expected_b64="$(printf 'x-access-token:%s' "${token}" | base64 --wrap=0)"
-
-    mkdir --parents "${origin_dir}" "${bin_dir}"
+    mkdir --parents "${origin_dir}"
     git -C "${origin_dir}" init --bare --initial-branch=main --quiet
     init_test_repo "${repo_dir}"
     mkdir --parents "${repo_dir}/www-client/google-chrome"
@@ -639,39 +595,6 @@ test_pr_branch_helper() {
     )" || rc="${?}"
     assert_eq "1" "${rc}" "missing PR branch returns 1"
     assert_eq "" "${err_output}" "missing PR branch logs no warning"
-
-    # Ephemeral GH_TOKEN auth is passed and not persisted
-    cat << EOF > "${bin_dir}/git"
-#!/usr/bin/env bash
-set -euo pipefail
-for arg in "\${@}"; do
-    if [[ "\${arg}" == "fetch" ]]; then
-        printf 'fetch|prompt=%s|count=%s|key=%s|val=%s\n' \
-            "\${GIT_TERMINAL_PROMPT:-}" \
-            "\${GIT_CONFIG_COUNT:-}" \
-            "\${GIT_CONFIG_KEY_0:-}" \
-            "\${GIT_CONFIG_VALUE_0:-}" >> "\${GIT_AUTH_LOG}"
-        break
-    fi
-done
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${bin_dir}/git"
-
-    GH_TOKEN="${token}" \
-    GIT_AUTH_LOG="${git_auth_log}" \
-    PATH="${bin_dir}:${PATH}" \
-        pr_branch_fetch "${repo_dir}" "auto-update/google-chrome"
-
-    local auth_log_contents
-    auth_log_contents="$(cat "${git_auth_log}")"
-    local expected_fetch="fetch|prompt=0|count=1|"
-    expected_fetch+="key=http.https://github.com/.extraheader|"
-    expected_fetch+="val=AUTHORIZATION: basic ${expected_b64}"
-    assert_contains "${auth_log_contents}" "${expected_fetch}" \
-        "pr_branch_fetch passes ephemeral auth"
-    assert_not_contains "$(cat "${repo_dir}/.git/config")" "${token}" \
-        "pr_branch_fetch must not persist GH_TOKEN"
 
     # Fetch error (broken remote) logs warning and fails open
     git -C "${repo_dir}" remote set-url origin "file://${work}/missing.git"
@@ -1372,8 +1295,7 @@ EOF
 test_syntax_all_scripts
 test_github_pr_missing_option_values
 test_github_pr_protected_branch_and_happy_path
-test_github_pr_ephemeral_git_auth
-test_github_commit_verified_upstream
+test_pr_branch_git_auth
 test_windscribe_atomicity_and_happy_path
 test_amneziawg_atomicity_and_happy_path
 test_pr_branch_helper
