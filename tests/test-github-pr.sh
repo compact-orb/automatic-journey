@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline unit tests for github-pr.sh and github-commit.sh.
+# Offline unit tests for github-pr.sh.
 
 set -euo pipefail
 
@@ -306,66 +306,6 @@ EOF
         "github-pr.sh output must not log base64 auth"
 }
 
-test_github_commit_verified_upstream() {
-    local work="${TMP_DIR}/commit-test"
-    local repo_dir="${work}/repo"
-    local bin_dir="${work}/bin"
-    local graphql_file="${work}/graphql.json"
-    local output
-    local rc=0
-
-    mkdir --parents "${bin_dir}"
-    init_test_repo "${repo_dir}"
-    mkdir --parents "${repo_dir}/www-client/google-chrome"
-    printf 'EAPI=8\n' \
-        > "${repo_dir}/www-client/google-chrome/google-chrome-1.0.ebuild"
-    git -C "${repo_dir}" add --all
-    git -C "${repo_dir}" commit --message="initial" --quiet
-    printf 'EAPI=8\n# bumped\n' \
-        > "${repo_dir}/www-client/google-chrome/google-chrome-1.0.ebuild"
-
-    output="$(
-        cd "${repo_dir}"
-        GITHUB_REF_NAME="main" \
-            "${SCRIPT_DIR}/github-commit.sh" \
-                "www-client/google-chrome" \
-                "www-client/google-chrome: update" 2>&1
-    )" || rc="${?}"
-    assert_eq "1" "${rc}" "github-commit.sh refuses main without flag"
-    assert_contains "${output}" "--verified-upstream" \
-        "github-commit.sh mentions --verified-upstream"
-
-    cat << 'EOF' > "${bin_dir}/gh"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ "${1:-}" == "api" && "${2:-}" == "graphql" ]]; then
-    cat > "${GRAPHQL_OUT}"
-    printf '{"data":{"createCommitOnBranch":{"commit":{"oid":"abc"}}}}\n'
-    exit 0
-fi
-exit 1
-EOF
-    chmod +x "${bin_dir}/gh"
-
-    (
-        cd "${repo_dir}"
-        GITHUB_REF_NAME="main" \
-        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
-        GRAPHQL_OUT="${graphql_file}" \
-        PATH="${bin_dir}:${PATH}" \
-            "${SCRIPT_DIR}/github-commit.sh" \
-                --verified-upstream \
-                "www-client/google-chrome" \
-                "www-client/google-chrome: update" >/dev/null
-    )
-
-    local payload_branch
-    payload_branch="$(jq --raw-output '.variables.input.branch.branchName' \
-        "${graphql_file}")"
-    assert_eq "main" "${payload_branch}" \
-        "github-commit.sh GraphQL branchName"
-}
-
 test_github_pr_option_validation
 test_github_pr_protected_branches
 test_github_pr_clean_tree_noop
@@ -373,5 +313,4 @@ test_github_pr_create_happy_path
 test_github_pr_tree_unchanged_noop
 test_github_pr_edit_existing
 test_github_pr_ephemeral_git_auth
-test_github_commit_verified_upstream
 echo "All github-pr tests passed."

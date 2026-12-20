@@ -88,7 +88,6 @@ EOF
 
 test_scripts_help_flag() {
     local -a scripts=(
-        "github-commit.sh"
         "github-pr.sh"
         "update-amneziawg-modules.sh"
         "update-chrome.sh"
@@ -239,6 +238,82 @@ test_amneziawg_happy_path() {
     if ! cmp --quiet "${expected_manifest}" "${pkg_dir}/Manifest"; then
         fail "update-amneziawg-modules.sh produced unexpected Manifest"
     fi
+}
+
+test_pr_branch_git_auth() {
+    local work="${TMP_DIR}/pr-branch-git-auth"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local git_auth_log="${work}/git-auth.log"
+    local token="ghs_test_shared_auth_token"
+    local expected_b64
+    local output
+
+    expected_b64="$(printf 'x-access-token:%s' "${token}" | base64 --wrap=0)"
+    mkdir --parents "${bin_dir}"
+    init_test_repo "${repo_dir}"
+
+    cat << EOF > "${bin_dir}/git"
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'lc=%s|prompt=%s|count=%s|key=%s|val=%s\n' \
+    "\${LC_ALL:-}" "\${GIT_TERMINAL_PROMPT:-}" "\${GIT_CONFIG_COUNT:-}" \
+    "\${GIT_CONFIG_KEY_0:-}" "\${GIT_CONFIG_VALUE_0:-}" >> "\${GIT_AUTH_LOG}"
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${bin_dir}/git"
+
+    # shellcheck source=.scripts/lib-pr-branch.sh
+    source "${SCRIPT_DIR}/lib-pr-branch.sh"
+
+    : > "${git_auth_log}"
+    output="$(
+        GH_TOKEN="${token}" \
+        GIT_AUTH_LOG="${git_auth_log}" \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_git -C "${repo_dir}" status --short 2>&1
+    )"
+    local expected_line="lc=C|prompt=0|count=1|"
+    expected_line+="key=http.https://github.com/.extraheader|"
+    expected_line+="val=AUTHORIZATION: basic ${expected_b64}"
+    assert_eq "${expected_line}" "$(cat "${git_auth_log}")" \
+        "pr_branch_git sets ephemeral auth for default server"
+
+    local git_cfg
+    git_cfg="$(cat "${repo_dir}/.git/config")"
+    assert_not_contains "${git_cfg}" "extraheader" \
+        ".git/config must not persist extraheader"
+    assert_not_contains "${git_cfg}" "${token}" \
+        ".git/config must not persist GH_TOKEN"
+    assert_not_contains "${git_cfg}" "${expected_b64}" \
+        ".git/config must not persist base64 auth"
+    assert_not_contains "${output}" "${token}" \
+        "pr_branch_git output must not log GH_TOKEN"
+    assert_not_contains "${output}" "${expected_b64}" \
+        "pr_branch_git output must not log base64 auth"
+
+    : > "${git_auth_log}"
+    GH_TOKEN="${token}" \
+    GITHUB_SERVER_URL="https://ghe.example.invalid/" \
+    GIT_AUTH_LOG="${git_auth_log}" \
+    PATH="${bin_dir}:${PATH}" \
+        pr_branch_git -C "${repo_dir}" status --short >/dev/null
+    expected_line="lc=C|prompt=0|count=1|"
+    expected_line+="key=http.https://ghe.example.invalid/.extraheader|"
+    expected_line+="val=AUTHORIZATION: basic ${expected_b64}"
+    assert_eq "${expected_line}" "$(cat "${git_auth_log}")" \
+        "pr_branch_git strips trailing slash from GITHUB_SERVER_URL"
+
+    : > "${git_auth_log}"
+    env --unset=GH_TOKEN \
+        GIT_AUTH_LOG="${git_auth_log}" \
+        PATH="${bin_dir}:${PATH}" \
+        bash -c '
+            source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
+            pr_branch_git -C "'"${repo_dir}"'" status --short >/dev/null
+        '
+    assert_eq "lc=C|prompt=0|count=|key=|val=" "$(cat "${git_auth_log}")" \
+        "pr_branch_git omits auth when GH_TOKEN is unset"
 }
 
 test_pr_branch_list_and_match() {
@@ -624,6 +699,7 @@ test_windscribe_download_failure_atomic
 test_windscribe_happy_path
 test_amneziawg_download_failure_atomic
 test_amneziawg_happy_path
+test_pr_branch_git_auth
 test_pr_branch_list_and_match
 test_pr_branch_fetch_auth_and_fail_open
 test_pr_branch_skip_download_updaters
