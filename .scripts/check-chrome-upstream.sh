@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Check whether upstream Gentoo google-chrome ebuilds changed.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+usage() {
+    cat << 'EOF'
+Usage: check-chrome-upstream.sh [options]
+
+Check whether upstream Gentoo google-chrome ebuilds differ from the local
+overlay or the open auto-update/google-chrome PR branch, and emit
+should_update=true|false to GITHUB_OUTPUT (or stdout if unset).
+
+Options:
+  --help, -h  Show this help message
+EOF
+}
+
+while (( ${#} > 0 )); do
+    case "${1}" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Error: Unknown argument: ${1}" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+emit_should_update() {
+    local value="${1}"
+
+    if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+        printf 'should_update=%s\n' "${value}" >> "${GITHUB_OUTPUT}"
+    else
+        printf 'should_update=%s\n' "${value}"
+    fi
+}
+
+event_name="${GITHUB_EVENT_NAME:-}"
+if [[ "${event_name}" != "schedule" ]]; then
+    echo "Manual run (${event_name}); proceeding with full sync."
+    emit_should_update "true"
+    exit 0
+fi
+
+jq_filter='.[] | select(.type == "file" and '
+jq_filter+='(.name | test("^google-chrome-.*\\.ebuild$"))) | .name'
+
+if ! upstream_raw="$(
+    gh api \
+        --jq "${jq_filter}" \
+        repos/gentoo-mirror/gentoo/contents/www-client/google-chrome
+)"; then
+    echo "Warning: GitHub API request failed; falling back to full clone." >&2
+    emit_should_update "true"
+    exit 0
+fi
+
+if [[ -z "${upstream_raw}" ]]; then
+    printf 'Warning: No upstream google-chrome ebuilds returned by ' >&2
+    printf 'GitHub API; falling back to full clone.\n' >&2
+    emit_should_update "true"
+    exit 0
+fi
+
+upstream_ebuilds="$(printf '%s\n' "${upstream_raw}" | LC_ALL=C sort)"
+local_ebuilds="$(
+    shopt -s nullglob
+    for f in www-client/google-chrome/google-chrome-*.ebuild; do
+        basename "${f}"
+    done | LC_ALL=C sort
+)"
+
+if [[ "${upstream_ebuilds}" == "${local_ebuilds}" ]]; then
+    echo "Chrome ebuilds are up to date; skipping clone and update."
+    emit_should_update "false"
+else
+    # shellcheck source=.scripts/lib-pr-branch.sh
+    source "${SCRIPT_DIR}/lib-pr-branch.sh"
+    pr_ebuilds="$(
+        pr_branch_list_ebuilds \
+            "." \
+            "auto-update/google-chrome" \
+            "www-client/google-chrome" \
+            "google-chrome" || true
+    )"
+    if [[ -n "${pr_ebuilds}" && "${upstream_ebuilds}" == "${pr_ebuilds}" ]];
+    then
+        printf 'Chrome ebuilds are already up to date on '
+        printf 'origin/auto-update/google-chrome; skipping clone and update.\n'
+        emit_should_update "false"
+    else
+        echo "Upstream Chrome ebuild list changed; proceeding with full sync."
+        emit_should_update "true"
+    fi
+fi
