@@ -520,6 +520,8 @@ test_pr_branch_fetch_retries_and_missing_ref() {
     NET_RETRY_DELAY=0 \
     PATH="${bin_dir}:${PATH}" \
         pr_branch_fetch "${repo_dir}" "auto-update/pkg" 2>/dev/null
+    assert_eq "fetched" "${PR_BRANCH_FETCH_STATUS}" \
+        "pr_branch_fetch sets status to fetched on recovery"
     assert_eq "2" "$(cat "${state_dir}/fetch")" \
         "pr_branch_fetch retries transient failure and recovers"
 
@@ -534,6 +536,8 @@ test_pr_branch_fetch_retries_and_missing_ref() {
         pr_branch_fetch "${repo_dir}" "auto-update/missing" \
         >/dev/null 2>&1 || rc="${?}"
     assert_eq "1" "${rc}" "pr_branch_fetch returns 1 for missing remote ref"
+    assert_eq "missing" "${PR_BRANCH_FETCH_STATUS}" \
+        "pr_branch_fetch sets status to missing on missing remote ref"
     assert_eq "1" "$(cat "${state_dir}/fetch")" \
         "pr_branch_fetch exits immediately without retry on missing ref"
 }
@@ -585,6 +589,7 @@ test_pr_branch_open_pr_states() {
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
         MOCK_GH_PR_ERR="HTTP 401: Bad credentials" \
         MOCK_GH_PR_FAIL=1 \
+        NET_GH_RETRIES=2 \
         NET_RETRY_DELAY=0 \
         PATH="${bin_dir}:${PATH}" \
             pr_branch_has_open_pr "${repo_dir}" "auto-update/pkg" 2>&1
@@ -610,6 +615,7 @@ test_pr_branch_open_pr_states() {
     err_output="$(
         env --unset=GITHUB_REPOSITORY \
             MOCK_GH_REPO="" \
+            NET_GH_RETRIES=2 \
             NET_RETRY_DELAY=0 \
             PATH="${bin_dir}:${PATH}" \
             bash -c '

@@ -270,6 +270,26 @@ test_net_git_and_net_gh() {
     PATH="${bin_dir}:${PATH}" \
         net_gh api repos/example/repo >/dev/null 2>&1 || rc="${?}"
     assert_eq "124" "${rc}" "net_gh enforces per-attempt timeout"
+
+    rm --force "${gh_state}"
+    rc=0
+    MOCK_GH_COUNT_FILE="${gh_state}" \
+    MOCK_GH_FAIL_BELOW=2 \
+    NET_GH_TIMEOUT=5 \
+    PATH="${bin_dir}:${PATH}" \
+        net_gh_once api repos/example/repo >/dev/null 2>&1 || rc="${?}"
+    assert_eq "1" "${rc}" "net_gh_once returns single-attempt failure"
+    assert_eq "1" "$(cat "${gh_state}")" \
+        "net_gh_once runs gh only once without retrying"
+
+    rm --force "${gh_state}"
+    rc=0
+    MOCK_GH_COUNT_FILE="${gh_state}" \
+    MOCK_GH_MODE="hang" \
+    NET_GH_TIMEOUT=1 \
+    PATH="${bin_dir}:${PATH}" \
+        net_gh_once api repos/example/repo >/dev/null 2>&1 || rc="${?}"
+    assert_eq "124" "${rc}" "net_gh_once enforces NET_GH_TIMEOUT"
 }
 
 test_select_latest_ebuild() {
@@ -423,64 +443,36 @@ EOF
     if [[ -e "${fn_after}" ]]; then
         fail "guarded multi-command function must not run trailing command"
     fi
-}
 
-test_net_git_retry() {
-    local bin_dir="${TMP_DIR}/bin-net-git-retry"
-    local state_file="${TMP_DIR}/git-retry-attempts"
-    local stdin_log="${TMP_DIR}/git-stdin.log"
-    local out rc=0
+    local stop_err
+    rm --force "${state_file}"
+    rc=0
+    stop_err="$(
+        NET_GIT_RETRIES=3 \
+        NET_RETRY_DELAY=0 \
+        NET_RETRY_STOP_RC=7 \
+        PATH="${bin_dir}:${PATH}" \
+            net_retry flaky-cmd 2>&1
+    )" || rc="${?}"
+    assert_eq "7" "${rc}" \
+        "net_retry returns NET_RETRY_STOP_RC immediately"
+    assert_eq "1" "$(cat "${state_file}")" \
+        "net_retry stops after first attempt on NET_RETRY_STOP_RC"
+    assert_eq "" "${stop_err}" \
+        "net_retry emits no retry warning on NET_RETRY_STOP_RC"
 
-    install_mock_git "${bin_dir}"
-
-    # 1. Retries transient failure and replays --stdin across attempts
-    rm --force "${state_file}" "${stdin_log}"
+    rm --force "${state_file}"
     out="$(
-        printf 'deadbeef\n' |
-            MOCK_GIT_COUNT_FILE="${state_file}" \
-            MOCK_GIT_FAIL_BELOW=3 \
-            MOCK_GIT_OK_TEMPLATE="ok-on-attempt-%d" \
-            MOCK_GIT_STDIN_LOG="${stdin_log}" \
-            NET_GIT_RETRIES=3 \
-            NET_GIT_TIMEOUT=5 \
-            NET_RETRY_DELAY=0 \
-            PATH="${bin_dir}:${PATH}" \
-                net_git_retry fetch --stdin origin 2>/dev/null
+        NET_GIT_RETRIES=3 \
+        NET_RETRY_DELAY=0 \
+        NET_RETRY_STOP_RC=99 \
+        PATH="${bin_dir}:${PATH}" \
+            net_retry flaky-cmd 2>/dev/null
     )"
-    assert_eq "ok-on-attempt-3" "${out}" \
-        "net_git_retry succeeds on third attempt"
+    assert_eq "recovered" "${out}" \
+        "net_retry still retries when exit code differs from NET_RETRY_STOP_RC"
     assert_eq "3" "$(cat "${state_file}")" \
-        "net_git_retry runs three attempts"
-    assert_eq "$(printf '1:deadbeef\n2:deadbeef\n3:deadbeef')" \
-        "$(cat "${stdin_log}")" \
-        "net_git_retry replays stdin on every retry"
-
-    # 2. Returns non-zero after exhausting bounded retries
-    rm --force "${state_file}"
-    rc=0
-    MOCK_GIT_COUNT_FILE="${state_file}" \
-    MOCK_GIT_MODE="always-fail" \
-    NET_GIT_RETRIES=2 \
-    NET_GIT_TIMEOUT=5 \
-    NET_RETRY_DELAY=0 \
-    PATH="${bin_dir}:${PATH}" \
-        net_git_retry clone https://example.invalid/repo.git /tmp/none \
-        >/dev/null 2>&1 || rc="${?}"
-    assert_eq "128" "${rc}" "net_git_retry returns last exit code"
-    assert_eq "2" "$(cat "${state_file}")" \
-        "net_git_retry stops after NET_GIT_RETRIES attempts"
-
-    # 3. Enforces per-attempt timeout
-    rm --force "${state_file}"
-    rc=0
-    MOCK_GIT_COUNT_FILE="${state_file}" \
-    MOCK_GIT_MODE="hang" \
-    NET_GIT_RETRIES=1 \
-    NET_GIT_TIMEOUT=1 \
-    NET_RETRY_DELAY=0 \
-    PATH="${bin_dir}:${PATH}" \
-        net_git_retry fetch origin >/dev/null 2>&1 || rc="${?}"
-    assert_eq "124" "${rc}" "net_git_retry enforces per-attempt timeout"
+        "net_retry runs until success when NET_RETRY_STOP_RC does not match"
 }
 
 test_parse_updater_args() {
@@ -647,5 +639,4 @@ test_net_curl_flags_and_http_rejection
 test_net_git_ls_remote_retry
 test_net_git_and_net_gh
 test_net_retry
-test_net_git_retry
 echo "All ebuild-common tests passed."
