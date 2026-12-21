@@ -609,6 +609,8 @@ EOF
     NET_RETRY_DELAY=0 \
     PATH="${bin_dir}:${PATH}" \
         pr_branch_fetch "${repo_dir}" "auto-update/pkg" 2>/dev/null
+    assert_eq "fetched" "${PR_BRANCH_FETCH_STATUS}" \
+        "pr_branch_fetch sets status to fetched on recovery"
     assert_eq "2" "$(cat "${fetch_count}")" \
         "pr_branch_fetch retries transient failure and recovers"
 
@@ -622,6 +624,8 @@ EOF
         pr_branch_fetch "${repo_dir}" "auto-update/missing" \
         >/dev/null 2>&1 || rc="${?}"
     assert_eq "1" "${rc}" "pr_branch_fetch returns 1 for missing remote ref"
+    assert_eq "missing" "${PR_BRANCH_FETCH_STATUS}" \
+        "pr_branch_fetch sets status to missing on missing remote ref"
     assert_eq "1" "$(cat "${fetch_count}")" \
         "pr_branch_fetch exits immediately without retry on missing ref"
 }
@@ -673,6 +677,8 @@ test_pr_branch_open_pr_states() {
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
         MOCK_GH_PR_ERR="HTTP 401: Bad credentials" \
         MOCK_GH_PR_FAIL=1 \
+        NET_GH_RETRIES=2 \
+        NET_RETRY_DELAY=0 \
         PATH="${bin_dir}:${PATH}" \
             pr_branch_has_open_pr "${repo_dir}" "auto-update/pkg" 2>&1
     )" || rc="${?}"
@@ -697,6 +703,8 @@ test_pr_branch_open_pr_states() {
     err_output="$(
         env --unset=GITHUB_REPOSITORY \
             MOCK_GH_REPO="" \
+            NET_GH_RETRIES=2 \
+            NET_RETRY_DELAY=0 \
             PATH="${bin_dir}:${PATH}" \
             bash -c '
                 source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
@@ -706,6 +714,86 @@ test_pr_branch_open_pr_states() {
     assert_eq "1" "${rc}" "missing repo context returns 1"
     assert_contains "${err_output}" "Warning:" \
         "missing repo context logs warning"
+
+    # 6. Transient gh failures retry and recover via net_gh
+    local flaky_bin="${work}/flaky-bin"
+    local flaky_state="${work}/flaky-gh-attempts"
+    mkdir --parents "${flaky_bin}"
+    cat << EOF > "${flaky_bin}/gh"
+#!/usr/bin/env bash
+set -euo pipefail
+count=0
+if [[ -f "${flaky_state}" ]]; then
+    count="\$(cat "${flaky_state}")"
+fi
+count=\$(( count + 1 ))
+printf '%s\n' "\${count}" > "${flaky_state}"
+if [[ "\${MOCK_FLAKY_GH_MODE:-}" == "hang" ]]; then
+    sleep 5
+    exit 0
+fi
+if (( count < 2 )); then
+    printf 'transient gh error\n' >&2
+    exit 1
+fi
+if [[ "\${1:-}" == "repo" && "\${2:-}" == "view" ]]; then
+    printf 'compact-orb/automatic-journey\n'
+    exit 0
+fi
+if [[ "\${1:-}" == "pr" && "\${2:-}" == "list" ]]; then
+    printf '99\n'
+    exit 0
+fi
+exit 1
+EOF
+    chmod +x "${flaky_bin}/gh"
+
+    rm --force "${flaky_state}"
+    if ! GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        NET_GH_RETRIES=3 \
+        NET_GH_TIMEOUT=5 \
+        NET_RETRY_DELAY=0 \
+        PATH="${flaky_bin}:${PATH}" \
+        pr_branch_has_open_pr "${repo_dir}" "auto-update/pkg" 2>/dev/null; then
+        fail "pr_branch_has_open_pr should recover on transient gh failure"
+    fi
+    assert_eq "2" "$(cat "${flaky_state}")" \
+        "pr_branch_has_open_pr retries transient gh pr list via net_gh"
+
+    # 7. _pr_branch_resolve_repo retries transient gh repo view via net_gh
+    local resolved_repo
+    rm --force "${flaky_state}"
+    resolved_repo="$(
+        env --unset=GITHUB_REPOSITORY \
+            NET_GH_RETRIES=3 \
+            NET_GH_TIMEOUT=5 \
+            NET_RETRY_DELAY=0 \
+            PATH="${flaky_bin}:${PATH}" \
+            bash -c '
+                source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
+                _pr_branch_resolve_repo "'"${repo_dir}"'"
+            '
+    )"
+    assert_eq "compact-orb/automatic-journey" "${resolved_repo}" \
+        "_pr_branch_resolve_repo recovers after transient gh repo view error"
+    assert_eq "2" "$(cat "${flaky_state}")" \
+        "_pr_branch_resolve_repo retries gh repo view via net_gh"
+
+    # 8. pr_branch_has_open_pr enforces NET_GH_TIMEOUT via net_gh
+    rm --force "${flaky_state}"
+    rc=0
+    err_output="$(
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_FLAKY_GH_MODE="hang" \
+        NET_GH_RETRIES=1 \
+        NET_GH_TIMEOUT=1 \
+        NET_RETRY_DELAY=0 \
+        PATH="${flaky_bin}:${PATH}" \
+            pr_branch_has_open_pr "${repo_dir}" "auto-update/pkg" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "timed-out gh pr list fails open with rc 1"
+    assert_contains "${err_output}" "exit 124" \
+        "pr_branch_has_open_pr enforces NET_GH_TIMEOUT via net_gh"
 }
 
 setup_pr_skip_download_repo() {

@@ -241,7 +241,7 @@ create_pr_attempt() {
     local existing_pr=""
 
     if create_out="$(
-        _net_gh_once pr create \
+        net_gh_once pr create \
             --base "${BASE_BRANCH}" \
             --body "${PR_BODY}" \
             --head "${PR_BRANCH}" \

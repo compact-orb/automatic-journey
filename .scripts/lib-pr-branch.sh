@@ -1,6 +1,13 @@
 # shellcheck shell=bash
 # Shared helpers for remote PR branch checks and ephemeral GH_TOKEN Git auth.
 
+if ! declare -F net_git >/dev/null 2>&1 ||
+    ! declare -F net_gh >/dev/null 2>&1 ||
+    ! declare -F net_retry >/dev/null 2>&1; then
+    # shellcheck source=.scripts/lib-net.sh
+    source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-net.sh"
+fi
+
 _pr_branch_normalize() {
     local branch="${1}"
 
@@ -10,9 +17,6 @@ _pr_branch_normalize() {
 }
 
 pr_branch_git() {
-    local low_speed_limit="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
-    local low_speed_time="${GIT_HTTP_LOW_SPEED_TIME:-30}"
-
     if [[ -n "${GH_TOKEN:-}" ]]; then
         local server_url="${GITHUB_SERVER_URL:-https://github.com}"
         server_url="${server_url%/}"
@@ -21,19 +25,12 @@ pr_branch_git() {
             printf 'x-access-token:%s' "${GH_TOKEN}" | base64 --wrap=0
         )" || return
         LC_ALL=C \
-        GIT_TERMINAL_PROMPT=0 \
-        GIT_HTTP_LOW_SPEED_LIMIT="${low_speed_limit}" \
-        GIT_HTTP_LOW_SPEED_TIME="${low_speed_time}" \
         GIT_CONFIG_COUNT=1 \
         GIT_CONFIG_KEY_0="http.${server_url}/.extraheader" \
         GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic_auth}" \
-            git "${@}"
+            net_git "${@}"
     else
-        LC_ALL=C \
-        GIT_TERMINAL_PROMPT=0 \
-        GIT_HTTP_LOW_SPEED_LIMIT="${low_speed_limit}" \
-        GIT_HTTP_LOW_SPEED_TIME="${low_speed_time}" \
-            git "${@}"
+        LC_ALL=C net_git "${@}"
     fi
 }
 
@@ -48,7 +45,7 @@ _pr_branch_resolve_repo() {
 
     repo="$(
         cd "${repo_root}" 2>/dev/null &&
-            gh repo view --jq .nameWithOwner --json nameWithOwner \
+            net_gh repo view --jq .nameWithOwner --json nameWithOwner \
                 2>/dev/null || true
     )"
     if [[ -n "${repo}" ]]; then
@@ -91,7 +88,7 @@ pr_branch_has_open_pr() {
 
     err_file="$(mktemp)"
     pr_out="$(
-        gh pr list \
+        net_gh pr list \
             --base "${base_branch}" \
             --head "${pr_branch}" \
             --jq '.[0].number // empty' \
@@ -119,6 +116,29 @@ pr_branch_has_open_pr() {
     fi
 
     return 1
+}
+
+_pr_branch_fetch_attempt() {
+    local rc=0
+
+    _PR_BRANCH_FETCH_ERR="$(
+        pr_branch_git "${@}" 2>&1
+    )" || rc="${?}"
+
+    if (( rc == 0 )); then
+        return 0
+    fi
+
+    if [[ "${_PR_BRANCH_FETCH_ERR}" == *"couldn't find remote ref"* ]]; then
+        # shellcheck disable=SC2034
+        PR_BRANCH_FETCH_STATUS="missing"
+        return 75
+    fi
+
+    if (( rc == 75 )); then
+        return 1
+    fi
+    return "${rc}"
 }
 
 pr_branch_fetch() {
@@ -150,10 +170,7 @@ pr_branch_fetch() {
     local raw_branch="${2}"
     local pr_branch
     local remote_ref
-    local fetch_err=""
-    local attempt=1
-    local max_attempts="${NET_GIT_RETRIES:-4}"
-    local delay="${NET_RETRY_DELAY:-2}"
+    local _PR_BRANCH_FETCH_ERR=""
     local rc=0
     local -a git_dir_args=()
     local -a fetch_args=(--depth=1 --no-tags --quiet)
@@ -191,49 +208,29 @@ pr_branch_fetch() {
         fetch_args=(--depth=1 --filter=blob:none --no-tags --quiet)
     fi
 
-    if (( max_attempts < 1 )); then
-        max_attempts=1
+    remote_ref="refs/remotes/origin/${pr_branch}"
+    if NET_RETRY_ATTEMPTS="${NET_GIT_RETRIES:-4}" \
+        NET_RETRY_LABEL="git fetch origin/${pr_branch}" \
+        NET_RETRY_STOP_RC=75 \
+        net_retry _pr_branch_fetch_attempt \
+            "${git_dir_args[@]}" fetch "${fetch_args[@]}" origin \
+            "+refs/heads/${pr_branch}:${remote_ref}"; then
+        # shellcheck disable=SC2034
+        PR_BRANCH_FETCH_STATUS="fetched"
+        return 0
+    else
+        rc="${?}"
     fi
 
-    remote_ref="refs/remotes/origin/${pr_branch}"
-    while (( attempt <= max_attempts )); do
-        rc=0
-        fetch_err="$(
-            pr_branch_git "${git_dir_args[@]}" fetch \
-                "${fetch_args[@]}" \
-                origin \
-                "+refs/heads/${pr_branch}:${remote_ref}" 2>&1
-        )" || rc="${?}"
-
-        if (( rc == 0 )); then
-            # shellcheck disable=SC2034
-            PR_BRANCH_FETCH_STATUS="fetched"
+    if [[ "${PR_BRANCH_FETCH_STATUS}" == "missing" ]]; then
+        if (( strict == 1 )); then
             return 0
         fi
+        return 1
+    fi
 
-        if [[ "${fetch_err}" == *"couldn't find remote ref"* ]]; then
-            # shellcheck disable=SC2034
-            PR_BRANCH_FETCH_STATUS="missing"
-            if (( strict == 1 )); then
-                return 0
-            fi
-            return 1
-        fi
-
-        if (( attempt < max_attempts )); then
-            printf 'Warning: git fetch origin/%s failed ' "${pr_branch}" >&2
-            printf '(attempt %d/%d, exit %d); retrying in %ds...\n' \
-                "${attempt}" "${max_attempts}" "${rc}" "${delay}" >&2
-            if (( delay > 0 )); then
-                sleep "${delay}"
-            fi
-            delay=$(( delay * 2 ))
-        fi
-        attempt=$(( attempt + 1 ))
-    done
-
-    if [[ -n "${fetch_err}" ]]; then
-        printf '%s\n' "${fetch_err}" >&2
+    if [[ -n "${_PR_BRANCH_FETCH_ERR}" ]]; then
+        printf '%s\n' "${_PR_BRANCH_FETCH_ERR}" >&2
     fi
 
     if (( strict == 1 )); then
