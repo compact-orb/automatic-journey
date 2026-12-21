@@ -51,7 +51,7 @@ src_unpack() {
 }
 
 src_configure() {
-	elog "Forcing Toolchain to Clang/LLD"
+	einfo "Forcing Toolchain to Clang/LLD"
 	AR=llvm-ar
 	CC=${CHOST}-clang
 	CXX=${CHOST}-clang++

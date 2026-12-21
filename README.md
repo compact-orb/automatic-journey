@@ -100,7 +100,7 @@ and build hooks across all profiles:
   (masked upstream for an unaddressed RCE vulnerability) while
   `games-util/bottles` still depends on it.
 - **`package.accept_keywords`**: Accepts `~amd64`/`~arm64` for selected
-  packages and accepts the `**` keyword for `<sys-auth/pam_ssh_agent_auth-9999>`
+  packages and accepts the `**` keyword for `<sys-auth/pam_ssh_agent_auth-9999`
   (bypassing standard keyword stability checks for non-live versions).
 - **`profile.bashrc`**: Runs custom hooks during Portage phases:
   - `_source_profile_package_env`: Matches atoms in `package.env` and sources

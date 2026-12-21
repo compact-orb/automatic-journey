@@ -50,6 +50,7 @@ def main(argv: list[str]) -> int:
         if not isinstance(data, dict):
             sys.exit(f"ERROR: {path} did not parse to a YAML mapping")
 
+        # PyYAML follows YAML 1.1 and parses unquoted `on:` keys as True.
         triggers = data.get("on", data.get(True))
         is_reusable = (
             isinstance(triggers, dict) and "workflow_call" in triggers

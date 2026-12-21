@@ -27,6 +27,8 @@ RDEPEND="
 "
 
 src_configure() {
+	# Disable profile ThinLTO; linking static Qt/protobuf targets with
+	# -flto* causes LTO symbol/link failures in mcpelauncher-ui-qt.
 	filter-flags "-flto*"
 
 	local mycmakeargs=(

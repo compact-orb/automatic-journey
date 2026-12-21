@@ -52,7 +52,6 @@ if [[ -z "${TARGET_VER}" ]]; then
         <<< "${release_json}")"
 fi
 
-# Strip leading 'v'
 TARGET_VER="${TARGET_VER#v}"
 
 if [[ -z "${TARGET_VER}" ]]; then
