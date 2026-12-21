@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Validate GitHub Actions workflow and composite action YAML files."""
 
+import argparse
 import sys
 from pathlib import Path
-
-import yaml
 
 APT_TOKENS = (
     "Acquire::Retries=5",
@@ -35,10 +34,35 @@ def check_apt_steps(steps: object, label: str) -> None:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) > 2:
-        sys.exit("ERROR: Usage: check-workflow-yaml.py [root_dir]")
+    parser = argparse.ArgumentParser(
+        prog="check-workflow-yaml.py",
+        description=(
+            "Validate GitHub Actions workflow and composite action YAML "
+            "files."
+        ),
+    )
+    parser.add_argument(
+        "root_dir",
+        nargs="?",
+        default=".",
+        help="Repository root directory to scan (default: .)",
+    )
+    args = parser.parse_args(argv[1:])
 
-    root = Path(argv[1]) if len(argv) == 2 else Path(".")
+    root = Path(args.root_dir)
+    if not root.exists():
+        sys.exit(f"ERROR: Root directory does not exist: {root}")
+    if not root.is_dir():
+        sys.exit(f"ERROR: Root path is not a directory: {root}")
+
+    try:
+        import yaml
+    except ModuleNotFoundError:
+        sys.exit(
+            "ERROR: PyYAML (python3-yaml) is required to validate "
+            "workflow YAML files"
+        )
+
     workflows_dir = root / ".github" / "workflows"
     paths = sorted(workflows_dir.glob("*.yml"))
     if not paths:
