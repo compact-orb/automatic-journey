@@ -156,8 +156,12 @@ src_install() {
 pkg_postinst() {
 	if [[ -z ${REPLACING_VERSIONS} ]]; then
 		elog "apparmor.d profiles have been installed."
-		elog "To install profiles into /etc/apparmor.d in complain mode:"
-		elog "  DISTRIBUTION=arch aa-install -i -c"
+		if use tools; then
+			elog "To install profiles into /etc/apparmor.d in complain mode:"
+			elog "  DISTRIBUTION=arch aa-install -i -c"
+		else
+			elog "Enable USE=\"tools\" to install the aa-install management tool."
+		fi
 		elog "Make sure apparmor.service is enabled:"
 		elog "  systemctl enable --now apparmor.service"
 	elif [[ -z ${ROOT} && -f /etc/apparmor/install.db ]] && use tools; then

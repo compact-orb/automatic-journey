@@ -69,6 +69,8 @@ src_install() {
 		SYSTEMD_UNITDIR="${EPREFIX}$(systemd_get_systemunitdir)" \
 		SYSUSERSDIR="${EPREFIX}/usr/lib/sysusers.d" \
 		install
+	# Account creation is handled by acct-user/gcm-control and
+	# acct-group/gcm-control rather than systemd-sysusers.
 	rm -f "${ED}/usr/lib/sysusers.d/gcm-control.conf" || die
 	dodoc README.md
 }

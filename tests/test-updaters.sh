@@ -1350,8 +1350,8 @@ test_updater_validation_error_hints() {
         "invalid target error names rejected target"
     assert_contains "${output}" "mcpelauncher-ui-qt" \
         "invalid target error lists accepted targets"
-    assert_contains "${output}" "Usage:" \
-        "invalid target error prints usage"
+    assert_contains "${output}" "Usage: update-mcpelauncher.sh [options]" \
+        "invalid target error prints usage with [options]"
 
     for script in \
         update-amneziawg-modules.sh \

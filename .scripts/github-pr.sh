@@ -150,24 +150,34 @@ else
 fi
 
 build_pr_body() {
+    local change_type file_path
+    local manifest_changed=0
+
     printf 'Automated package update for `%s` targeting `%s`.\n\n' \
         "${TARGET_DIR}" "${BASE_BRANCH}"
     printf '### Changed Files\n\n'
     while IFS=$'\t' read -r change_type file_path; do
         [[ -z "${file_path}" ]] && continue
         printf -- '- `%s` `%s`\n' "${change_type}" "${file_path}"
+        if [[ "${file_path}" == "${TARGET_DIR}/Manifest" && \
+            "${change_type}" != "D" ]]; then
+            manifest_changed=1
+        fi
     done < <(git diff --name-status --no-renames \
         "${BASE_OID}" "${TREE_OID}" -- "${TARGET_DIR}")
 
-    if [[ -f "${TARGET_DIR}/Manifest" ]]; then
+    if (( manifest_changed == 1 )) && [[ -f "${TARGET_DIR}/Manifest" ]]; then
         printf '\n### Manifest Checksums\n\n```\n'
         cat "${TARGET_DIR}/Manifest"
         printf '```\n'
+    else
+        manifest_changed=0
     fi
 
     local ebuild
     local egit_repo=""
     local egit_commit=""
+    local has_egit_commit=0
     for ebuild in "${TARGET_DIR}"/*.ebuild; do
         [[ -f "${ebuild}" ]] || continue
         egit_repo="$(awk -F'"' '/^EGIT_REPO_URI="/ { print $2; exit }' \
@@ -175,6 +185,7 @@ build_pr_body() {
         egit_commit="$(awk -F'"' '/^EGIT_COMMIT="/ { print $2; exit }' \
             "${ebuild}")"
         if [[ -n "${egit_commit}" ]]; then
+            has_egit_commit=1
             printf '\n### Pinned Upstream Commit\n\n'
             if [[ -n "${egit_repo}" ]]; then
                 printf -- '- Repository: `%s`\n' "${egit_repo}"
@@ -184,8 +195,19 @@ build_pr_body() {
         fi
     done
 
-    printf '\nReview the upstream release diff and checksums before '
-    printf 'merging into `%s`.\n' "${BASE_BRANCH}"
+    if (( manifest_changed == 1 && has_egit_commit == 1 )); then
+        printf '\nReview the upstream release diff, pinned commit, and '
+        printf 'checksums before merging into `%s`.\n' "${BASE_BRANCH}"
+    elif (( manifest_changed == 1 )); then
+        printf '\nReview the upstream release diff and checksums before '
+        printf 'merging into `%s`.\n' "${BASE_BRANCH}"
+    elif (( has_egit_commit == 1 )); then
+        printf '\nReview the upstream release diff and pinned commit '
+        printf 'before merging into `%s`.\n' "${BASE_BRANCH}"
+    else
+        printf '\nReview the upstream release diff before '
+        printf 'merging into `%s`.\n' "${BASE_BRANCH}"
+    fi
 }
 
 PR_BODY="$(build_pr_body)"
