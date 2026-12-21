@@ -707,6 +707,140 @@ test_check_chrome_upstream_matching_and_updates() {
         "missing Widevine Manifest entry logs missing-entry message"
     assert_not_contains "${output}" "Widevine checksum changed" \
         "missing Widevine Manifest entry does not claim checksum changed"
+
+    # Push a custom PR branch to verify PR_BRANCH override and normalization
+    local chrome_dir="${repo_dir}/www-client/google-chrome"
+    git -C "${repo_dir}" checkout --quiet -b "custom/chrome-bump"
+    rm --force "${chrome_dir}/google-chrome-130.0.0.1.ebuild"
+    printf 'EAPI=8\n' > "${chrome_dir}/google-chrome-133.0.0.1.ebuild"
+    printf '%s\n' "${saved_manifest}" > "${chrome_dir}/Manifest"
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="custom pr bump" --quiet
+    git -C "${repo_dir}" push --quiet origin "custom/chrome-bump"
+    git -C "${repo_dir}" checkout --quiet main
+    git -C "${repo_dir}" branch -D "custom/chrome-bump" >/dev/null
+
+    # 12. Custom PR_BRANCH matching upstream ebuild and Widevine skips update
+    : > "${gh_log}"
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        CURL_STATIC_BODY="widevine-binary-v1" \
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_OUT="google-chrome-133.0.0.1.ebuild" \
+        MOCK_GH_PR_OUT="99" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+        PR_BRANCH="custom/chrome-bump" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=false" "$(cat "${gh_out}")" \
+        "custom PR_BRANCH match emits should_update=false"
+    assert_contains "${output}" "origin/custom/chrome-bump" \
+        "custom PR_BRANCH match logs normalized branch name"
+    assert_contains "$(cat "${gh_log}")" "--head custom/chrome-bump" \
+        "custom PR_BRANCH queries open PR with custom head branch"
+
+    # 13. refs/heads/-prefixed PR_BRANCH normalizes cleanly
+    : > "${gh_log}"
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        CURL_STATIC_BODY="widevine-binary-v1" \
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_OUT="google-chrome-133.0.0.1.ebuild" \
+        MOCK_GH_PR_OUT="99" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+        PR_BRANCH="refs/heads/custom/chrome-bump" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=false" "$(cat "${gh_out}")" \
+        "refs/heads/ PR_BRANCH match emits should_update=false"
+    assert_contains "${output}" "origin/custom/chrome-bump" \
+        "refs/heads/ PR_BRANCH logs normalized branch name"
+    assert_not_contains "${output}" "refs/heads/" \
+        "refs/heads/ PR_BRANCH strips prefix from logs"
+
+    # 14. origin/-prefixed PR_BRANCH normalizes cleanly
+    : > "${gh_log}"
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        CURL_STATIC_BODY="widevine-binary-v1" \
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_OUT="google-chrome-133.0.0.1.ebuild" \
+        MOCK_GH_PR_OUT="99" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+        PR_BRANCH="origin/custom/chrome-bump" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=false" "$(cat "${gh_out}")" \
+        "origin/ PR_BRANCH match emits should_update=false"
+    assert_contains "${output}" "origin/custom/chrome-bump" \
+        "origin/ PR_BRANCH logs normalized branch name"
+    assert_not_contains "${output}" "origin/origin/" \
+        "origin/ PR_BRANCH strips duplicate origin/ prefix"
+
+    # 15. Custom PR_BRANCH with drifted Widevine logs custom branch name
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        CURL_STATIC_BODY="widevine-binary-v2" \
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_OUT="google-chrome-133.0.0.1.ebuild" \
+        MOCK_GH_PR_OUT="99" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+        PR_BRANCH="origin/custom/chrome-bump" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "custom PR_BRANCH Widevine drift emits should_update=true"
+    assert_contains "${output}" \
+        "Widevine checksum changed relative to origin/custom/chrome-bump;" \
+        "custom PR_BRANCH Widevine drift logs normalized branch name"
+
+    # 16. Prefix-only PR_BRANCH skips PR lookup and triggers full sync
+    : > "${gh_log}"
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_OUT="google-chrome-133.0.0.1.ebuild" \
+        MOCK_GH_PR_OUT="99" \
+        PATH="${bin_dir}:${PATH}" \
+        PR_BRANCH="origin/" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "prefix-only PR_BRANCH emits should_update=true"
+    assert_not_contains "$(cat "${gh_log}")" "pr list" \
+        "prefix-only PR_BRANCH skips open PR lookup"
 }
 
 install_mock_chrome_tree_tools() {
