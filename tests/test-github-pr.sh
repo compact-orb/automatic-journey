@@ -832,6 +832,119 @@ EOF
         "missing context suggests gh auth login"
 }
 
+test_github_pr_create_conflict_edit_failure() {
+    local work="${TMP_DIR}/pr-conflict-edit-fail"
+    local gh_log="${work}/gh.log"
+    local state_dir="${work}/state"
+    local rc=0
+
+    setup_pr_repo "${work}"
+    mkdir --parents "${work}/bin" "${state_dir}"
+    printf 'EAPI=8\n# conflict edit fail\n' \
+        > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+
+    cat << EOF > "${work}/bin/gh"
+#!/usr/bin/env bash
+set -euo pipefail
+sub="\${1:-}_\${2:-}"
+printf '%s\n' "\${*}" >> "\${GH_LOG}"
+count_file="${state_dir}/\${sub}"
+count=0
+if [[ -f "\${count_file}" ]]; then
+    count="\$(cat "\${count_file}")"
+fi
+count=\$(( count + 1 ))
+printf '%s\n' "\${count}" > "\${count_file}"
+
+if [[ "\${sub}" == "pr_list" ]]; then
+    if (( count == 1 )); then
+        exit 0
+    fi
+    printf '88\n'
+    exit 0
+fi
+if [[ "\${sub}" == "pr_create" ]]; then
+    printf 'a pull request for branch already exists\n' >&2
+    exit 1
+fi
+if [[ "\${sub}" == "pr_edit" ]]; then
+    printf 'HTTP 500 Internal Server Error\n' >&2
+    exit 5
+fi
+exit 0
+EOF
+    chmod +x "${work}/bin/gh"
+
+    (
+        cd "${work}/repo"
+        GH_LOG="${gh_log}" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        NET_GH_RETRIES=2 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/windscribe-bin" \
+                --message "net-vpn/windscribe-bin: update to 1.0.3" \
+                --target "net-vpn/windscribe-bin" >/dev/null 2>&1
+    ) || rc="${?}"
+
+    assert_eq "5" "${rc}" \
+        "create_pr_attempt returns net_gh pr edit failure status"
+    assert_eq "2" "$(cat "${state_dir}/pr_create")" \
+        "create_pr_attempt retries after failed pr edit"
+    assert_contains "$(cat "${gh_log}")" "pr edit 88" \
+        "create_pr_attempt attempts to edit existing PR #88"
+}
+
+test_github_pr_base64_failure_aborts_git() {
+    local work="${TMP_DIR}/pr-base64-fail"
+    local bin_dir="${work}/bin"
+    local git_log="${work}/git.log"
+    local b64_count="${work}/b64-count"
+    local rc=0
+
+    mkdir --parents "${bin_dir}"
+    cat << EOF > "${bin_dir}/base64"
+#!/usr/bin/env bash
+set -euo pipefail
+count=0
+if [[ -f "${b64_count}" ]]; then
+    count="\$(cat "${b64_count}")"
+fi
+count=\$(( count + 1 ))
+printf '%s\n' "\${count}" > "${b64_count}"
+exit 42
+EOF
+    cat << EOF > "${bin_dir}/git"
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "\${*}" >> "${git_log}"
+exit 0
+EOF
+    chmod +x "${bin_dir}/base64" "${bin_dir}/git"
+
+    (
+        # shellcheck source=.scripts/lib-net.sh
+        source "${SCRIPT_DIR}/lib-net.sh"
+        # shellcheck source=.scripts/lib-pr-branch.sh
+        source "${SCRIPT_DIR}/lib-pr-branch.sh"
+        GH_TOKEN="ghs_test_token" \
+        NET_RETRY_ATTEMPTS=2 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+            net_retry pr_branch_git push origin main >/dev/null 2>&1
+    ) || rc="${?}"
+
+    assert_eq "42" "${rc}" \
+        "pr_branch_git propagates base64 failure under net_retry"
+    assert_eq "2" "$(cat "${b64_count}")" \
+        "net_retry retries pr_branch_git on base64 failure"
+    if [[ -f "${git_log}" ]]; then
+        fail "pr_branch_git must not invoke git when base64 fails"
+    fi
+}
+
 test_github_pr_option_validation
 test_github_pr_protected_branches
 test_github_pr_clean_tree_noop
@@ -847,4 +960,6 @@ test_github_pr_transient_gh_retries
 test_github_pr_repo_view_retry
 test_github_pr_fetch_warning_diagnostics
 test_github_pr_missing_context_error
+test_github_pr_create_conflict_edit_failure
+test_github_pr_base64_failure_aborts_git
 echo "All github-pr tests passed."

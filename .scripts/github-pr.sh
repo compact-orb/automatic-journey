@@ -230,7 +230,7 @@ create_pr_attempt() {
                 --body "${PR_BODY}" \
                 --repo "${REPO}" \
                 --title "${COMMIT_MSG}"
-            return 0
+            return "${?}"
         fi
     fi
 

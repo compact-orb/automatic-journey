@@ -1063,7 +1063,10 @@ assert check_up["run"].strip() == "./.scripts/check-chrome-upstream.sh"
 
 clone_step = u_steps["Clone gentoo-mirror/gentoo Commit"]
 assert "source ./.scripts/lib-net.sh" in clone_step["run"]
-assert "rm --force --recursive -- /tmp/gentoo-mirror" in clone_step["run"]
+assert (
+    "rm --force --recursive -- /tmp/gentoo-mirror || return"
+    in clone_step["run"]
+)
 assert "net_git clone" in clone_step["run"]
 assert "net_retry" in clone_step["run"]
 
@@ -1268,6 +1271,152 @@ test_chrome_stage_metadata_and_ebuild_units() {
     fi
 }
 
+test_fetch_chrome_tree_sparse_checkout_retry() {
+    local work="${TMP_DIR}/fetch-chrome-sparse-retry"
+    local origin_dir="${work}/origin.git"
+    local mirror_dir="${work}/gentoo-mirror"
+    local bin_dir="${work}/bin"
+    local sparse_count="${work}/sparse-count"
+    local checkout_count="${work}/checkout-count"
+    local extracted="${mirror_dir}/www-client/google-chrome"
+    local rc=0
+
+    setup_fetch_chrome_tree_work "${work}"
+
+    cat << EOF > "${bin_dir}/git"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "verify-commit" ]]; then
+    exit 0
+fi
+if [[ "\${1:-}" == "sparse-checkout" ]]; then
+    count=0
+    if [[ -f "${sparse_count}" ]]; then
+        count="\$(cat "${sparse_count}")"
+    fi
+    count=\$(( count + 1 ))
+    printf '%s\n' "\${count}" > "${sparse_count}"
+    if [[ "\${MOCK_SPARSE_FAIL:-0}" == "1" ]] || (( count == 1 )); then
+        exit 128
+    fi
+fi
+if [[ "\${1:-}" == "checkout" ]]; then
+    count=0
+    if [[ -f "${checkout_count}" ]]; then
+        count="\$(cat "${checkout_count}")"
+    fi
+    count=\$(( count + 1 ))
+    printf '%s\n' "\${count}" > "${checkout_count}"
+fi
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${bin_dir}/git"
+
+    # 1. Transient sparse-checkout failure skips checkout and retries
+    clone_partial_chrome_mirror "${origin_dir}" "${mirror_dir}"
+    rm --force "${sparse_count}" "${checkout_count}"
+    GENTOO_MIRROR_URL="file://${origin_dir}" \
+    GH_MODE="api_fail" \
+    NET_GH_RETRIES=1 \
+    NET_GIT_RETRIES=2 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+        "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" >/dev/null 2>&1
+    assert_eq "2" "$(cat "${sparse_count}")" \
+        "sparse-checkout failure triggers retry"
+    assert_eq "1" "$(cat "${checkout_count}")" \
+        "failed sparse-checkout stops before net_git checkout"
+    if [[ ! -f "${extracted}/google-chrome-130.0.0.1.ebuild" ]]; then
+        fail "retried sparse-checkout did not extract chrome ebuild"
+    fi
+
+    # 2. Persistent sparse-checkout failure exits non-zero without checkout
+    clone_partial_chrome_mirror "${origin_dir}" "${mirror_dir}"
+    rm --force "${sparse_count}" "${checkout_count}"
+    rc=0
+    GENTOO_MIRROR_URL="file://${origin_dir}" \
+    GH_MODE="api_fail" \
+    MOCK_SPARSE_FAIL=1 \
+    NET_GH_RETRIES=1 \
+    NET_GIT_RETRIES=2 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+        "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" \
+        >/dev/null 2>&1 || rc="${?}"
+    assert_eq "128" "${rc}" \
+        "persistent sparse-checkout failure exits non-zero"
+    assert_eq "2" "$(cat "${sparse_count}")" \
+        "persistent sparse-checkout failure retries NET_GIT_RETRIES times"
+    if [[ -f "${checkout_count}" ]]; then
+        fail "persistent sparse-checkout failure must not run checkout"
+    fi
+}
+
+test_update_chrome_workflow_clone_rm_guard() {
+    local workflow="${REPO_ROOT}/.github/workflows/update-chrome.yml"
+    local work="${TMP_DIR}/workflow-clone-rm-guard"
+    local bin_dir="${work}/bin"
+    local rm_count="${work}/rm-count"
+    local git_log="${work}/git.log"
+    local clone_script="${work}/clone-step.sh"
+    local py_bin
+    local rc=0
+
+    if ! py_bin="$(find_yaml_python)"; then
+        fail "python3 with PyYAML is required for workflow verification"
+    fi
+
+    mkdir --parents "${bin_dir}"
+    "${py_bin}" - "${workflow}" "${clone_script}" << 'EOF'
+from pathlib import Path
+import sys
+import yaml
+
+data = yaml.safe_load(Path(sys.argv[1]).read_text(encoding="utf-8"))
+steps = {s["name"]: s for s in data["jobs"]["update"]["steps"]}
+run_body = steps["Clone gentoo-mirror/gentoo Commit"]["run"]
+Path(sys.argv[2]).write_text(
+    "#!/usr/bin/env bash\nset -euo pipefail\n" + run_body,
+    encoding="utf-8",
+)
+EOF
+
+    cat << EOF > "${bin_dir}/rm"
+#!/usr/bin/env bash
+set -euo pipefail
+count=0
+if [[ -f "${rm_count}" ]]; then
+    count="\$(cat "${rm_count}")"
+fi
+count=\$(( count + 1 ))
+printf '%s\n' "\${count}" > "${rm_count}"
+exit 1
+EOF
+    cat << EOF > "${bin_dir}/git"
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "\${*}" >> "${git_log}"
+exit 0
+EOF
+    chmod +x "${bin_dir}/rm" "${bin_dir}/git"
+
+    (
+        cd "${REPO_ROOT}"
+        NET_GIT_RETRIES=2 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+            bash "${clone_script}" >/dev/null 2>&1
+    ) || rc="${?}"
+
+    assert_eq "1" "${rc}" \
+        "clone_gentoo_mirror exits non-zero when rm fails"
+    assert_eq "2" "$(cat "${rm_count}")" \
+        "clone_gentoo_mirror retries rm under net_retry"
+    if [[ -f "${git_log}" ]]; then
+        fail "clone_gentoo_mirror must not invoke net_git clone when rm fails"
+    fi
+}
+
 test_chrome_source_guard_and_deb_filename
 test_chrome_manifest_helpers
 test_chrome_stage_metadata_and_ebuild_units
@@ -1284,5 +1433,7 @@ test_fetch_chrome_tree_verified_and_fail_closed
 test_fetch_chrome_tree_api_fallback
 test_fetch_chrome_tree_fetch_fallback
 test_fetch_chrome_tree_retries_and_cleanup
+test_fetch_chrome_tree_sparse_checkout_retry
 test_update_chrome_workflow
+test_update_chrome_workflow_clone_rm_guard
 echo "All update-chrome tests passed."

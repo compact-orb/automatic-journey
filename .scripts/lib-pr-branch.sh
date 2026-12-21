@@ -19,7 +19,7 @@ pr_branch_git() {
         local basic_auth
         basic_auth="$(
             printf 'x-access-token:%s' "${GH_TOKEN}" | base64 --wrap=0
-        )"
+        )" || return
         LC_ALL=C \
         GIT_TERMINAL_PROMPT=0 \
         GIT_HTTP_LOW_SPEED_LIMIT="${low_speed_limit}" \
