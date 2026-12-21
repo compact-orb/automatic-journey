@@ -16,6 +16,31 @@ source "${TESTS_DIR}/lib/mock-git.sh"
 TMP_DIR="$(mktemp --directory)"
 trap 'rm --force --recursive "${TMP_DIR}"' EXIT
 
+test_sync_chrome_help() {
+    local flag
+    local rc
+    local sync_help
+
+    for flag in --help -h; do
+        rc=0
+        sync_help="$("${SCRIPT_DIR}/sync-chrome.sh" "${flag}" 2>&1)" ||
+            rc="${?}"
+        assert_eq "0" "${rc}" "sync-chrome.sh ${flag} exits 0"
+        assert_contains "${sync_help}" "CHROME_MIRROR_DIR" \
+            "sync-chrome.sh ${flag} documents CHROME_MIRROR_DIR"
+        assert_contains "${sync_help}" "GENTOO_MIRROR_URL" \
+            "sync-chrome.sh ${flag} documents GENTOO_MIRROR_URL"
+        assert_contains "${sync_help}" "GNUPGHOME" \
+            "sync-chrome.sh ${flag} documents GNUPGHOME"
+        assert_contains "${sync_help}" "GITHUB_EVENT_NAME" \
+            "sync-chrome.sh ${flag} documents GITHUB_EVENT_NAME"
+        assert_contains "${sync_help}" "PR_BRANCH" \
+            "sync-chrome.sh ${flag} documents PR_BRANCH"
+        assert_contains "${sync_help}" "WIDEVINE_URL" \
+            "sync-chrome.sh ${flag} documents WIDEVINE_URL"
+    done
+}
+
 test_sync_chrome_entry_script() {
     local work="${TMP_DIR}/sync-chrome-entry"
     local repo_dir="${work}/repo"
@@ -178,5 +203,6 @@ EOF
         "sync-chrome.sh cleans temp file on invalid should_update value"
 }
 
+test_sync_chrome_help
 test_sync_chrome_entry_script
 echo "All sync-chrome tests passed."

@@ -24,9 +24,15 @@ Usage: github-pr.sh --branch <branch> --message <msg> --target <dir> [options]
 Options:
   --base <branch>    PR base branch (default: ${GITHUB_REF_NAME:-main})
   --branch <branch>  Head branch name for the pull request
-  --help             Show this help message
+  --help, -h         Show this help message
   --message <msg>    Commit message and pull request title
   --target <dir>     Package directory to stage and commit
+
+Environment:
+  GH_TOKEN           GitHub token for HTTPS Git push/fetch and gh CLI auth
+  GITHUB_REF_NAME    Default PR base branch when --base is omitted
+  GITHUB_REPOSITORY  Target owner/repo (fallback: gh repo view)
+  GITHUB_SERVER_URL  GitHub server base URL (default: https://github.com)
 EOF
 }
 
@@ -54,7 +60,7 @@ while (( ${#} > 0 )); do
             PR_BRANCH="${2}"
             shift 2
             ;;
-        --help)
+        -h|--help)
             usage
             exit 0
             ;;

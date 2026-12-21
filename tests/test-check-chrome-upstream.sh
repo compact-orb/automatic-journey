@@ -95,18 +95,30 @@ run_check_chrome_upstream() {
 
 test_check_chrome_upstream_help() {
     local check_help
+    local flag
+    local rc
 
-    check_help="$("${SCRIPT_DIR}/check-chrome-upstream.sh" --help)"
-    assert_contains "${check_help}" "GITHUB_EVENT_NAME=schedule" \
-        "check-chrome-upstream.sh --help documents schedule gate"
-    assert_contains "${check_help}" "Widevine" \
-        "check-chrome-upstream.sh --help documents Widevine check"
-    assert_contains "${check_help}" "WIDEVINE_URL" \
-        "check-chrome-upstream.sh --help documents WIDEVINE_URL"
-    assert_contains "${check_help}" "PR_BRANCH" \
-        "check-chrome-upstream.sh --help documents PR_BRANCH"
-    assert_contains "${check_help}" "auto-update/google-chrome" \
-        "check-chrome-upstream.sh --help documents default PR_BRANCH"
+    for flag in --help -h; do
+        rc=0
+        check_help="$(
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" "${flag}" 2>&1
+        )" || rc="${?}"
+        assert_eq "0" "${rc}" "check-chrome-upstream.sh ${flag} exits 0"
+        assert_contains "${check_help}" "GITHUB_EVENT_NAME=schedule" \
+            "check-chrome-upstream.sh ${flag} documents schedule gate"
+        assert_contains "${check_help}" "GITHUB_EVENT_NAME" \
+            "check-chrome-upstream.sh ${flag} documents GITHUB_EVENT_NAME"
+        assert_contains "${check_help}" "GITHUB_OUTPUT" \
+            "check-chrome-upstream.sh ${flag} documents GITHUB_OUTPUT"
+        assert_contains "${check_help}" "PR_BRANCH" \
+            "check-chrome-upstream.sh ${flag} documents PR_BRANCH"
+        assert_contains "${check_help}" "auto-update/google-chrome" \
+            "check-chrome-upstream.sh ${flag} documents default PR_BRANCH"
+        assert_contains "${check_help}" "Widevine" \
+            "check-chrome-upstream.sh ${flag} documents Widevine check"
+        assert_contains "${check_help}" "WIDEVINE_URL" \
+            "check-chrome-upstream.sh ${flag} documents WIDEVINE_URL"
+    done
 }
 
 test_check_chrome_upstream_manual_and_fallbacks() {

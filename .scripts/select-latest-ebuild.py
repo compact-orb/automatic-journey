@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Select the highest PMS-versioned ebuild in a package directory."""
 
+import argparse
 from functools import cmp_to_key
 import os
 import re
@@ -80,11 +81,24 @@ def cmp_entry(a, b) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3:
-        sys.exit("Usage: select-latest-ebuild.py <target_dir> <pkg_name>")
+    parser = argparse.ArgumentParser(
+        prog="select-latest-ebuild.py",
+        description=(
+            "Select the highest PMS-versioned ebuild in a package directory."
+        ),
+    )
+    parser.add_argument(
+        "target_dir",
+        help="Package directory containing ebuild files",
+    )
+    parser.add_argument(
+        "pkg_name",
+        help="Package name prefix for matching ebuild filenames",
+    )
+    args = parser.parse_args(argv[1:])
 
-    target_dir = argv[1]
-    pkg_name = argv[2]
+    target_dir = args.target_dir
+    pkg_name = args.pkg_name
     prefix = f"{pkg_name}-"
     suffix = ".ebuild"
 

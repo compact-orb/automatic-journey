@@ -80,9 +80,22 @@ test_github_pr_option_validation() {
             "github-pr.sh prefix-only --base ${prefix} prints usage"
     done
 
-    output="$("${SCRIPT_DIR}/github-pr.sh" --help)"
-    assert_contains "${output}" "GITHUB_REF_NAME" \
-        "github-pr.sh --help documents GITHUB_REF_NAME default"
+    local flag
+    for flag in --help -h; do
+        rc=0
+        output="$("${SCRIPT_DIR}/github-pr.sh" "${flag}" 2>&1)" || rc="${?}"
+        assert_eq "0" "${rc}" "github-pr.sh ${flag} exits 0"
+        assert_contains "${output}" "--help, -h" \
+            "github-pr.sh ${flag} lists --help, -h"
+        assert_contains "${output}" "GITHUB_REF_NAME" \
+            "github-pr.sh ${flag} documents GITHUB_REF_NAME"
+        assert_contains "${output}" "GITHUB_REPOSITORY" \
+            "github-pr.sh ${flag} documents GITHUB_REPOSITORY"
+        assert_contains "${output}" "GH_TOKEN" \
+            "github-pr.sh ${flag} documents GH_TOKEN"
+        assert_contains "${output}" "GITHUB_SERVER_URL" \
+            "github-pr.sh ${flag} documents GITHUB_SERVER_URL"
+    done
 }
 
 test_github_pr_protected_branches() {

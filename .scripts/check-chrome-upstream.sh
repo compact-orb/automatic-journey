@@ -25,10 +25,14 @@ Options:
   --help, -h  Show this help message
 
 Environment:
-  PR_BRANCH     Remote PR branch to compare against upstream
-                (default: auto-update/google-chrome)
-  WIDEVINE_URL  Widevine binary URL to verify against Manifest
-                (default: DEFAULT_WV_URL in .scripts/ebuild-common.sh)
+  GITHUB_EVENT_NAME  Trigger event name; upstream checks run only for
+                     schedule (default: local)
+  GITHUB_OUTPUT      File path to append should_update=<value> (default:
+                     stdout)
+  PR_BRANCH          Open PR branch to compare against when local differs
+                     (default: auto-update/google-chrome)
+  WIDEVINE_URL       Widevine binary URL to verify against Manifest
+                     (default: DEFAULT_WV_URL in .scripts/ebuild-common.sh)
 EOF
 }
 
