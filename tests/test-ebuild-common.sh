@@ -77,6 +77,9 @@ test_pin_egit_commit() {
     local sha="2222222222222222222222222222222222222222"
     local good_ebuild="${TMP_DIR}/good.ebuild"
     local bad_ebuild="${TMP_DIR}/bad.ebuild"
+    local custom_ebuild="${TMP_DIR}/staged-nightcap.ebuild"
+    local err_out=""
+    local rc=0
 
     printf 'EAPI=8\nEGIT_COMMIT="0000000000000000000000000000000000000000"\n' \
         > "${good_ebuild}"
@@ -85,11 +88,34 @@ test_pin_egit_commit() {
         "pin_egit_commit updates EGIT_COMMIT"
 
     printf 'EAPI=8\n' > "${bad_ebuild}"
-    if pin_egit_commit "${bad_ebuild}" "${sha}" >/dev/null 2>&1; then
-        fail "pin_egit_commit should fail when EGIT_COMMIT is absent"
-    fi
+    rc=0
+    err_out="$(pin_egit_commit "${bad_ebuild}" "${sha}" 2>&1)" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "pin_egit_commit should fail when EGIT_COMMIT is absent"
+    assert_contains "${err_out}" \
+        "Error: Failed to pin EGIT_COMMIT in bad.ebuild." \
+        "pin_egit_commit logs basename by default on error"
+    assert_not_contains "${err_out}" "${TMP_DIR}" \
+        "pin_egit_commit does not log deleted temp directory path"
     if [[ -e "${bad_ebuild}" ]]; then
         fail "pin_egit_commit should remove unpinned ebuild on error"
+    fi
+
+    local custom_label="games-util/nightcap/nightcap-1.0.0.ebuild"
+    printf 'EAPI=8\n' > "${custom_ebuild}"
+    rc=0
+    err_out="$(
+        pin_egit_commit "${custom_ebuild}" "${sha}" "${custom_label}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "pin_egit_commit fails with custom display name when EGIT_COMMIT absent"
+    assert_contains "${err_out}" \
+        "Error: Failed to pin EGIT_COMMIT in ${custom_label}." \
+        "pin_egit_commit logs optional display name on error"
+    assert_not_contains "${err_out}" "${TMP_DIR}" \
+        "pin_egit_commit with display name omits temp directory path"
+    if [[ -e "${custom_ebuild}" ]]; then
+        fail "pin_egit_commit with display name removes unpinned ebuild"
     fi
 }
 

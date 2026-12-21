@@ -163,40 +163,60 @@ else
     if [[ -n "${pr_ebuilds}" && "${upstream_ebuilds}" == "${pr_ebuilds}" ]];
     then
         pr_ref="refs/remotes/origin/auto-update/google-chrome"
-        pr_wv_line="$(
+        show_err_file="$(mktemp)"
+        show_rc=0
+        pr_manifest="$(
             pr_branch_git show \
-                "${pr_ref}:www-client/google-chrome/Manifest" 2>/dev/null |
-                grep --extended-regexp '^DIST libwidevinecdm\.so ' |
-                head --lines=1 || true
-        )"
-        wv_rc=0
-        widevine_is_up_to_date "${pr_wv_line}" || wv_rc="${?}"
-        case "${wv_rc}" in
-            0)
-                printf 'Chrome ebuilds and Widevine are already up to date on '
-                printf 'origin/auto-update/google-chrome; '
-                printf 'skipping clone and update.\n'
-                emit_should_update "false"
-                ;;
-            1)
-                printf 'Widevine checksum changed relative to '
-                printf 'origin/auto-update/google-chrome; '
-                printf 'proceeding with full sync.\n'
-                emit_should_update "true"
-                ;;
-            2)
-                printf 'Widevine Manifest entry missing on '
-                printf 'origin/auto-update/google-chrome; '
-                printf 'proceeding with full sync.\n'
-                emit_should_update "true"
-                ;;
-            *)
-                printf 'Widevine check failed relative to '
-                printf 'origin/auto-update/google-chrome; '
-                printf 'falling back to full sync.\n'
-                emit_should_update "true"
-                ;;
-        esac
+                "${pr_ref}:www-client/google-chrome/Manifest" \
+                2>"${show_err_file}"
+        )" || show_rc="${?}"
+        if (( show_rc != 0 )); then
+            show_err="$(cat "${show_err_file}")"
+            rm --force "${show_err_file}"
+            if [[ -n "${show_err}" ]]; then
+                printf '%s\n' "${show_err}" >&2
+            fi
+            printf 'Warning: failed to read Manifest on ' >&2
+            printf 'origin/auto-update/google-chrome (exit %d); ' \
+                "${show_rc}" >&2
+            printf 'falling back to full sync.\n' >&2
+            emit_should_update "true"
+        else
+            rm --force "${show_err_file}"
+            pr_wv_line="$(
+                printf '%s\n' "${pr_manifest}" |
+                    grep --extended-regexp '^DIST libwidevinecdm\.so ' |
+                    head --lines=1 || true
+            )"
+            wv_rc=0
+            widevine_is_up_to_date "${pr_wv_line}" || wv_rc="${?}"
+            case "${wv_rc}" in
+                0)
+                    printf 'Chrome ebuilds and Widevine are already up to '
+                    printf 'date on origin/auto-update/google-chrome; '
+                    printf 'skipping clone and update.\n'
+                    emit_should_update "false"
+                    ;;
+                1)
+                    printf 'Widevine checksum changed relative to '
+                    printf 'origin/auto-update/google-chrome; '
+                    printf 'proceeding with full sync.\n'
+                    emit_should_update "true"
+                    ;;
+                2)
+                    printf 'Widevine Manifest entry missing on '
+                    printf 'origin/auto-update/google-chrome; '
+                    printf 'proceeding with full sync.\n'
+                    emit_should_update "true"
+                    ;;
+                *)
+                    printf 'Widevine check failed relative to '
+                    printf 'origin/auto-update/google-chrome; '
+                    printf 'falling back to full sync.\n'
+                    emit_should_update "true"
+                    ;;
+            esac
+        fi
     else
         echo "Upstream Chrome ebuild list changed; proceeding with full sync."
         emit_should_update "true"

@@ -79,13 +79,15 @@ pkg_postinst() {
 	if [[ -z "${ROOT}" ]]; then
 		if command -v sysctl >/dev/null 2>&1; then
 			sysctl --load "${EROOT}/etc/sysctl.d/90-gcm.conf" \
-				>/dev/null 2>&1 || true
+				|| ewarn "sysctl --load failed; run manually: sysctl --load ${EROOT}/etc/sysctl.d/90-gcm.conf"
 		fi
 		if command -v nmcli >/dev/null 2>&1; then
-			nmcli general reload >/dev/null 2>&1 || true
+			nmcli general reload \
+				|| ewarn "nmcli general reload failed; if NetworkManager is running, run manually: nmcli general reload"
 		fi
 		if systemd_is_booted; then
-			systemctl daemon-reload >/dev/null 2>&1 || true
+			systemctl daemon-reload \
+				|| ewarn "systemctl daemon-reload failed; run manually: systemctl daemon-reload"
 		fi
 	fi
 
