@@ -3,6 +3,8 @@
 
 set -euo pipefail
 
+shopt -s nullglob
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
@@ -28,44 +30,29 @@ Arguments:
 EOF
 }
 
-while (( ${#} > 0 )); do
-    case "${1}" in
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        --)
-            shift
-            break
-            ;;
-        -*)
-            echo "Error: Unknown option: ${1}" >&2
-            usage >&2
-            exit 1
-            ;;
-        *)
-            break
-            ;;
-    esac
-done
+parse_updater_args usage "${@}"
 
-TARGET_PKG="${1:-all}"
-TARGET_TAG="${2:-}"
+TARGET_PKG="${UPDATER_ARGS[0]:-all}"
+TARGET_TAG="${UPDATER_ARGS[1]:-}"
 
-update_pkg() {
-    local pkg_name="$1"
-    local upstream_repo="$2"
+tmp_dir="$(mktemp --directory)"
+trap 'rm --force --recursive "${tmp_dir}"' EXIT
+
+STAGED_PKGS=()
+STAGED_VERS=()
+STAGED_SHAS=()
+STAGED_TPLS=()
+STAGED_FILES=()
+
+stage_pkg() {
+    local pkg_name="${1}"
+    local upstream_repo="${2}"
     local overlay_dir="${REPO_ROOT}/games-util/${pkg_name}"
     local tag="${TARGET_TAG}"
 
     if [[ -z "${tag}" ]]; then
         echo "Checking upstream for latest ${pkg_name} qt6 tag..."
-        tag="$(net_git_ls_remote --refs --tags "${upstream_repo}.git" |
-            awk -F'refs/tags/' '
-                $2 ~ /^v[0-9]+(\.[0-9]+)+-qt6$/ { print $2 }
-            ' |
-            sort --version-sort |
-            tail --lines=1)"
+        tag="$(latest_git_tag "${upstream_repo}" '^v[0-9]+(\.[0-9]+)+-qt6$')"
     fi
 
     local ver="${tag#v}"
@@ -85,23 +72,11 @@ update_pkg() {
     echo "${pkg_name}: target tag ${full_tag} (version ${ver})"
 
     local template_ebuild
-    if ! template_ebuild="$(select_latest_ebuild "${overlay_dir}" \
-        "${pkg_name}")"; then
-        echo "Error: No template ebuild found in ${overlay_dir}" >&2
+    template_ebuild="$(find_template_ebuild "${overlay_dir}" "${pkg_name}")" ||
         exit 1
-    fi
-    local existing_ebuilds=("${overlay_dir}/${pkg_name}"-*.ebuild)
 
-    local target_ebuild="${overlay_dir}/${pkg_name}-${ver}.ebuild"
-    if ebuild_is_up_to_date "${overlay_dir}" "${pkg_name}" "${ver}"; then
-        echo "${pkg_name} is up to date (${ver})."
-        return 0
-    fi
-    if [[ -n "${PR_BRANCH:-}" ]] && pr_branch_has_ebuild_version \
-        "${REPO_ROOT}" "${PR_BRANCH}" "games-util/${pkg_name}" \
-        "${pkg_name}" "${ver}"; then
-        printf '%s is already up to date on origin/%s (%s).\n' \
-            "${pkg_name}" "${PR_BRANCH#origin/}" "${ver}"
+    if package_is_up_to_date "${REPO_ROOT}" "games-util/${pkg_name}" \
+        "${pkg_name}" "${ver}" "${pkg_name}"; then
         return 0
     fi
 
@@ -109,33 +84,61 @@ update_pkg() {
     commit_sha="$(resolve_tag_commit "${upstream_repo}" "${full_tag}")"
     echo "${pkg_name}: resolved ${full_tag} -> ${commit_sha}"
 
-    echo "Creating ${target_ebuild} from ${template_ebuild}..."
-    cp "${template_ebuild}" "${target_ebuild}"
-    pin_egit_commit "${target_ebuild}" "${commit_sha}"
+    local pkg_stage_dir="${tmp_dir}/${pkg_name}"
+    local staged_ebuild="${pkg_stage_dir}/${pkg_name}-${ver}.ebuild"
+    mkdir --parents "${pkg_stage_dir}"
+    cp "${template_ebuild}" "${staged_ebuild}"
+    pin_egit_commit "${staged_ebuild}" "${commit_sha}"
 
-    local old_ebuild
-    for old_ebuild in "${existing_ebuilds[@]}"; do
-        echo "Removing old ebuild: $(basename "${old_ebuild}")"
-        rm --force "${old_ebuild}"
+    STAGED_PKGS+=("${pkg_name}")
+    STAGED_VERS+=("${ver}")
+    STAGED_SHAS+=("${commit_sha}")
+    STAGED_TPLS+=("${template_ebuild}")
+    STAGED_FILES+=("${staged_ebuild}")
+}
+
+commit_staged_pkgs() {
+    local i
+    local pkg_name
+    local ver
+    local commit_sha
+    local template_ebuild
+    local staged_ebuild
+    local overlay_dir
+    local target_ebuild
+
+    for i in "${!STAGED_PKGS[@]}"; do
+        pkg_name="${STAGED_PKGS[${i}]}"
+        ver="${STAGED_VERS[${i}]}"
+        commit_sha="${STAGED_SHAS[${i}]}"
+        template_ebuild="${STAGED_TPLS[${i}]}"
+        staged_ebuild="${STAGED_FILES[${i}]}"
+        overlay_dir="${REPO_ROOT}/games-util/${pkg_name}"
+        target_ebuild="${overlay_dir}/${pkg_name}-${ver}.ebuild"
+
+        commit_staged_ebuild "${overlay_dir}" "${pkg_name}" \
+            "${staged_ebuild}" "${target_ebuild}" "${template_ebuild}"
+        echo "Updated ${pkg_name} ebuild to ${ver} (${commit_sha})."
     done
-
-    echo "Updated ${pkg_name} ebuild to ${ver} (${commit_sha})."
 }
 
 case "${TARGET_PKG}" in
     all)
-        update_pkg "mcpelauncher" \
+        stage_pkg "mcpelauncher" \
             "https://github.com/minecraft-linux/mcpelauncher-manifest"
-        update_pkg "mcpelauncher-ui-qt" \
+        stage_pkg "mcpelauncher-ui-qt" \
             "https://github.com/minecraft-linux/mcpelauncher-ui-manifest"
+        commit_staged_pkgs
         ;;
     mcpelauncher)
-        update_pkg "mcpelauncher" \
+        stage_pkg "mcpelauncher" \
             "https://github.com/minecraft-linux/mcpelauncher-manifest"
+        commit_staged_pkgs
         ;;
     mcpelauncher-ui-qt)
-        update_pkg "mcpelauncher-ui-qt" \
+        stage_pkg "mcpelauncher-ui-qt" \
             "https://github.com/minecraft-linux/mcpelauncher-ui-manifest"
+        commit_staged_pkgs
         ;;
     *)
         echo "Usage: $0 [all|mcpelauncher|mcpelauncher-ui-qt] [tag]" >&2
