@@ -95,6 +95,8 @@ test_github_pr_option_validation() {
             "github-pr.sh ${flag} documents GH_TOKEN"
         assert_contains "${output}" "GITHUB_SERVER_URL" \
             "github-pr.sh ${flag} documents GITHUB_SERVER_URL"
+        assert_contains "${output}" "NET_GH_RETRIES" \
+            "github-pr.sh ${flag} documents NET_GH_RETRIES"
     done
 }
 

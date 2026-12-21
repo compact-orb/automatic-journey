@@ -97,6 +97,7 @@ cmd_check_changes() {
 
 cmd_restore_artifact() {
     local artifact_dir="${ARTIFACT_DIR:-}"
+    local symlink_path=""
     local target="${TARGET:-}"
     target="${target%/}"
 
@@ -116,11 +117,13 @@ cmd_restore_artifact() {
     # when many entries or symlinks would fill a find | grep --quiet pipe.
     if [[ -z "$(find "${artifact_dir}" -mindepth 1 -maxdepth 1 \
         -print -quit)" ]]; then
-        echo "Error: Artifact directory is empty." >&2
+        echo "Error: Artifact directory is empty: ${artifact_dir}" >&2
         exit 1
     fi
-    if [[ -n "$(find "${artifact_dir}" -type l -print -quit)" ]]; then
-        echo "Error: Refusing symlink in package artifact." >&2
+    symlink_path="$(find "${artifact_dir}" -type l -print -quit)"
+    if [[ -n "${symlink_path}" ]]; then
+        printf 'Error: Refusing symlink in package artifact: %s\n' \
+            "${symlink_path}" >&2
         exit 1
     fi
     # Precondition: callers must run cmd_validate_target first so target

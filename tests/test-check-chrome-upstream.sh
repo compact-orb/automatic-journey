@@ -106,12 +106,18 @@ test_check_chrome_upstream_help() {
             "${SCRIPT_DIR}/check-chrome-upstream.sh" "${flag}" 2>&1
         )" || rc="${?}"
         assert_eq "0" "${rc}" "check-chrome-upstream.sh ${flag} exits 0"
+        assert_contains "${check_help}" "GH_TOKEN" \
+            "check-chrome-upstream.sh ${flag} documents GH_TOKEN"
         assert_contains "${check_help}" "GITHUB_EVENT_NAME=schedule" \
             "check-chrome-upstream.sh ${flag} documents schedule gate"
         assert_contains "${check_help}" "GITHUB_EVENT_NAME" \
             "check-chrome-upstream.sh ${flag} documents GITHUB_EVENT_NAME"
         assert_contains "${check_help}" "GITHUB_OUTPUT" \
             "check-chrome-upstream.sh ${flag} documents GITHUB_OUTPUT"
+        assert_contains "${check_help}" "GITHUB_REPOSITORY" \
+            "check-chrome-upstream.sh ${flag} documents GITHUB_REPOSITORY"
+        assert_contains "${check_help}" "GITHUB_SERVER_URL" \
+            "check-chrome-upstream.sh ${flag} documents GITHUB_SERVER_URL"
         assert_contains "${check_help}" "PR_BRANCH" \
             "check-chrome-upstream.sh ${flag} documents PR_BRANCH"
         assert_contains "${check_help}" "auto-update/google-chrome" \
@@ -362,16 +368,18 @@ test_check_chrome_upstream_widevine_errors_and_missing_manifest() {
         "Widevine fetch failure does not claim checksum changed"
 
     # 2. Non-HTTPS WIDEVINE_URL falls back without claiming checksum drift
+    local bad_wv_url="http://example.invalid/libwidevinecdm.so"
     output="$(
         run_check_chrome_upstream "${repo_dir}" "${bin_dir}" \
             "${gh_log}" "${gh_out}" \
             MOCK_GH_OUT="google-chrome-130.0.0.1.ebuild" \
-            WIDEVINE_URL="http://example.invalid/libwidevinecdm.so"
+            WIDEVINE_URL="${bad_wv_url}"
     )"
     assert_eq "should_update=true" "$(cat "${gh_out}")" \
         "non-HTTPS WIDEVINE_URL emits should_update=true"
-    assert_contains "${output}" "Warning: WIDEVINE_URL must use https://" \
-        "non-HTTPS WIDEVINE_URL logs warning"
+    assert_contains "${output}" \
+        "Warning: WIDEVINE_URL must use https://: ${bad_wv_url};" \
+        "non-HTTPS WIDEVINE_URL logs warning with URL"
     assert_contains "${output}" \
         "Widevine check failed; falling back to full sync." \
         "non-HTTPS WIDEVINE_URL logs fallback message"

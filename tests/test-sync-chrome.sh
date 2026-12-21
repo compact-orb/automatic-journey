@@ -30,10 +30,16 @@ test_sync_chrome_help() {
             "sync-chrome.sh ${flag} documents CHROME_MIRROR_DIR"
         assert_contains "${sync_help}" "GENTOO_MIRROR_URL" \
             "sync-chrome.sh ${flag} documents GENTOO_MIRROR_URL"
-        assert_contains "${sync_help}" "GNUPGHOME" \
-            "sync-chrome.sh ${flag} documents GNUPGHOME"
+        assert_contains "${sync_help}" "GH_TOKEN" \
+            "sync-chrome.sh ${flag} documents GH_TOKEN"
         assert_contains "${sync_help}" "GITHUB_EVENT_NAME" \
             "sync-chrome.sh ${flag} documents GITHUB_EVENT_NAME"
+        assert_contains "${sync_help}" "GITHUB_REPOSITORY" \
+            "sync-chrome.sh ${flag} documents GITHUB_REPOSITORY"
+        assert_contains "${sync_help}" "GITHUB_SERVER_URL" \
+            "sync-chrome.sh ${flag} documents GITHUB_SERVER_URL"
+        assert_contains "${sync_help}" "GNUPGHOME" \
+            "sync-chrome.sh ${flag} documents GNUPGHOME"
         assert_contains "${sync_help}" "PR_BRANCH" \
             "sync-chrome.sh ${flag} documents PR_BRANCH"
         assert_contains "${sync_help}" "WIDEVINE_URL" \

@@ -228,8 +228,9 @@ Workflows:
   `.scripts/check-chrome-upstream.sh`, verifying the `gentoo-mirror/gentoo`
   commit PGP signature, fetching and verifying the tree with
   `.scripts/fetch-chrome-tree.sh`, and rendering ebuilds via
-  `.scripts/update-chrome.sh`. Manual runs always re-fetch and re-hash
-  `libwidevinecdm.so`.
+  `.scripts/update-chrome.sh`. Scheduled runs also verify `libwidevinecdm.so`
+  when ebuild filenames match, while manual `workflow_dispatch` runs skip the
+  upstream pre-check to force a full sync.
 - **`update-mcpelauncher.yml`**: Updates `games-util/mcpelauncher` and
   `games-util/mcpelauncher-ui-qt` via `.scripts/update-mcpelauncher.sh` and
   `reusable-package-update.yml`.

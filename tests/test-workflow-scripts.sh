@@ -206,7 +206,8 @@ test_restore_artifact_and_symlink_guard() {
     if (( rc == 0 )); then
         fail "restore-artifact should fail on empty ARTIFACT_DIR"
     fi
-    assert_contains "${err_out}" "Error: Artifact directory is empty." \
+    assert_contains "${err_out}" \
+        "Error: Artifact directory is empty: ${empty_art}" \
         "restore-artifact reports empty artifact dir"
 
     # Regression test: thousands of symlinks overflow the pipe buffer that
@@ -232,7 +233,7 @@ EOF
         fail "restore-artifact bypassed symlink guard under pipefail"
     fi
     assert_contains "${err_out}" \
-        "Error: Refusing symlink in package artifact." \
+        "Error: Refusing symlink in package artifact: ${sym_art}/symlink-" \
         "restore-artifact refuses artifact with 5000 symlinks"
     assert_eq "original" "$(cat "${target}/keep.txt")" \
         "symlink refusal leaves target untouched"
