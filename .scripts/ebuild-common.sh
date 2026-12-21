@@ -184,12 +184,13 @@ resolve_tag_commit() {
 pin_egit_commit() {
     local ebuild_path="${1}"
     local commit_sha="${2}"
+    local display_name="${3:-$(basename "${ebuild_path}")}"
 
     sed --expression="s/^EGIT_COMMIT=\".*\"/EGIT_COMMIT=\"${commit_sha}\"/" \
         --in-place "${ebuild_path}"
     if ! grep --fixed-strings --quiet "EGIT_COMMIT=\"${commit_sha}\"" \
         "${ebuild_path}"; then
-        echo "Error: Failed to pin EGIT_COMMIT in ${ebuild_path}." >&2
+        echo "Error: Failed to pin EGIT_COMMIT in ${display_name}." >&2
         rm --force "${ebuild_path}"
         return 1
     fi

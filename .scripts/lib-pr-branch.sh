@@ -37,16 +37,34 @@ pr_branch_git() {
 _pr_branch_resolve_repo() {
     local repo_root="${1:-.}"
     local repo="${GITHUB_REPOSITORY:-}"
+    local err_file=""
+    local repo_err=""
+    local rc=0
 
     if [[ -n "${repo}" ]]; then
         printf '%s\n' "${repo}"
         return 0
     fi
 
+    err_file="$(mktemp)"
     repo="$(
-        cd "${repo_root}" 2>/dev/null &&
-            net_gh repo view --jq .nameWithOwner --json nameWithOwner || true
-    )"
+        {
+            cd "${repo_root}" &&
+                net_gh repo view --jq .nameWithOwner --json nameWithOwner
+        } 2>"${err_file}"
+    )" || rc="${?}"
+
+    if (( rc != 0 )); then
+        repo_err="$(cat "${err_file}")"
+        rm --force "${err_file}"
+        if [[ -n "${repo_err}" ]]; then
+            printf '%s\n' "${repo_err}" >&2
+        fi
+        printf 'Warning: failed to resolve repository via gh ' >&2
+        printf '(exit %d).\n' "${rc}" >&2
+        return 1
+    fi
+    rm --force "${err_file}"
     if [[ -n "${repo}" ]]; then
         printf '%s\n' "${repo}"
         return 0

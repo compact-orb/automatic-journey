@@ -841,6 +841,81 @@ test_check_chrome_upstream_matching_and_updates() {
         "prefix-only PR_BRANCH emits should_update=true"
     assert_not_contains "$(cat "${gh_log}")" "pr list" \
         "prefix-only PR_BRANCH skips open PR lookup"
+
+    # 17. Failing git show on PR branch replays stderr and avoids missing-entry
+    local fail_git_bin="${work}/bin-fail-git-show"
+    mkdir --parents "${fail_git_bin}"
+    cat << EOF > "${fail_git_bin}/git"
+#!/usr/bin/env bash
+if [[ "\${1:-}" == "show" ]]; then
+    printf 'fatal: unable to fetch blob for Manifest\n' >&2
+    exit 128
+fi
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${fail_git_bin}/git"
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        CURL_STATIC_BODY="widevine-binary-v1" \
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
+        MOCK_GH_PR_OUT="42" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${fail_git_bin}:${bin_dir}:${PATH}" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "PR branch git show failure emits should_update=true"
+    assert_contains "${output}" "fatal: unable to fetch blob for Manifest" \
+        "PR branch git show failure replays git stderr"
+    assert_contains "${output}" \
+        "Warning: failed to read Manifest on origin/auto-update/google-chrome" \
+        "PR branch git show failure logs Manifest read warning"
+    assert_contains "${output}" "(exit 128)" \
+        "PR branch git show failure logs exit status"
+    assert_not_contains "${output}" "Widevine Manifest entry missing" \
+        "PR branch git show failure does not report missing Widevine entry"
+
+    # 18. PR branch Manifest without Widevine entry still logs missing-entry
+    local empty_git_bin="${work}/bin-empty-manifest-show"
+    mkdir --parents "${empty_git_bin}"
+    cat << EOF > "${empty_git_bin}/git"
+#!/usr/bin/env bash
+if [[ "\${1:-}" == "show" ]]; then
+    exit 0
+fi
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${empty_git_bin}/git"
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        CURL_STATIC_BODY="widevine-binary-v1" \
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
+        MOCK_GH_PR_OUT="42" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${empty_git_bin}:${bin_dir}:${PATH}" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "PR branch missing Widevine entry emits should_update=true"
+    assert_contains "${output}" \
+        "Widevine Manifest entry missing on origin/auto-update/google-chrome" \
+        "PR branch missing Widevine entry logs missing-entry message"
+    assert_not_contains "${output}" "failed to read Manifest" \
+        "PR branch missing Widevine entry does not log Manifest read error"
 }
 
 install_mock_chrome_tree_tools() {

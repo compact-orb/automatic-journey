@@ -707,41 +707,79 @@ EOF
     assert_eq "2" "$(cat "${gh_count}")" \
         "_pr_branch_resolve_repo retries transient gh failure once"
 
-    # 2. _pr_branch_resolve_repo respects NET_GH_RETRIES on persistent failure
+    # 2. _pr_branch_resolve_repo respects NET_GH_RETRIES and replays stderr
     rm --force "${gh_count}"
     rc=0
-    env --unset=GITHUB_REPOSITORY \
-        MOCK_GH_MODE="always-fail" \
-        NET_GH_RETRIES=2 \
-        NET_GH_TIMEOUT=5 \
-        NET_RETRY_DELAY=0 \
-        PATH="${bin_dir}:${PATH}" \
-        bash -c '
-            source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
-            _pr_branch_resolve_repo "'"${repo_dir}"'"
-        ' >/dev/null 2>&1 || rc="${?}"
+    err_output="$(
+        env --unset=GITHUB_REPOSITORY \
+            MOCK_GH_MODE="always-fail" \
+            NET_GH_RETRIES=2 \
+            NET_GH_TIMEOUT=5 \
+            NET_RETRY_DELAY=0 \
+            PATH="${bin_dir}:${PATH}" \
+            bash -c '
+                source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
+                _pr_branch_resolve_repo "'"${repo_dir}"'"
+            ' 2>&1
+    )" || rc="${?}"
     assert_eq "1" "${rc}" \
         "_pr_branch_resolve_repo returns 1 when retries exhausted"
     assert_eq "2" "$(cat "${gh_count}")" \
         "_pr_branch_resolve_repo stops after NET_GH_RETRIES attempts"
+    assert_contains "${err_output}" "simulated gh failure" \
+        "_pr_branch_resolve_repo replays gh stderr on failure"
+    assert_contains "${err_output}" \
+        "Warning: failed to resolve repository via gh (exit 1)." \
+        "_pr_branch_resolve_repo logs exit status on failure"
 
-    # 3. _pr_branch_resolve_repo enforces NET_GH_TIMEOUT on hanging gh
+    # 3. _pr_branch_resolve_repo enforces NET_GH_TIMEOUT and logs exit 124
     rm --force "${gh_count}"
     rc=0
-    env --unset=GITHUB_REPOSITORY \
-        MOCK_GH_MODE="hang" \
-        NET_GH_RETRIES=1 \
-        NET_GH_TIMEOUT=1 \
-        NET_RETRY_DELAY=0 \
-        PATH="${bin_dir}:${PATH}" \
-        bash -c '
-            source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
-            _pr_branch_resolve_repo "'"${repo_dir}"'"
-        ' >/dev/null 2>&1 || rc="${?}"
+    err_output="$(
+        env --unset=GITHUB_REPOSITORY \
+            MOCK_GH_MODE="hang" \
+            NET_GH_RETRIES=1 \
+            NET_GH_TIMEOUT=1 \
+            NET_RETRY_DELAY=0 \
+            PATH="${bin_dir}:${PATH}" \
+            bash -c '
+                source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
+                _pr_branch_resolve_repo "'"${repo_dir}"'"
+            ' 2>&1
+    )" || rc="${?}"
     assert_eq "1" "${rc}" \
         "_pr_branch_resolve_repo fails when gh repo view times out"
     assert_eq "1" "$(cat "${gh_count}")" \
         "_pr_branch_resolve_repo invokes gh once before timeout exit"
+    assert_contains "${err_output}" \
+        "Warning: failed to resolve repository via gh (exit 124)." \
+        "_pr_branch_resolve_repo logs timeout exit status"
+
+    # 3b. pr_branch_has_open_pr surfaces gh repo view stderr and fails open
+    rm --force "${gh_count}"
+    rc=0
+    err_output="$(
+        env --unset=GITHUB_REPOSITORY \
+            MOCK_GH_MODE="always-fail" \
+            NET_GH_RETRIES=1 \
+            NET_GH_TIMEOUT=5 \
+            NET_RETRY_DELAY=0 \
+            PATH="${bin_dir}:${PATH}" \
+            bash -c '
+                source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
+                pr_branch_has_open_pr "'"${repo_dir}"'" "auto-update/pkg"
+            ' 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "pr_branch_has_open_pr fails open when gh repo view fails"
+    assert_contains "${err_output}" "simulated gh failure" \
+        "pr_branch_has_open_pr preserves gh repo view stderr"
+    assert_contains "${err_output}" \
+        "Warning: failed to resolve repository via gh (exit 1)." \
+        "pr_branch_has_open_pr logs repo resolution exit status"
+    assert_contains "${err_output}" \
+        "Warning: repository context unavailable for auto-update/pkg;" \
+        "pr_branch_has_open_pr still logs fallback warning"
 
     # shellcheck source=.scripts/lib-pr-branch.sh
     source "${SCRIPT_DIR}/lib-pr-branch.sh"

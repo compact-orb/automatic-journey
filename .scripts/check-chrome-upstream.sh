@@ -206,12 +206,28 @@ else
     if [[ -n "${pr_ebuilds}" && "${upstream_ebuilds}" == "${pr_ebuilds}" ]];
     then
         pr_ref="refs/remotes/origin/${pr_branch}"
+        show_err_file="$(mktemp)"
+        show_rc=0
         pr_manifest="$(
             pr_branch_git show \
-                "${pr_ref}:www-client/google-chrome/Manifest" 2>/dev/null ||
-                true
-        )"
-        check_widevine_manifest "${pr_manifest}" "origin/${pr_branch}"
+                "${pr_ref}:www-client/google-chrome/Manifest" \
+                2>"${show_err_file}"
+        )" || show_rc="${?}"
+        if (( show_rc != 0 )); then
+            show_err="$(cat "${show_err_file}")"
+            rm --force "${show_err_file}"
+            if [[ -n "${show_err}" ]]; then
+                printf '%s\n' "${show_err}" >&2
+            fi
+            printf 'Warning: failed to read Manifest on origin/%s ' \
+                "${pr_branch}" >&2
+            printf '(exit %d); falling back to full sync.\n' \
+                "${show_rc}" >&2
+            emit_should_update "true"
+        else
+            rm --force "${show_err_file}"
+            check_widevine_manifest "${pr_manifest}" "origin/${pr_branch}"
+        fi
     else
         echo "Upstream Chrome ebuild list changed; proceeding with full sync."
         emit_should_update "true"
