@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run offline lint, syntax, Manifest, and helper tests for automatic-journey.
+# Run offline lint, syntax, Manifest, and test suites for automatic-journey.
 
 set -euo pipefail
 
