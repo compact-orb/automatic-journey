@@ -233,6 +233,8 @@ widevine_manifest_entry() {
         return 1
     fi
 
+    # Include a BLAKE2B prefix to prevent Portage DISTDIR cache collisions
+    # when upstream replaces libwidevinecdm.so in place.
     dist_name="libwidevinecdm-${b2:0:16}.so"
     printf 'DIST %s %s %s %s %s %s\n' \
         "${dist_name}" "${size}" "${b2_label}" "${b2}" \

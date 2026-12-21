@@ -569,13 +569,19 @@ assert_lint_cli_help() {
     local flag="${1}"
     local stdout_file="${TMP_DIR}/lint-help.out"
     local stderr_file="${TMP_DIR}/lint-help.err"
+    local out
     local rc=0
 
     "${LINT_SCRIPT}" "${flag}" \
         >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
     assert_eq "0" "${rc}" "lint.sh ${flag} exits 0"
-    assert_contains "$(cat "${stdout_file}")" "Usage: lint.sh" \
+    out="$(cat "${stdout_file}")"
+    assert_contains "${out}" "Usage: lint.sh" \
         "lint.sh ${flag} prints usage to stdout"
+    assert_contains "${out}" "Environment:" \
+        "lint.sh ${flag} prints Environment section"
+    assert_contains "${out}" "LINT_JOBS" \
+        "lint.sh ${flag} documents LINT_JOBS"
     assert_eq "" "$(cat "${stderr_file}")" \
         "lint.sh ${flag} writes nothing to stderr"
 }

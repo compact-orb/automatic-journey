@@ -112,8 +112,8 @@ cmd_restore_artifact() {
         echo "Error: Artifact directory missing: ${artifact_dir}" >&2
         exit 1
     fi
-    # Use find -print -quit instead of find | grep --quiet . to avoid
-    # SIGPIPE under set -euo pipefail if many symlinks fill the pipe buffer.
+    # Both find ... -print -quit checks avoid SIGPIPE under set -euo pipefail
+    # when many entries or symlinks would fill a find | grep --quiet pipe.
     if [[ -z "$(find "${artifact_dir}" -mindepth 1 -maxdepth 1 \
         -print -quit)" ]]; then
         echo "Error: Artifact directory is empty." >&2
