@@ -173,10 +173,12 @@ script on pull requests and pushes to `main`, installing missing tools via
 - Ebuild syntax (`bash -n`) across all `*.ebuild` files.
 - Manifest integrity via `.scripts/check-manifests.py`.
 - Offline unit test suites (`tests/test-*.sh`), run in sorted order:
-  - `tests/test-apparmor-d-ebuild.sh`: `sec-policy/apparmor-d` ebuild hooks.
+  - `tests/test-apparmor-d-ebuild.sh`: `sec-policy/apparmor-d` ebuild hook
+    tests.
   - `tests/test-ebuild-common.sh`: `ebuild-common.sh` and `lib-net.sh` helpers.
   - `tests/test-github-pr.sh`: `.scripts/github-pr.sh` PR helpers.
-  - `tests/test-lint.sh`: lint validators and `find_yaml_python`.
+  - `tests/test-lint.sh`: lint validators, `find_yaml_python`, and `lint.sh`
+    CLI flags.
   - `tests/test-profile-bashrc.sh`: `profiles/features/optimize/profile.bashrc`.
   - `tests/test-update-chrome.sh`: Chrome updater scripts and workflow.
   - `tests/test-updaters.sh`: package updater scripts, `lib-pr-branch.sh`, and
