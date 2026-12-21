@@ -78,16 +78,19 @@ src_install() {
 pkg_postinst() {
 	if [[ -z "${ROOT}" ]]; then
 		if command -v sysctl >/dev/null 2>&1; then
-			sysctl --load "${EROOT}/etc/sysctl.d/90-gcm.conf" \
-				|| ewarn "sysctl --load failed; run manually: sysctl --load ${EROOT}/etc/sysctl.d/90-gcm.conf"
+			sysctl --load "${EROOT}/etc/sysctl.d/90-gcm.conf" >/dev/null \
+				|| ewarn "sysctl --load ${EROOT}/etc/sysctl.d/90-gcm.conf failed; run manually."
 		fi
-		if command -v nmcli >/dev/null 2>&1; then
+		if command -v nmcli >/dev/null 2>&1 \
+			&& systemd_is_booted \
+			&& systemctl is-active --quiet NetworkManager.service 2>/dev/null
+		then
 			nmcli general reload \
-				|| ewarn "nmcli general reload failed; if NetworkManager is running, run manually: nmcli general reload"
+				|| ewarn "nmcli general reload failed; run manually."
 		fi
 		if systemd_is_booted; then
 			systemctl daemon-reload \
-				|| ewarn "systemctl daemon-reload failed; run manually: systemctl daemon-reload"
+				|| ewarn "systemctl daemon-reload failed; run manually."
 		fi
 	fi
 

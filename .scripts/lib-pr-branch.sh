@@ -35,7 +35,7 @@ pr_branch_git() {
 }
 
 _pr_branch_resolve_repo() {
-    local repo_root="${1}"
+    local repo_root="${1:-.}"
     local repo="${GITHUB_REPOSITORY:-}"
     local err_file=""
     local repo_err=""
@@ -65,13 +65,33 @@ _pr_branch_resolve_repo() {
         return 1
     fi
     rm --force "${err_file}"
-
     if [[ -n "${repo}" ]]; then
         printf '%s\n' "${repo}"
         return 0
     fi
 
     return 1
+}
+
+pr_branch_find_open_pr() {
+    local repo="${1}"
+    local raw_branch="${2}"
+    local base_branch="${3:-${GITHUB_REF_NAME:-main}}"
+    local pr_branch
+
+    pr_branch="$(_pr_branch_normalize "${raw_branch}")"
+    if [[ -z "${repo}" || -z "${pr_branch}" ]]; then
+        return 1
+    fi
+
+    net_gh pr list \
+        --base "${base_branch}" \
+        --head "${pr_branch}" \
+        --jq '.[0].number // empty' \
+        --json number \
+        --limit 1 \
+        --repo "${repo}" \
+        --state open
 }
 
 pr_branch_has_open_pr() {
@@ -106,14 +126,8 @@ pr_branch_has_open_pr() {
 
     err_file="$(mktemp)"
     pr_out="$(
-        net_gh pr list \
-            --base "${base_branch}" \
-            --head "${pr_branch}" \
-            --jq '.[0].number // empty' \
-            --json number \
-            --limit 1 \
-            --repo "${repo}" \
-            --state open 2>"${err_file}"
+        pr_branch_find_open_pr "${repo}" "${pr_branch}" "${base_branch}" \
+            2>"${err_file}"
     )" || rc="${?}"
 
     if (( rc != 0 )); then
