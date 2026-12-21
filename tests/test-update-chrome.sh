@@ -443,6 +443,10 @@ test_chrome_helper_help_and_missing_mirror_dir() {
         "check-chrome-upstream.sh --help documents Widevine check"
     assert_contains "${check_help}" "WIDEVINE_URL" \
         "check-chrome-upstream.sh --help documents WIDEVINE_URL"
+    assert_contains "${check_help}" "PR_BRANCH" \
+        "check-chrome-upstream.sh --help documents PR_BRANCH"
+    assert_contains "${check_help}" "auto-update/google-chrome" \
+        "check-chrome-upstream.sh --help documents default PR_BRANCH"
 
     fetch_help="$("${SCRIPT_DIR}/fetch-chrome-tree.sh" --help)"
     assert_contains "${fetch_help}" "GENTOO_MIRROR_URL" \
