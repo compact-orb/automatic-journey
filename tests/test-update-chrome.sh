@@ -1089,7 +1089,7 @@ assert "apt-get" not in val_step["run"]
 
 upload_step = u_steps["Upload Updated Package"]
 assert upload_step["if"] == "steps.check-changes.outputs.has-changes == 'true'"
-assert upload_step["uses"] == "actions/upload-artifact@v4"
+assert upload_step["uses"] == "actions/upload-artifact@v7"
 
 pr_job = jobs["open-pr"]
 assert pr_job["needs"] == "update"
@@ -1102,7 +1102,7 @@ assert pr_job["permissions"] == {
 p_steps = {s["name"]: s for s in pr_job["steps"]}
 assert p_steps["Checkout Repository"]["uses"] == "actions/checkout@v7"
 assert p_steps["Download Updated Package"]["uses"] == (
-    "actions/download-artifact@v4"
+    "actions/download-artifact@v8"
 )
 restore_run = p_steps["Restore Updated Package"]["run"]
 assert "-type l" in restore_run

@@ -1011,6 +1011,9 @@ assert install_step["uses"] == "./.github/actions/install-validation-tools"
 assert "GH_TOKEN" not in (u_steps["Validate Changes"].get("env") or {})
 assert u_steps["Validate Changes"]["run"].strip() == "./lint.sh"
 assert "apt-get" not in u_steps["Validate Changes"]["run"]
+assert u_steps["Upload Updated Package"]["uses"] == (
+    "actions/upload-artifact@v7"
+)
 assert u_steps["Upload Updated Package"]["with"].get("retention-days") == 1
 assert "has-changes == 'true'" in u_steps["Upload Updated Package"]["if"]
 
@@ -1025,6 +1028,9 @@ p_steps = {s["name"]: s for s in pr_job["steps"]}
 assert "Validate Target" not in p_steps
 assert (
     p_steps["Checkout Repository"]["with"].get("persist-credentials") is False
+)
+assert p_steps["Download Updated Package"]["uses"] == (
+    "actions/download-artifact@v8"
 )
 assert p_steps["Download Updated Package"]["with"]["name"] == (
     "${{ needs.update.outputs.artifact-name }}"
