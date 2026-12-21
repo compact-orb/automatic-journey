@@ -9,6 +9,7 @@ if ! declare -F net_curl >/dev/null 2>&1; then
     source "${_UPDATE_CHROME_DIR}/lib-net.sh"
 fi
 if ! declare -F dist_manifest_entry >/dev/null 2>&1 ||
+    ! declare -F widevine_manifest_entry >/dev/null 2>&1 ||
     ! declare -F extract_version >/dev/null 2>&1; then
     # shellcheck source=.scripts/ebuild-common.sh
     source "${_UPDATE_CHROME_DIR}/ebuild-common.sh"
@@ -145,17 +146,37 @@ stage_metadata() {
     fi
 }
 
+widevine_dist_name_from_line() {
+    local manifest_line="${1}"
+    local tag dist_name _
+
+    read -r tag dist_name _ <<< "${manifest_line}"
+    if [[ "${tag}" != "DIST" ||
+        ! "${dist_name}" =~ ^libwidevinecdm-[0-9a-f]{16}\.so$ ]]; then
+        echo "Error: Invalid Widevine Manifest entry: ${manifest_line}" >&2
+        return 1
+    fi
+
+    printf '%s\n' "${dist_name}"
+}
+
 _render_chrome_ebuild() {
     local ebuild_path="${1}"
     local staged_ebuild="${2}"
     local widevine_url="${3}"
+    local widevine_dist="${4}"
     local src_uri_expr nofetch_expr pretend_expr
+
+    if [[ ! "${widevine_dist}" =~ ^libwidevinecdm-[0-9a-f]{16}\.so$ ]]; then
+        echo "Error: Invalid Widevine distfile name: ${widevine_dist}" >&2
+        return 1
+    fi
 
     src_uri_expr='/^SRC_URI="$/,/^"$/c\'
     src_uri_expr+='SRC_URI="\n'
     src_uri_expr+='\thttps://dl.google.com/linux/chrome/deb/pool/main/g/'
     src_uri_expr+='${MY_PN}/${MY_P}_amd64.deb\n'
-    src_uri_expr+="\t${widevine_url}\n\""
+    src_uri_expr+="\t${widevine_url} -> ${widevine_dist}\n\""
 
     nofetch_expr='/^pkg_nofetch() {$/,/^}$/c\'
     nofetch_expr+='pkg_nofetch() {\n'
@@ -177,14 +198,18 @@ _render_chrome_ebuild() {
         --expression="${pretend_expr}" \
         "${ebuild_path}" > "${staged_ebuild}" || return 1
 
-    _append_chrome_src_install "${staged_ebuild}"
+    _append_chrome_src_install "${staged_ebuild}" "${widevine_dist}"
 }
 
 _append_chrome_src_install() {
     local staged_ebuild="${1}"
+    local widevine_dist="${2}"
 
     # Append custom src_install (ebuilds use tabs)
-    sed ':a; s/^\(\t*\)    /\1\t/; ta' << 'EOF' >> "${staged_ebuild}"
+    sed \
+        --expression=':a; s/^\(\t*\)    /\1\t/; ta' \
+        --expression="s|__WIDEVINE_DIST__|${widevine_dist}|g" \
+        << 'EOF' >> "${staged_ebuild}"
 
 src_install() {
     upstream_src_install
@@ -192,7 +217,7 @@ src_install() {
     einfo "Installing ChromeOS Atlas libwidevinecdm.so..."
     local cdm_base="${ED}/${CHROME_HOME}/WidevineCdm/_platform_specific"
     local target_dir="${cdm_base}/linux_x64"
-    cp "${DISTDIR}/libwidevinecdm.so" "${target_dir}/libwidevinecdm.so" || \
+    cp "${DISTDIR}/__WIDEVINE_DIST__" "${target_dir}/libwidevinecdm.so" || \
         die "Failed to copy Widevine CDM"
 
     # Add ChromeOS User-Agent and GPU video acceleration flags
@@ -238,6 +263,7 @@ _verify_staged_chrome_ebuild() {
     local staged_ebuild="${1}"
     local ebuild_name="${2}"
     local widevine_url="${3}"
+    local widevine_dist="${4}"
     local src_uri_block nofetch_block pretend_block
 
     if ! grep --fixed-strings --line-regexp --quiet \
@@ -253,9 +279,16 @@ _verify_staged_chrome_ebuild() {
     fi
 
     src_uri_block="$(awk '/^SRC_URI="$/,/^"$/' "${staged_ebuild}")"
-    if ! grep --fixed-strings --quiet -- "${widevine_url}" \
+    if ! grep --fixed-strings --quiet -- \
+        "${widevine_url} -> ${widevine_dist}" \
         <<< "${src_uri_block}"; then
         echo "Error: Failed to rewrite SRC_URI in ${ebuild_name}." >&2
+        return 1
+    fi
+
+    if ! grep --fixed-strings --quiet -- \
+        "\"\${DISTDIR}/${widevine_dist}\"" "${staged_ebuild}"; then
+        echo "Error: Failed to set Widevine distfile in ${ebuild_name}." >&2
         return 1
     fi
 
@@ -285,25 +318,27 @@ stage_ebuild() {
     local ebuild_path="${1}"
     local staged_ebuild="${2}"
     local widevine_url="${3}"
+    local widevine_dist="${4}"
     local ebuild_name
 
     ebuild_name="$(basename "${ebuild_path}")"
     _render_chrome_ebuild "${ebuild_path}" "${staged_ebuild}" \
-        "${widevine_url}" || return 1
+        "${widevine_url}" "${widevine_dist}" || return 1
     _verify_staged_chrome_ebuild "${staged_ebuild}" "${ebuild_name}" \
-        "${widevine_url}"
+        "${widevine_url}" "${widevine_dist}"
 }
 
 stage_ebuilds() {
     local tmp_dir="${1}"
     local widevine_url="${2}"
-    shift 2
+    local widevine_dist="${3}"
+    shift 3
 
     local ebuild_path ebuild_name
     for ebuild_path in "${@}"; do
         ebuild_name="$(basename "${ebuild_path}")"
         stage_ebuild "${ebuild_path}" "${tmp_dir}/${ebuild_name}" \
-            "${widevine_url}" || return 1
+            "${widevine_url}" "${widevine_dist}" || return 1
     done
 }
 
@@ -343,7 +378,7 @@ fetch_widevine_manifest_entry() {
     local tmp_widevine="${tmp_dir}/libwidevinecdm.so"
 
     echo "Downloading ${widevine_url} to compute checksums..." >&2
-    dist_manifest_entry "${widevine_url}" "${tmp_widevine}" "libwidevinecdm.so"
+    widevine_manifest_entry "${widevine_url}" "${tmp_widevine}"
 }
 
 build_and_validate_manifest() {
@@ -351,7 +386,17 @@ build_and_validate_manifest() {
     local upstream_deb_manifest="${2}"
     local widevine_manifest_line="${3}"
     local final_manifest="${4}"
-    local staged_ebuild deb_file deb_count wv_count
+    local widevine_dist="${5:-}"
+    local staged_ebuild deb_file deb_count wv_count bare_wv_count
+
+    if [[ -z "${widevine_dist}" ]]; then
+        widevine_dist="$(
+            widevine_dist_name_from_line "${widevine_manifest_line}"
+        )" || return 1
+    elif [[ ! "${widevine_dist}" =~ ^libwidevinecdm-[0-9a-f]{16}\.so$ ]]; then
+        echo "Error: Invalid Widevine distfile name: ${widevine_dist}" >&2
+        return 1
+    fi
 
     assemble_manifest "${upstream_deb_manifest}" "${widevine_manifest_line}" \
         "${final_manifest}" || return 1
@@ -370,11 +415,19 @@ build_and_validate_manifest() {
     done
 
     wv_count="$(
-        count_manifest_dist_entries "${final_manifest}" "libwidevinecdm.so"
+        count_manifest_dist_entries "${final_manifest}" "${widevine_dist}"
     )"
     if (( wv_count != 1 )); then
-        echo "Error: Expected 1 Manifest entry for libwidevinecdm.so," \
+        echo "Error: Expected 1 Manifest entry for ${widevine_dist}," \
             "found ${wv_count}." >&2
+        return 1
+    fi
+
+    bare_wv_count="$(
+        count_manifest_dist_entries "${final_manifest}" "libwidevinecdm.so"
+    )"
+    if (( bare_wv_count != 0 )); then
+        echo "Error: Unexpected bare libwidevinecdm.so Manifest entry." >&2
         return 1
     fi
 }
@@ -477,21 +530,29 @@ main() {
     local tmp_dir="${_UPDATE_CHROME_TMP_DIR}"
 
     stage_metadata "${UPSTREAM_DIR}" "${tmp_dir}" || return 1
-    stage_ebuilds "${tmp_dir}" "${WIDEVINE_URL}" "${upstream_ebuilds[@]}" ||
-        return 1
-    stage_upstream_manifest "${UPSTREAM_DIR}" "${tmp_dir}" || return 1
 
-    local widevine_manifest_line
+    local widevine_manifest_line widevine_dist_name
     widevine_manifest_line="$(
         fetch_widevine_manifest_entry "${WIDEVINE_URL}" "${tmp_dir}"
     )" || return 1
+    widevine_dist_name="$(
+        widevine_dist_name_from_line "${widevine_manifest_line}"
+    )" || return 1
+
+    stage_ebuilds \
+        "${tmp_dir}" \
+        "${WIDEVINE_URL}" \
+        "${widevine_dist_name}" \
+        "${upstream_ebuilds[@]}" || return 1
+    stage_upstream_manifest "${UPSTREAM_DIR}" "${tmp_dir}" || return 1
 
     local final_manifest="${tmp_dir}/Manifest"
     build_and_validate_manifest \
         "${tmp_dir}" \
         "${tmp_dir}/upstream-deb.Manifest" \
         "${widevine_manifest_line}" \
-        "${final_manifest}" || return 1
+        "${final_manifest}" \
+        "${widevine_dist_name}" || return 1
 
     if overlay_is_up_to_date "${tmp_dir}" "${OVERLAY_DIR}" \
         "${final_manifest}"; then

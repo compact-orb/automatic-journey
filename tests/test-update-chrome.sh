@@ -104,6 +104,11 @@ test_chrome_offline_render_and_rewrites() {
     fi
     bash -n "${rendered}"
 
+    local expected_wv_b2 expected_wv_dist
+    printf '%s\n' "mock-widevine-binary" > "${work}/expected-wv.so"
+    expected_wv_b2="$(b2sum "${work}/expected-wv.so" | awk '{print $1}')"
+    expected_wv_dist="libwidevinecdm-${expected_wv_b2:0:16}.so"
+
     local ebuild_text
     ebuild_text="$(cat "${rendered}")"
     assert_not_contains "${ebuild_text}" "CHROME_OS_UA" \
@@ -114,6 +119,15 @@ test_chrome_offline_render_and_rewrites() {
         "rendered ebuild includes Chrome PV expansion"
     assert_contains "${ebuild_text}" 'KEYWORDS="-* amd64"' \
         "rendered ebuild rewrites KEYWORDS"
+    assert_contains "${ebuild_text}" \
+        "https://example.invalid/libwidevinecdm.so -> ${expected_wv_dist}" \
+        "rendered ebuild uses EAPI 8 SRC_URI arrow renaming for Widevine"
+    local expected_cp
+    expected_cp="cp \"\${DISTDIR}/${expected_wv_dist}\""
+    expected_cp+=" \"\${target_dir}/libwidevinecdm.so\""
+    assert_contains "${ebuild_text}" \
+        "${expected_cp}" \
+        "rendered ebuild copies hashed Widevine distfile to libwidevinecdm.so"
     assert_contains "${ebuild_text}" 'sync the automatic-journey overlay' \
         "rendered ebuild rewrites pkg_nofetch"
     assert_not_contains "${ebuild_text}" 'arm64' \
@@ -131,9 +145,14 @@ test_chrome_offline_render_and_rewrites() {
         "metadata.xml sets Compact Orb email"
     assert_contains "${meta_text}" '<name>Compact Orb</name>' \
         "metadata.xml sets Compact Orb name"
-    assert_contains "$(cat "${overlay_dir}/Manifest")" \
+    local manifest_text
+    manifest_text="$(cat "${overlay_dir}/Manifest")"
+    assert_contains "${manifest_text}" \
+        "DIST ${expected_wv_dist} " \
+        "Manifest records hashed Widevine distfile"
+    assert_not_contains "${manifest_text}" \
         "DIST libwidevinecdm.so " \
-        "Manifest records libwidevinecdm.so"
+        "Manifest omits bare libwidevinecdm.so entry"
 }
 
 test_chrome_idempotent_rerun() {
@@ -192,7 +211,8 @@ test_chrome_detects_same_size_widevine_drift() {
     local upstream_dir="${work}/upstream"
     local overlay_dir="${work}/overlay"
     local curl_log="${work}/curl.log"
-    local before_manifest after_manifest
+    local before_manifest after_manifest before_ebuild after_ebuild
+    local ebuild_path="${overlay_dir}/google-chrome-131.0.0.1.ebuild"
 
     install_mock_curl "${bin_dir}"
     write_upstream_chrome_fixture "${upstream_dir}" "131.0.0.1"
@@ -208,6 +228,7 @@ test_chrome_detects_same_size_widevine_drift() {
         "https://example.invalid/libwidevinecdm.so" >/dev/null 2>&1
 
     before_manifest="$(cat "${overlay_dir}/Manifest")"
+    before_ebuild="$(cat "${ebuild_path}")"
     : > "${curl_log}"
 
     # Same byte length as widevine-binary-v1, unchanged Chrome ebuild
@@ -222,6 +243,7 @@ test_chrome_detects_same_size_widevine_drift() {
         "https://example.invalid/libwidevinecdm.so" >/dev/null 2>&1
 
     after_manifest="$(cat "${overlay_dir}/Manifest")"
+    after_ebuild="$(cat "${ebuild_path}")"
     assert_not_contains "$(cat "${curl_log}")" \
         "HEAD https://example.invalid/libwidevinecdm.so" \
         "update-chrome.sh does not use HEAD Content-Length shortcut"
@@ -231,14 +253,32 @@ test_chrome_detects_same_size_widevine_drift() {
     if [[ "${before_manifest}" == "${after_manifest}" ]]; then
         fail "same-size Widevine binary drift must update Manifest"
     fi
+    if [[ "${before_ebuild}" == "${after_ebuild}" ]]; then
+        fail "same-size Widevine binary drift must update Chrome ebuild"
+    fi
 
-    local expected_wv
-    printf '%s\n' "widevine-binary-v2" > "${work}/expected-wv.so"
+    local expected_wv v1_b2 v2_b2 v1_dist v2_dist
+    printf '%s\n' "widevine-binary-v1" > "${work}/expected-wv-v1.so"
+    printf '%s\n' "widevine-binary-v2" > "${work}/expected-wv-v2.so"
+    v1_b2="$(b2sum "${work}/expected-wv-v1.so" | awk '{print $1}')"
+    v2_b2="$(b2sum "${work}/expected-wv-v2.so" | awk '{print $1}')"
+    v1_dist="libwidevinecdm-${v1_b2:0:16}.so"
+    v2_dist="libwidevinecdm-${v2_b2:0:16}.so"
     expected_wv="$(
-        expected_dist_line "${work}/expected-wv.so" "libwidevinecdm.so"
+        expected_dist_line "${work}/expected-wv-v2.so" "${v2_dist}"
     )"
     assert_contains "${after_manifest}" "${expected_wv}" \
-        "Manifest records updated hashes for same-size Widevine binary"
+        "Manifest records new hashed distfile for same-size Widevine drift"
+    assert_not_contains "${after_manifest}" "${v1_dist}" \
+        "Manifest removes old hashed Widevine distfile after drift"
+    assert_contains "${after_ebuild}" \
+        "https://example.invalid/libwidevinecdm.so -> ${v2_dist}" \
+        "ebuild SRC_URI updates to new hashed Widevine distfile"
+    assert_contains "${after_ebuild}" \
+        "\"\${DISTDIR}/${v2_dist}\"" \
+        "ebuild src_install updates to new hashed Widevine distfile"
+    assert_not_contains "${after_ebuild}" "${v1_dist}" \
+        "ebuild removes old hashed Widevine distfile after drift"
 }
 
 test_chrome_prunes_obsolete_ebuilds() {
@@ -314,7 +354,9 @@ test_chrome_manifest_helpers() {
     local upstream_deb="${work}/upstream-deb.Manifest"
     local assembled="${work}/assembled.Manifest"
     local count_file="${work}/count.Manifest"
-    local wv_line="DIST libwidevinecdm.so 10 BLAKE2B aa SHA512 bb"
+    local wv_dist="libwidevinecdm-0123456789abcdef.so"
+    local wv_line="DIST ${wv_dist} 10 BLAKE2B aa SHA512 bb"
+    local bare_wv_line="DIST libwidevinecdm.so 10 BLAKE2B aa SHA512 bb"
     local deb_a="google-chrome-stable_130.0.0.1-1_amd64.deb"
     local deb_b="google-chrome-stable_131.0.0.1-1_amd64.deb"
     local expected
@@ -338,14 +380,14 @@ test_chrome_manifest_helpers() {
     cat << EOF > "${count_file}"
 DIST ${deb_a} 10 BLAKE2B 11 SHA512 22
 DIST ${deb_a} 10 BLAKE2B 33 SHA512 44
-DIST libwidevinecdm.so 10 BLAKE2B aa SHA512 bb
-DIST libwidevinecdm.so.bak 10 BLAKE2B ee SHA512 ff
+DIST ${wv_dist} 10 BLAKE2B aa SHA512 bb
+DIST ${wv_dist}.bak 10 BLAKE2B ee SHA512 ff
 EBUILD google-chrome-130.0.0.1.ebuild 10 BLAKE2B 55 SHA512 66
 EOF
     assert_eq "0" "$(count_manifest_dist_entries "${count_file}" "${deb_b}")" \
         "count_manifest_dist_entries returns 0 for missing entry"
     assert_eq "1" \
-        "$(count_manifest_dist_entries "${count_file}" "libwidevinecdm.so")" \
+        "$(count_manifest_dist_entries "${count_file}" "${wv_dist}")" \
         "count_manifest_dist_entries matches exact DIST name only"
     assert_eq "2" "$(count_manifest_dist_entries "${count_file}" "${deb_a}")" \
         "count_manifest_dist_entries counts duplicate DIST entries"
@@ -357,12 +399,13 @@ EOF
     printf 'DIST %s 10 BLAKE2B 11 SHA512 22\n' "${deb_a}" > "${upstream_deb}"
 
     build_and_validate_manifest \
-        "${stage_dir}" "${upstream_deb}" "${wv_line}" "${final_manifest}"
+        "${stage_dir}" "${upstream_deb}" "${wv_line}" "${final_manifest}" \
+        "${wv_dist}"
 
     printf 'DIST %s 10 BLAKE2B 33 SHA512 44\n' "${deb_a}" >> "${upstream_deb}"
     if build_and_validate_manifest \
         "${stage_dir}" "${upstream_deb}" "${wv_line}" "${final_manifest}" \
-        2>/dev/null; then
+        "${wv_dist}" 2>/dev/null; then
         fail "build_and_validate_manifest should fail on duplicate .deb entry"
     fi
 
@@ -372,6 +415,12 @@ EOF
         2>/dev/null; then
         fail "build_and_validate_manifest should fail when Widevine is missing"
     fi
+
+    if build_and_validate_manifest \
+        "${stage_dir}" "${upstream_deb}" "${bare_wv_line}" "${final_manifest}" \
+        2>/dev/null; then
+        fail "build_and_validate_manifest should fail on bare libwidevinecdm.so"
+    fi
 }
 
 test_chrome_stage_metadata_and_ebuild_units() {
@@ -379,6 +428,7 @@ test_chrome_stage_metadata_and_ebuild_units() {
     local upstream_dir="${work}/upstream"
     local tmp_dir="${work}/tmp"
     local wv_url="https://example.invalid/libwidevinecdm.so"
+    local wv_dist="libwidevinecdm-0123456789abcdef.so"
     local staged="${tmp_dir}/google-chrome-130.0.6723.58.ebuild"
 
     mkdir --parents "${tmp_dir}"
@@ -413,19 +463,22 @@ test_chrome_stage_metadata_and_ebuild_units() {
     stage_ebuild \
         "${upstream_dir}/google-chrome-130.0.6723.58.ebuild" \
         "${staged}" \
-        "${wv_url}"
+        "${wv_url}" \
+        "${wv_dist}"
     bash -n "${staged}"
     assert_contains "$(cat "${staged}")" 'KEYWORDS="-* amd64"' \
         "stage_ebuild rewrites KEYWORDS"
-    assert_contains "$(cat "${staged}")" "${wv_url}" \
-        "stage_ebuild injects WIDEVINE_URL into SRC_URI"
+    assert_contains "$(cat "${staged}")" "${wv_url} -> ${wv_dist}" \
+        "stage_ebuild injects WIDEVINE_URL arrow rename into SRC_URI"
+    assert_contains "$(cat "${staged}")" "\"\${DISTDIR}/${wv_dist}\"" \
+        "stage_ebuild copies hashed Widevine distfile in src_install"
     assert_contains "$(cat "${staged}")" 'upstream_src_install()' \
         "stage_ebuild renames upstream src_install"
 
     local bad_ebuild="${work}/google-chrome-130.0.0.1.ebuild"
     printf 'EAPI=8\n' > "${bad_ebuild}"
-    if stage_ebuild "${bad_ebuild}" "${tmp_dir}/bad.ebuild" "${wv_url}" \
-        2>/dev/null; then
+    if stage_ebuild "${bad_ebuild}" "${tmp_dir}/bad.ebuild" \
+        "${wv_url}" "${wv_dist}" 2>/dev/null; then
         fail "stage_ebuild should return non-zero on unrewritable ebuild"
     fi
 }
@@ -436,12 +489,13 @@ test_chrome_src_install_execution() {
     local staged="${work}/google-chrome-130.0.6723.58.ebuild"
     local distdir="${work}/distdir"
     local wv_url="https://example.invalid/libwidevinecdm.so"
+    local wv_dist="libwidevinecdm-0123456789abcdef.so"
     local chrome_home="opt/google/chrome"
     local cdm_rel="${chrome_home}/WidevineCdm/_platform_specific/linux_x64"
     local ed_dir launcher err_out rc
 
     mkdir --parents "${distdir}"
-    printf 'mock-widevine-so\n' > "${distdir}/libwidevinecdm.so"
+    printf 'mock-widevine-so\n' > "${distdir}/${wv_dist}"
     write_upstream_chrome_fixture "${upstream_dir}" "130.0.6723.58"
 
     # shellcheck source=.scripts/update-chrome.sh
@@ -449,7 +503,8 @@ test_chrome_src_install_execution() {
     stage_ebuild \
         "${upstream_dir}/google-chrome-130.0.6723.58.ebuild" \
         "${staged}" \
-        "${wv_url}"
+        "${wv_url}" \
+        "${wv_dist}"
 
     # 1. Valid launcher succeeds and writes config + launcher hook
     ed_dir="${work}/ed-valid"

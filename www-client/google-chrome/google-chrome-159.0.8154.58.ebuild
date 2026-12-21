@@ -21,7 +21,7 @@ fi
 MY_P="${MY_PN}_${PV}-1"
 SRC_URI="
 	https://dl.google.com/linux/chrome/deb/pool/main/g/${MY_PN}/${MY_P}_amd64.deb
-	https://lively-flower-f91a.compact-orb.workers.dev/local/libwidevinecdm.so
+	https://lively-flower-f91a.compact-orb.workers.dev/local/libwidevinecdm.so -> libwidevinecdm-f6bc9e480f141416.so
 "
 S=${WORKDIR}
 
@@ -137,7 +137,7 @@ src_install() {
 	einfo "Installing ChromeOS Atlas libwidevinecdm.so..."
 	local cdm_base="${ED}/${CHROME_HOME}/WidevineCdm/_platform_specific"
 	local target_dir="${cdm_base}/linux_x64"
-	cp "${DISTDIR}/libwidevinecdm.so" "${target_dir}/libwidevinecdm.so" || \
+	cp "${DISTDIR}/libwidevinecdm-f6bc9e480f141416.so" "${target_dir}/libwidevinecdm.so" || \
 		die "Failed to copy Widevine CDM"
 
 	# Add ChromeOS User-Agent and GPU video acceleration flags
