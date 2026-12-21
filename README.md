@@ -175,20 +175,29 @@ script on pull requests and pushes to `main`, installing missing tools via
 - Workflow YAML hardening via `.scripts/check-workflow-yaml.py`.
 - Ebuild syntax (`bash -n`) across all `*.ebuild` files.
 - Manifest integrity via `.scripts/check-manifests.py`.
-- Offline unit test suites (`tests/test-*.sh`), run in sorted order:
+- Offline unit test suites (`tests/test-*.sh`), auto-discovered and run in
+  sorted order:
   - `tests/test-apparmor-d-ebuild.sh`: `sec-policy/apparmor-d` ebuild hook
     tests.
+  - `tests/test-check-chrome-upstream.sh`: `.scripts/check-chrome-upstream.sh`.
   - `tests/test-ebuild-common.sh`: `ebuild-common.sh` and `lib-net.sh` helpers.
+  - `tests/test-fetch-chrome-tree.sh`: `.scripts/fetch-chrome-tree.sh`.
   - `tests/test-github-pr.sh`: `.scripts/github-pr.sh` PR helpers.
   - `tests/test-glowing-computing-machine-ebuild.sh`:
     `net-vpn/glowing-computing-machine` ebuild hook tests.
   - `tests/test-lint.sh`: lint validators, `find_yaml_python`, and `lint.sh`
     CLI flags.
+  - `tests/test-pr-branch.sh`: `.scripts/lib-pr-branch.sh` helpers.
   - `tests/test-profile-bashrc.sh`: `profiles/features/optimize/profile.bashrc`
     and `lib-package-env.sh`.
-  - `tests/test-update-chrome.sh`: Chrome updater scripts and workflow.
-  - `tests/test-updaters.sh`: package updater scripts, `lib-pr-branch.sh`, and
-    CI workflow checks.
+  - `tests/test-sync-chrome.sh`: `.scripts/sync-chrome.sh`.
+  - `tests/test-update-chrome.sh`: `.scripts/update-chrome.sh`.
+  - `tests/test-updaters.sh`: package updater scripts (`update-windscribe.sh`,
+    `update-amneziawg-modules.sh`, `update-mcpelauncher.sh`, and
+    `update-nightcap.sh`).
+  - `tests/test-workflow-scripts.sh`: `.scripts/reusable-package-update.sh` and
+    `.scripts/install-validation-tools.sh`.
+  - `tests/test-workflows.sh`: GitHub Actions workflows and composite actions.
 
 ## Automated Update Workflows
 
