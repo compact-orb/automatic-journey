@@ -178,7 +178,47 @@ run_offline_tests() {
     done
 }
 
+usage() {
+    cat << 'EOF'
+Usage: lint.sh [options]
+
+Run offline lint, syntax, Manifest, and test suites for automatic-journey.
+
+Options:
+  --help, -h  Show this help message and exit
+
+Exit codes:
+  0  All checks passed
+  1  One or more checks failed or required tools are missing
+  2  Invalid command-line arguments
+EOF
+}
+
+parse_args() {
+    if (( $# == 0 )); then
+        return 0
+    fi
+    case "${1}" in
+        -h|--help)
+            shift
+            if (( $# > 0 )); then
+                printf 'ERROR: Unexpected argument: %s\n' "${1}" >&2
+                usage >&2
+                exit 2
+            fi
+            usage
+            exit 0
+            ;;
+        *)
+            printf 'ERROR: Unknown argument: %s\n' "${1}" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+}
+
 main() {
+    parse_args "$@"
     cd "${REPO_ROOT}"
     check_shell_scripts
     check_python_scripts
