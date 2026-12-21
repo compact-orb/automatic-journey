@@ -209,7 +209,8 @@ src_install() {
     chrome_flags+=",AcceleratedVideoEncoder,VaapiOnNvidiaGPUs"
 
     dodir /etc/default
-    cat <<- CONF > "${ED}/etc/default/google-chrome"
+    cat <<- CONF > "${ED}/etc/default/google-chrome" || \
+        die "Failed to write /etc/default/google-chrome"
     # ChromeOS User Agent for Widevine DRM streaming
     CHROME_USER_AGENT="${chrome_ua}"
     # Hardware video acceleration flags
@@ -231,6 +232,9 @@ src_install() {
         "s|^exec -a .*|${hook}|" \
         "${ED}/${CHROME_HOME}/google-chrome" || \
         die "Failed to patch google-chrome launcher"
+    grep --fixed-strings --quiet 'source /etc/default/google-chrome' \
+        "${ED}/${CHROME_HOME}/google-chrome" || \
+        die "Failed to verify google-chrome launcher patch"
 }
 EOF
 
