@@ -1,3 +1,6 @@
+# btver2 implies AMD SSE4a, which Intel build hosts lack; disable SSE4a for
+# both C/Fortran and Rust so build-time binaries do not hit SIGILL on
+# EXTRQ/INSERTQ instructions.
 CFLAGS="${CFLAGS} -march=btver2 -mno-sse4a"
 CXXFLAGS="${CXXFLAGS} -march=btver2 -mno-sse4a"
 

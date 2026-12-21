@@ -832,6 +832,162 @@ EOF
         "missing context suggests gh auth login"
 }
 
+test_github_pr_body_sections() {
+    local work="${TMP_DIR}/pr-body-sections"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local body_file="${work}/pr-body.txt"
+    local ws_dir="${repo_dir}/net-vpn/windscribe-bin"
+    local nc_dir="${repo_dir}/games-util/nightcap"
+    local mc_dir="${repo_dir}/games-util/mcpelauncher"
+    local body
+
+    setup_pr_repo "${work}"
+    mkdir --parents "${bin_dir}" "${nc_dir}" "${mc_dir}"
+
+    printf 'DIST ws-1.0.deb 10 BLAKE2B aa SHA512 bb\n' > "${ws_dir}/Manifest"
+    printf 'EAPI=8\nEGIT_REPO_URI="https://example.invalid/nc.git"\n' \
+        > "${nc_dir}/nightcap-1.0.0.ebuild"
+    printf 'EGIT_COMMIT="1111111111111111111111111111111111111111"\n' \
+        >> "${nc_dir}/nightcap-1.0.0.ebuild"
+    printf 'EAPI=8\nEGIT_REPO_URI="https://example.invalid/mc.git"\n' \
+        > "${mc_dir}/mcpelauncher-1.0.0.ebuild"
+    printf 'EGIT_COMMIT="2222222222222222222222222222222222222222"\n' \
+        >> "${mc_dir}/mcpelauncher-1.0.0.ebuild"
+    printf 'DIST json-3.7.3.zip 20 BLAKE2B cc SHA512 dd\n' \
+        > "${mc_dir}/Manifest"
+
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="seed body tests" --quiet
+    git -C "${repo_dir}" push --quiet origin main
+
+    cat << 'EOF' > "${bin_dir}/gh"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
+    exit 0
+fi
+if [[ "${1:-}" == "pr" && "${2:-}" == "create" ]]; then
+    shift 2
+    while (( ${#} > 0 )); do
+        if [[ "${1}" == "--body" && ${#} -ge 2 ]]; then
+            printf '%s\n' "${2}" > "${PR_BODY_FILE}"
+            shift 2
+            continue
+        fi
+        shift
+    done
+fi
+exit 0
+EOF
+    chmod +x "${bin_dir}/gh"
+
+    # 1. Changed Manifest includes Manifest Checksums and checksum review line
+    printf 'EAPI=8\n# updated with manifest\n' \
+        > "${ws_dir}/windscribe-bin-1.0.0.ebuild"
+    printf 'DIST ws-1.1.deb 12 BLAKE2B ee SHA512 ff\n' > "${ws_dir}/Manifest"
+    (
+        cd "${repo_dir}"
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        PATH="${bin_dir}:${PATH}" \
+        PR_BODY_FILE="${body_file}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/ws-manifest-changed" \
+                --message "net-vpn/windscribe-bin: update to 1.1.0" \
+                --target "net-vpn/windscribe-bin" >/dev/null 2>&1
+    )
+    body="$(cat "${body_file}")"
+    assert_contains "${body}" "### Manifest Checksums" \
+        "changed Manifest includes Manifest Checksums heading"
+    assert_contains "${body}" "DIST ws-1.1.deb" \
+        "changed Manifest includes Manifest content"
+    assert_contains "${body}" "diff and checksums before merging" \
+        "changed Manifest mentions checksums in review line"
+
+    # 2. Unchanged Manifest omits Manifest Checksums and checksum review line
+    git -C "${repo_dir}" checkout -- "${ws_dir}"
+    printf 'EAPI=8\n# ebuild only change\n' \
+        > "${ws_dir}/windscribe-bin-1.0.0.ebuild"
+    : > "${body_file}"
+    (
+        cd "${repo_dir}"
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        PATH="${bin_dir}:${PATH}" \
+        PR_BODY_FILE="${body_file}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/ws-manifest-unchanged" \
+                --message "net-vpn/windscribe-bin: tweak ebuild" \
+                --target "net-vpn/windscribe-bin" >/dev/null 2>&1
+    )
+    body="$(cat "${body_file}")"
+    assert_not_contains "${body}" "### Manifest Checksums" \
+        "unchanged Manifest omits Manifest Checksums heading"
+    assert_not_contains "${body}" "DIST ws-1.0.deb" \
+        "unchanged Manifest omits unchanged Manifest content"
+    assert_not_contains "${body}" "checksums" \
+        "unchanged Manifest omits checksums review text"
+    assert_contains "${body}" "Review the upstream release diff before" \
+        "unchanged Manifest uses neutral diff review line"
+
+    # 3. git-r3 package without Manifest mentions pinned commit only
+    printf 'EAPI=8\nEGIT_REPO_URI="https://example.invalid/nc.git"\n' \
+        > "${nc_dir}/nightcap-1.0.0.ebuild"
+    printf 'EGIT_COMMIT="3333333333333333333333333333333333333333"\n' \
+        >> "${nc_dir}/nightcap-1.0.0.ebuild"
+    : > "${body_file}"
+    (
+        cd "${repo_dir}"
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        PATH="${bin_dir}:${PATH}" \
+        PR_BODY_FILE="${body_file}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/nightcap" \
+                --message "games-util/nightcap: update to 1.0.0" \
+                --target "games-util/nightcap" >/dev/null 2>&1
+    )
+    body="$(cat "${body_file}")"
+    assert_not_contains "${body}" "### Manifest Checksums" \
+        "git-r3 package without Manifest omits Manifest Checksums"
+    assert_not_contains "${body}" "checksums" \
+        "git-r3 package without Manifest omits checksums text"
+    assert_contains "${body}" "### Pinned Upstream Commit" \
+        "git-r3 package includes Pinned Upstream Commit heading"
+    assert_contains "${body}" "3333333333333333333333333333333333333333" \
+        "git-r3 package includes pinned commit SHA"
+    assert_contains "${body}" "diff and pinned commit before merging" \
+        "git-r3 package mentions pinned commit in review line"
+
+    # 4. git-r3 package with unchanged Manifest omits Manifest dump
+    printf 'EAPI=8\nEGIT_REPO_URI="https://example.invalid/mc.git"\n' \
+        > "${mc_dir}/mcpelauncher-1.0.0.ebuild"
+    printf 'EGIT_COMMIT="4444444444444444444444444444444444444444"\n' \
+        >> "${mc_dir}/mcpelauncher-1.0.0.ebuild"
+    : > "${body_file}"
+    (
+        cd "${repo_dir}"
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        PATH="${bin_dir}:${PATH}" \
+        PR_BODY_FILE="${body_file}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/mcpelauncher" \
+                --message "games-util/mcpelauncher: update to 1.0.0" \
+                --target "games-util/mcpelauncher" >/dev/null 2>&1
+    )
+    body="$(cat "${body_file}")"
+    assert_not_contains "${body}" "### Manifest Checksums" \
+        "git-r3 package with unchanged Manifest omits Manifest Checksums"
+    assert_not_contains "${body}" "checksums" \
+        "git-r3 package with unchanged Manifest omits checksums text"
+    assert_contains "${body}" "### Pinned Upstream Commit" \
+        "git-r3 package with unchanged Manifest includes pinned commit"
+    assert_contains "${body}" "diff and pinned commit before merging" \
+        "git-r3 package with unchanged Manifest mentions pinned commit"
+}
+
 test_github_pr_create_conflict_edit_failure() {
     local work="${TMP_DIR}/pr-conflict-edit-fail"
     local gh_log="${work}/gh.log"
@@ -960,6 +1116,7 @@ test_github_pr_transient_gh_retries
 test_github_pr_repo_view_retry
 test_github_pr_fetch_warning_diagnostics
 test_github_pr_missing_context_error
+test_github_pr_body_sections
 test_github_pr_create_conflict_edit_failure
 test_github_pr_base64_failure_aborts_git
 echo "All github-pr tests passed."
