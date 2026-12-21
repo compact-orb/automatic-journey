@@ -37,3 +37,21 @@ setup_mock_updater_repo() {
         cp "${script_dir}/${updater}" "${dest}/.scripts/"
     done
 }
+
+push_pr_branch_ebuild() {
+    local repo_dir="${1}"
+    local branch="${2}"
+    local pkg_rel="${3}"
+    local old_name="${4}"
+    local new_name="${5}"
+    local content="${6:-EAPI=8}"
+
+    git -C "${repo_dir}" checkout --quiet -b "${branch}"
+    rm --force "${repo_dir}/${pkg_rel}/${old_name}"
+    printf '%s\n' "${content}" > "${repo_dir}/${pkg_rel}/${new_name}"
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="pr ${new_name}" --quiet
+    git -C "${repo_dir}" push --quiet origin "${branch}"
+    git -C "${repo_dir}" checkout --quiet main
+    git -C "${repo_dir}" branch -D "${branch}" >/dev/null
+}
