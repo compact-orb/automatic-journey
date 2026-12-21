@@ -1260,6 +1260,12 @@ for lineno, line in enumerate(lines, start=1):
         sys.exit(f"{path}:{lineno} exceeds 80 columns ({len(line)})")
 
 data = yaml.safe_load("\n".join(lines))
+on_block = data.get("on", data.get(True))
+wf_secrets = on_block["workflow_call"].get("secrets", {})
+assert set(wf_secrets.keys()) == {"PR_APP_ID", "PR_APP_PRIVATE_KEY"}
+assert wf_secrets["PR_APP_ID"].get("required") is False
+assert wf_secrets["PR_APP_PRIVATE_KEY"].get("required") is False
+
 jobs = data.get("jobs", {})
 assert list(jobs.keys()) == ["update", "open-pr"]
 
@@ -1330,12 +1336,43 @@ assert p_steps["Restore Updated Package"]["env"]["TARGET"] == (
 assert p_steps["Restore Updated Package"]["run"].strip() == (
     "./.scripts/reusable-package-update.sh restore-artifact"
 )
+app_step = p_steps["Generate GitHub App Token"]
+assert app_step.get("id") == "app-token"
+assert "secrets.PR_APP_ID != ''" in app_step["if"]
+assert "secrets.PR_APP_PRIVATE_KEY != ''" in app_step["if"]
+assert app_step["uses"] == "actions/create-github-app-token@v2"
+assert app_step["with"] == {
+    "app-id": "${{ secrets.PR_APP_ID }}",
+    "permission-contents": "write",
+    "permission-pull-requests": "write",
+    "private-key": "${{ secrets.PR_APP_PRIVATE_KEY }}",
+    "repositories": "${{ github.event.repository.name }}",
+}
 pr_step = p_steps["Open Pull Request"]
-assert pr_step["env"].get("GH_TOKEN") == "${{ secrets.GITHUB_TOKEN }}"
+assert pr_step["env"].get("GH_TOKEN") == (
+    "${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}"
+)
 assert pr_step["env"].get("TARGET") == "${{ needs.update.outputs.path }}"
 assert pr_step["run"].strip() == (
     "./.scripts/reusable-package-update.sh open-pr"
 )
+
+expected_secrets = {
+    "PR_APP_ID": "${{ secrets.PR_APP_ID }}",
+    "PR_APP_PRIVATE_KEY": "${{ secrets.PR_APP_PRIVATE_KEY }}",
+}
+workflows_dir = path.parent
+for name in (
+    "update-amneziawg-modules.yml",
+    "update-chrome.yml",
+    "update-mcpelauncher.yml",
+    "update-nightcap.yml",
+    "update-windscribe.yml",
+):
+    caller = yaml.safe_load((workflows_dir / name).read_text(encoding="utf-8"))
+    for job in caller["jobs"].values():
+        assert job["uses"] == "./.github/workflows/reusable-package-update.yml"
+        assert job.get("secrets") == expected_secrets
 EOF
 }
 

@@ -21,6 +21,13 @@ on:
         description: Overlay package directory (category/package)
         required: true
         type: string
+    secrets:
+      PR_APP_ID:
+        description: Optional GitHub App ID for opening pull requests
+        required: false
+      PR_APP_PRIVATE_KEY:
+        description: Optional GitHub App private key for opening pull requests
+        required: false
 
 permissions:
   contents: read
@@ -109,9 +116,22 @@ jobs:
           TARGET: ${{ needs.update.outputs.path }}
         run: ./.scripts/reusable-package-update.sh restore-artifact
 
+      - name: Generate GitHub App Token
+        id: app-token
+        if: >-
+          secrets.PR_APP_ID != '' &&
+          secrets.PR_APP_PRIVATE_KEY != ''
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.PR_APP_ID }}
+          permission-contents: write
+          permission-pull-requests: write
+          private-key: ${{ secrets.PR_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+
       - name: Open Pull Request
         env:
           COMMIT_MESSAGE: ${{ inputs.commit-message }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
           TARGET: ${{ needs.update.outputs.path }}
         run: ./.scripts/reusable-package-update.sh open-pr

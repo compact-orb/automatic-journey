@@ -138,6 +138,7 @@ if (( remote_branch_exists == 1 )); then
     fi
 fi
 
+created_remote_branch=0
 if (( tree_unchanged == 0 )); then
     COMMIT_OID="$(
         GIT_AUTHOR_NAME="${AUTHOR_NAME}" \
@@ -152,6 +153,9 @@ if (( tree_unchanged == 0 )); then
     printf 'Pushing update branch %s to %s...\n' "${PR_BRANCH}" "${REPO}"
     net_retry pr_branch_git push --force origin \
         "${COMMIT_OID}:refs/heads/${PR_BRANCH}"
+    if (( remote_branch_exists == 0 )); then
+        created_remote_branch=1
+    fi
 else
     printf 'Remote branch %s already matches generated tree.\n' "${PR_BRANCH}"
 fi
@@ -237,6 +241,23 @@ is_pr_permission_error() {
     esac
 }
 
+cleanup_created_remote_branch() {
+    if (( created_remote_branch != 1 )); then
+        return 0
+    fi
+    printf 'Cleaning up newly created remote branch %s on %s...\n' \
+        "${PR_BRANCH}" "${REPO}" >&2
+    if ! NET_RETRY_ATTEMPTS="${NET_GIT_RETRIES:-4}" \
+        NET_RETRY_LABEL="git push delete" \
+        net_retry pr_branch_git push origin \
+            ":refs/heads/${PR_BRANCH}"; then
+        printf 'Warning: failed to delete remote branch %s on %s.\n' \
+            "${PR_BRANCH}" "${REPO}" >&2
+        return 0
+    fi
+    created_remote_branch=0
+}
+
 create_pr_attempt() {
     local create_out=""
     local rc=0
@@ -276,9 +297,14 @@ create_pr_attempt() {
 
     if is_pr_permission_error "${create_out}"; then
         printf '%s\n' "${create_out}" >&2
+        cleanup_created_remote_branch
         printf 'Error: PR creation failed due to repository permissions. ' >&2
-        printf 'Enable "Allow GitHub Actions to create and approve pull ' >&2
-        printf 'requests" in repository Actions settings.\n' >&2
+        printf 'Configure repository secrets PR_APP_ID and ' >&2
+        printf 'PR_APP_PRIVATE_KEY for a GitHub App with Contents ' >&2
+        printf '(read/write) and Pull requests (read/write) ' >&2
+        printf 'permissions, or enable "Allow GitHub Actions to ' >&2
+        printf 'create and approve pull requests" in repository ' >&2
+        printf 'Actions settings.\n' >&2
         # Exit directly instead of returning to abort the net_retry loop
         # on permanent permission errors.
         exit "${rc}"

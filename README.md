@@ -203,11 +203,24 @@ which splits execution into two jobs:
   opens or updates a pull request on `auto-update/<pkg>` via
   `.scripts/github-pr.sh`.
 
-Repository settings under **Settings -> Actions -> General -> Workflow
-permissions** must enable **Allow GitHub Actions to create and approve pull
-requests** so `open-pr` can create pull requests with `GITHUB_TOKEN`. Pull
-requests opened by `GITHUB_TOKEN` do not trigger `pull_request` workflows (such
-as `ci.yml`), which is why the `update` job runs `./lint.sh` before `open-pr`.
+For automated pull requests without weakening repository-wide `GITHUB_TOKEN`
+permissions, configure repository secrets `PR_APP_ID` and `PR_APP_PRIVATE_KEY`
+for a GitHub App installed on this repository with **Contents: Read and write**
+and **Pull requests: Read and write** permissions. When both secrets are set,
+`open-pr` mints a repository-scoped installation token via
+`actions/create-github-app-token@v2` (`contents: write`,
+`pull-requests: write`), and pull requests opened by the App token trigger
+`pull_request` workflows such as `ci.yml`.
+
+When `PR_APP_ID` or `PR_APP_PRIVATE_KEY` is unset (such as in forks), `open-pr`
+falls back to `secrets.GITHUB_TOKEN`. In that mode, repository settings under
+**Settings -> Actions -> General -> Workflow permissions** must enable **Allow
+GitHub Actions to create and approve pull requests** so `open-pr` can create
+pull requests. Pull requests opened by `GITHUB_TOKEN` do not trigger
+`pull_request` workflows (such as `ci.yml`), which is why the `update` job runs
+`./lint.sh` before `open-pr`. If pull request creation fails due to missing
+permissions on a newly pushed `auto-update/<pkg>` branch, `.scripts/github-pr.sh`
+deletes that newly created remote branch to avoid leaving orphaned branches.
 
 Workflows:
 

@@ -1265,6 +1265,10 @@ assert chrome_job["permissions"] == {
     "contents": "write",
     "pull-requests": "write",
 }
+assert chrome_job["secrets"] == {
+    "PR_APP_ID": "${{ secrets.PR_APP_ID }}",
+    "PR_APP_PRIVATE_KEY": "${{ secrets.PR_APP_PRIVATE_KEY }}",
+}
 assert chrome_job["with"] == {
     "commit-message": "www-client/google-chrome: update from gentoo-mirror",
     "script": "./.scripts/sync-chrome.sh",

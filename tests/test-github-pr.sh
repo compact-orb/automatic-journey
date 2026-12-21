@@ -1068,11 +1068,140 @@ test_github_pr_permission_error_fail_fast() {
         assert_contains "${stderr_out}" "${err_msg}" \
             "permission error ${idx} preserves original stderr"
         assert_contains "${stderr_out}" \
+            "PR_APP_ID" \
+            "permission error ${idx} mentions PR_APP_ID secret"
+        assert_contains "${stderr_out}" \
+            "PR_APP_PRIVATE_KEY" \
+            "permission error ${idx} mentions PR_APP_PRIVATE_KEY secret"
+        assert_contains "${stderr_out}" \
             "Allow GitHub Actions to create and approve pull requests" \
             "permission error ${idx} prints remediation hint"
+        assert_contains "${stderr_out}" \
+            "Cleaning up newly created remote branch" \
+            "permission error ${idx} logs branch cleanup"
         assert_not_contains "${stderr_out}" "retrying in" \
             "permission error ${idx} does not retry"
+        if git -C "${work}/origin.git" rev-parse --quiet --verify \
+            "refs/heads/auto-update/windscribe-bin" >/dev/null 2>&1; then
+            fail "permission error ${idx} left newly created remote branch"
+        fi
     done
+}
+
+test_github_pr_permission_error_preserves_existing_branch() {
+    local work="${TMP_DIR}/pr-perm-preserve-existing"
+    local gh_log="${work}/gh.log"
+    local state_dir="${work}/state"
+    local stderr_log="${work}/stderr.log"
+    local pkg_dir="${work}/repo/net-vpn/windscribe-bin"
+    local ebuild="${pkg_dir}/windscribe-bin-1.0.0.ebuild"
+    local pr_branch="auto-update/windscribe-bin"
+    local err_msg="GraphQL: GitHub Actions is not permitted to create or "
+    err_msg+="approve pull requests (createPullRequest)"
+    local rc=0
+    local stderr_out=""
+
+    setup_pr_repo "${work}"
+    mkdir --parents "${state_dir}"
+    install_mock_gh "${work}/bin"
+
+    git -C "${work}/repo" checkout --quiet -b "${pr_branch}"
+    printf 'EAPI=8\n# preexisting remote branch\n' > "${ebuild}"
+    git -C "${work}/repo" add --all
+    git -C "${work}/repo" commit --message="preexisting branch" --quiet
+    git -C "${work}/repo" push --quiet origin "${pr_branch}"
+    git -C "${work}/repo" checkout --quiet main
+    git -C "${work}/repo" branch -D "${pr_branch}" >/dev/null
+
+    printf 'EAPI=8\n# updated on preexisting branch\n' > "${ebuild}"
+    (
+        cd "${work}/repo"
+        GH_ERR_MSG="${err_msg}" \
+        GH_LOG="${gh_log}" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_CREATE_FAIL=1 \
+        MOCK_GH_STATE_DIR="${state_dir}" \
+        NET_GH_RETRIES=4 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "${pr_branch}" \
+                --message "net-vpn/windscribe-bin: update to 1.0.1" \
+                --target "net-vpn/windscribe-bin" \
+                >/dev/null 2>"${stderr_log}"
+    ) || rc="${?}"
+
+    stderr_out="$(cat "${stderr_log}")"
+    assert_eq "1" "${rc}" \
+        "permission error on preexisting branch exits non-zero"
+    assert_eq "1" "$(cat "${state_dir}/pr_create")" \
+        "permission error on preexisting branch calls gh pr create once"
+    assert_not_contains "${stderr_out}" \
+        "Cleaning up newly created remote branch" \
+        "permission error on preexisting branch does not run cleanup"
+    if ! git -C "${work}/origin.git" rev-parse --quiet --verify \
+        "refs/heads/${pr_branch}" >/dev/null 2>&1; then
+        fail "permission error deleted preexisting remote branch"
+    fi
+}
+
+test_github_pr_permission_error_cleanup_failure() {
+    local work="${TMP_DIR}/pr-perm-cleanup-fail"
+    local gh_log="${work}/gh.log"
+    local state_dir="${work}/state"
+    local stderr_log="${work}/stderr.log"
+    local pr_branch="auto-update/windscribe-bin"
+    local rc=0
+    local stderr_out=""
+
+    setup_pr_repo "${work}"
+    mkdir --parents "${state_dir}" "${work}/bin"
+    install_mock_gh "${work}/bin"
+
+    cat << EOF > "${work}/bin/git"
+#!/usr/bin/env bash
+set -euo pipefail
+for arg in "\${@}"; do
+    if [[ "\${arg}" == :refs/heads/* ]]; then
+        printf 'remote: simulated delete failure\n' >&2
+        exit 1
+    fi
+done
+exec "${REAL_GIT}" "\${@}"
+EOF
+    chmod +x "${work}/bin/git"
+
+    printf 'EAPI=8\n# cleanup fail\n' \
+        > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+    (
+        cd "${work}/repo"
+        GH_ERR_MSG="HTTP 403: Forbidden" \
+        GH_LOG="${gh_log}" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_CREATE_FAIL=1 \
+        MOCK_GH_PR_CREATE_RC=3 \
+        MOCK_GH_STATE_DIR="${state_dir}" \
+        NET_GH_RETRIES=4 \
+        NET_GIT_RETRIES=1 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "${pr_branch}" \
+                --message "net-vpn/windscribe-bin: update to 1.0.2" \
+                --target "net-vpn/windscribe-bin" \
+                >/dev/null 2>"${stderr_log}"
+    ) || rc="${?}"
+
+    stderr_out="$(cat "${stderr_log}")"
+    assert_eq "3" "${rc}" \
+        "cleanup failure preserves original permission error exit code"
+    assert_contains "${stderr_out}" \
+        "Warning: failed to delete remote branch ${pr_branch}" \
+        "cleanup failure logs warning"
+    assert_contains "${stderr_out}" "PR_APP_ID" \
+        "cleanup failure still prints GitHub App remediation hint"
 }
 
 test_github_pr_transient_errors_exhaust_retries() {
@@ -1194,6 +1323,8 @@ test_github_pr_body_sections
 test_github_pr_create_conflict_edit_failure
 test_github_pr_base64_failure_aborts_git
 test_github_pr_permission_error_fail_fast
+test_github_pr_permission_error_preserves_existing_branch
+test_github_pr_permission_error_cleanup_failure
 test_github_pr_transient_errors_exhaust_retries
 test_github_pr_diff_failure_aborts
 echo "All github-pr tests passed."
