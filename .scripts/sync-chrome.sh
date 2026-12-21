@@ -40,7 +40,8 @@ Environment:
                      (default: ${HOME}/.gnupg)
   GITHUB_EVENT_NAME  Forwarded to check-chrome-upstream.sh
   PR_BRANCH          Forwarded to check-chrome-upstream.sh
-  WIDEVINE_URL       Forwarded to check-chrome-upstream.sh
+  WIDEVINE_URL       Forwarded to check-chrome-upstream.sh and
+                     update-chrome.sh
 EOF
 }
 
@@ -144,9 +145,14 @@ main() {
         net_retry clone_gentoo_mirror "${mirror_dir}" "${repo_url}"
     git -C "${mirror_dir}" verify-commit HEAD
     "${_SYNC_CHROME_DIR}/fetch-chrome-tree.sh" "${mirror_dir}"
-    "${_SYNC_CHROME_DIR}/update-chrome.sh" \
-        "${mirror_dir}/www-client/google-chrome" \
+    local -a update_args=(
+        "${mirror_dir}/www-client/google-chrome"
         "${_SYNC_CHROME_REPO_ROOT}/www-client/google-chrome"
+    )
+    if [[ -n "${WIDEVINE_URL:-}" ]]; then
+        update_args+=("${WIDEVINE_URL}")
+    fi
+    "${_SYNC_CHROME_DIR}/update-chrome.sh" "${update_args[@]}"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then

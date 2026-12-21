@@ -38,6 +38,8 @@ test_sync_chrome_help() {
             "sync-chrome.sh ${flag} documents PR_BRANCH"
         assert_contains "${sync_help}" "WIDEVINE_URL" \
             "sync-chrome.sh ${flag} documents WIDEVINE_URL"
+        assert_contains "${sync_help}" "check-chrome-upstream.sh and" \
+            "sync-chrome.sh ${flag} documents WIDEVINE_URL forwarding"
     done
 }
 
@@ -66,7 +68,11 @@ test_sync_chrome_entry_script() {
     cat << EOF > "${repo_dir}/.scripts/check-chrome-upstream.sh"
 #!/usr/bin/env bash
 set -euo pipefail
-printf 'check\n' >> "${log_file}"
+if [[ -n "\${WIDEVINE_URL:-}" ]]; then
+    printf 'check:%s\n' "\${WIDEVINE_URL}" >> "${log_file}"
+else
+    printf 'check\n' >> "${log_file}"
+fi
 if [[ -n "\${MOCK_CHECK_EXIT:-}" ]]; then
     exit "\${MOCK_CHECK_EXIT}"
 fi
@@ -84,7 +90,8 @@ EOF
     cat << EOF > "${repo_dir}/.scripts/update-chrome.sh"
 #!/usr/bin/env bash
 set -euo pipefail
-printf 'update:%s|%s\n' "\${1}" "\${2}" >> "${log_file}"
+printf 'update:%s|%s|%s|%s\n' \
+    "\${1}" "\${2}" "\${3:-}" "\${WIDEVINE_URL:-}" >> "${log_file}"
 EOF
     cat << EOF > "${bin_dir}/gpg"
 #!/usr/bin/env bash
@@ -201,6 +208,47 @@ EOF
         "sync-chrome.sh skips downstream calls on invalid should_update value"
     assert_eq "" "$(ls -A "${tmp_out_dir}")" \
         "sync-chrome.sh cleans temp file on invalid should_update value"
+
+    # 6. Forwards non-empty WIDEVINE_URL to check and update scripts
+    local custom_wv="https://mirror.invalid/custom/libwidevinecdm.so"
+    local expected_update_prefix
+    expected_update_prefix="update:${mirror_dir}/www-client/google-chrome"
+    expected_update_prefix+="|${repo_dir}/www-client/google-chrome"
+    : > "${log_file}"
+    CHROME_MIRROR_DIR="${mirror_dir}" \
+    GNUPGHOME="${gpg_home}" \
+    MOCK_GIT_LOG="${log_file}" \
+    MOCK_GIT_NO_EXEC=1 \
+    MOCK_SHOULD_UPDATE="true" \
+    PATH="${bin_dir}:${PATH}" \
+    TMPDIR="${tmp_out_dir}" \
+    WIDEVINE_URL="${custom_wv}" \
+        "${repo_dir}/.scripts/sync-chrome.sh"
+    log_text="$(cat "${log_file}")"
+    assert_contains "${log_text}" "check:${custom_wv}" \
+        "sync-chrome.sh forwards WIDEVINE_URL to check-chrome-upstream.sh"
+    assert_contains "${log_text}" \
+        "${expected_update_prefix}|${custom_wv}|${custom_wv}" \
+        "sync-chrome.sh forwards WIDEVINE_URL to update-chrome.sh"
+    assert_eq "" "$(ls -A "${tmp_out_dir}")" \
+        "sync-chrome.sh cleans temp file with custom WIDEVINE_URL"
+
+    # 7. Empty WIDEVINE_URL omits third argument to update-chrome.sh
+    : > "${log_file}"
+    CHROME_MIRROR_DIR="${mirror_dir}" \
+    GNUPGHOME="${gpg_home}" \
+    MOCK_GIT_LOG="${log_file}" \
+    MOCK_GIT_NO_EXEC=1 \
+    MOCK_SHOULD_UPDATE="true" \
+    PATH="${bin_dir}:${PATH}" \
+    TMPDIR="${tmp_out_dir}" \
+    WIDEVINE_URL="" \
+        "${repo_dir}/.scripts/sync-chrome.sh"
+    log_text="$(cat "${log_file}")"
+    assert_contains "${log_text}" "${expected_update_prefix}||" \
+        "sync-chrome.sh omits third arg when WIDEVINE_URL is empty"
+    assert_eq "" "$(ls -A "${tmp_out_dir}")" \
+        "sync-chrome.sh cleans temp file with empty WIDEVINE_URL"
 }
 
 test_sync_chrome_help

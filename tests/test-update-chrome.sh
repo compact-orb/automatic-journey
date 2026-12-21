@@ -558,11 +558,123 @@ EOF
         "src_install reports /etc/default/google-chrome write failure"
 }
 
+test_chrome_env_widevine_url() {
+    local work="${TMP_DIR}/env-widevine-url"
+    local bin_dir="${work}/bin"
+    local upstream_dir="${work}/upstream"
+    local overlay_dir="${work}/overlay"
+    local curl_log="${work}/curl.log"
+    local custom_url="https://mirror.invalid/custom/libwidevinecdm.so"
+    local pos_url="https://positional.invalid/libwidevinecdm.so"
+    local rendered="${overlay_dir}/google-chrome-133.0.0.1.ebuild"
+    local help_out rerun_out err_out before_manifest rc
+
+    help_out="$("${SCRIPT_DIR}/update-chrome.sh" --help)"
+    assert_contains "${help_out}" "WIDEVINE_URL" \
+        "update-chrome.sh --help documents WIDEVINE_URL"
+
+    install_mock_curl "${bin_dir}"
+    write_upstream_chrome_fixture "${upstream_dir}" "133.0.0.1"
+
+    # 1. Two-argument call honors HTTPS WIDEVINE_URL from environment
+    : > "${curl_log}"
+    CURL_LOG="${curl_log}" \
+    CURL_STATIC_BODY="mock-widevine-env" \
+    PATH="${bin_dir}:${PATH}" \
+    WIDEVINE_URL="${custom_url}" \
+        "${SCRIPT_DIR}/update-chrome.sh" \
+        "${upstream_dir}" \
+        "${overlay_dir}" >/dev/null
+
+    assert_contains "$(cat "${rendered}")" "${custom_url}" \
+        "two-arg update-chrome.sh writes env WIDEVINE_URL into ebuild"
+    assert_not_contains "$(cat "${rendered}")" \
+        "lively-flower-f91a.compact-orb.workers.dev" \
+        "two-arg update-chrome.sh does not overwrite env with DEFAULT_WV_URL"
+    assert_contains "$(cat "${curl_log}")" "GET ${custom_url}" \
+        "two-arg update-chrome.sh fetches env WIDEVINE_URL"
+
+    rerun_out="$(
+        CURL_LOG="${curl_log}" \
+        CURL_STATIC_BODY="mock-widevine-env" \
+        PATH="${bin_dir}:${PATH}" \
+        WIDEVINE_URL="${custom_url}" \
+            "${SCRIPT_DIR}/update-chrome.sh" \
+            "${upstream_dir}" \
+            "${overlay_dir}"
+    )"
+    assert_eq "Google Chrome is already up to date." "${rerun_out}" \
+        "two-arg update-chrome.sh converges on rerun with env WIDEVINE_URL"
+
+    # 2. Two-argument call rejects non-HTTPS WIDEVINE_URL before curl or writes
+    before_manifest="$(cat "${overlay_dir}/Manifest")"
+    : > "${curl_log}"
+    rc=0
+    err_out="$(
+        CURL_LOG="${curl_log}" \
+        CURL_STATIC_BODY="mock-widevine-env" \
+        PATH="${bin_dir}:${PATH}" \
+        WIDEVINE_URL="http://127.0.0.1:1/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/update-chrome.sh" \
+            "${upstream_dir}" \
+            "${overlay_dir}" 2>&1
+    )" || rc="${?}"
+    if (( rc == 0 )); then
+        fail "two-arg update-chrome.sh should reject non-HTTPS env WIDEVINE_URL"
+    fi
+    assert_contains "${err_out}" "WIDEVINE_URL must use https://" \
+        "non-HTTPS env WIDEVINE_URL reports https:// error"
+    assert_eq "" "$(cat "${curl_log}")" \
+        "non-HTTPS env WIDEVINE_URL fails before fetching"
+    assert_eq "${before_manifest}" "$(cat "${overlay_dir}/Manifest")" \
+        "non-HTTPS env WIDEVINE_URL leaves Manifest unchanged"
+
+    # 3. Positional third argument takes precedence over env WIDEVINE_URL
+    : > "${curl_log}"
+    CURL_LOG="${curl_log}" \
+    CURL_STATIC_BODY="mock-widevine-pos" \
+    PATH="${bin_dir}:${PATH}" \
+    WIDEVINE_URL="${custom_url}" \
+        "${SCRIPT_DIR}/update-chrome.sh" \
+        "${upstream_dir}" \
+        "${overlay_dir}" \
+        "${pos_url}" >/dev/null
+
+    assert_contains "$(cat "${rendered}")" "${pos_url}" \
+        "positional widevine_url overrides env WIDEVINE_URL in ebuild"
+    assert_not_contains "$(cat "${rendered}")" "${custom_url}" \
+        "positional widevine_url suppresses env WIDEVINE_URL in ebuild"
+    assert_contains "$(cat "${curl_log}")" "GET ${pos_url}" \
+        "positional widevine_url overrides env WIDEVINE_URL for fetch"
+
+    # 4. Empty WIDEVINE_URL falls back to DEFAULT_WV_URL
+    local default_url
+    default_url="$(
+        # shellcheck source=.scripts/ebuild-common.sh
+        source "${SCRIPT_DIR}/ebuild-common.sh"
+        printf '%s\n' "${DEFAULT_WV_URL}"
+    )"
+    : > "${curl_log}"
+    CURL_LOG="${curl_log}" \
+    CURL_STATIC_BODY="mock-widevine-default" \
+    PATH="${bin_dir}:${PATH}" \
+    WIDEVINE_URL="" \
+        "${SCRIPT_DIR}/update-chrome.sh" \
+        "${upstream_dir}" \
+        "${overlay_dir}" >/dev/null
+
+    assert_contains "$(cat "${rendered}")" "${default_url}" \
+        "empty WIDEVINE_URL falls back to DEFAULT_WV_URL in ebuild"
+    assert_contains "$(cat "${curl_log}")" "GET ${default_url}" \
+        "empty WIDEVINE_URL falls back to DEFAULT_WV_URL for fetch"
+}
+
 test_chrome_source_guard_and_deb_filename
 test_chrome_manifest_helpers
 test_chrome_stage_metadata_and_ebuild_units
 test_chrome_src_install_execution
 test_chrome_rejects_http_widevine_url
+test_chrome_env_widevine_url
 test_chrome_offline_render_and_rewrites
 test_chrome_idempotent_rerun
 test_chrome_fails_on_missing_maintainer

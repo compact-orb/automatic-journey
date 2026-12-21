@@ -40,6 +40,12 @@ Arguments:
                 (default: /tmp/gentoo-mirror/www-client/google-chrome)
   overlay_dir   Target overlay directory (default: www-client/google-chrome)
   widevine_url  HTTPS URL for libwidevinecdm.so
+                (default: WIDEVINE_URL env var, or DEFAULT_WV_URL)
+
+Environment:
+  WIDEVINE_URL  Fallback HTTPS URL for libwidevinecdm.so when widevine_url
+                is omitted (default: DEFAULT_WV_URL in
+                .scripts/ebuild-common.sh)
 EOF
 }
 
@@ -75,7 +81,7 @@ parse_args() {
 
     UPSTREAM_DIR="${positional_args[0]:-${DEFAULT_UPSTREAM}}"
     OVERLAY_DIR="${positional_args[1]:-${DEFAULT_OVERLAY}}"
-    WIDEVINE_URL="${positional_args[2]:-${DEFAULT_WV_URL}}"
+    WIDEVINE_URL="${positional_args[2]:-${WIDEVINE_URL:-${DEFAULT_WV_URL}}}"
 
     if [[ "${WIDEVINE_URL}" != https://* ]]; then
         echo "Error: WIDEVINE_URL must use https://: ${WIDEVINE_URL}" >&2
