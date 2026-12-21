@@ -60,6 +60,8 @@ src_configure() {
 	append-cxxflags "-DNDEBUG"
 	append-ldflags "-fuse-ld=lld"
 	strip-unsupported-flags
+	# Disable hardened _FORTIFY_SOURCE redirects to *_chk symbols, which
+	# conflict with mcpelauncher's libc_shim/Bionic wrapper functions.
 	append-flags "-D_FORTIFY_SOURCE=0"
 	export HOST_CC="$(tc-getBUILD_CC)"
 	export HOST_CXX="$(tc-getBUILD_CXX)"

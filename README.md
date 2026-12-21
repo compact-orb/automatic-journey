@@ -93,8 +93,15 @@ and build hooks across all profiles:
   `ktls`, `lto`, `modules-sign`, `mtp`, `networkmanager`, `orc`, `pgo`,
   `profile`, `secureboot`, `tpm`, `vaapi`, `zeroconf`, `-sysprof`). Also sets
   `--getbinpkgonly`, `ACCEPT_LICENSE="*"`, `binpkg-request-signature`,
-  `PORTAGE_CHECKSUM_FILTER="* -md5"`, `CHECKCONFIG_DONOTHING="1"`, and `aria2c`
-  fetch commands.
+  `PORTAGE_CHECKSUM_FILTER="* -md5"`, `CHECKCONFIG_DONOTHING="1"`, `aria2c`
+  fetch commands, and plain `http://` `GENTOO_MIRRORS`
+  (`http://mirrors.edge.kernel.org/gentoo` and `http://distfiles.gentoo.org`).
+- **`package.unmask`**: Unmasks `dev-python/orjson` despite Gentoo Bug #988247
+  (masked upstream for an unaddressed RCE vulnerability) while
+  `games-util/bottles` still depends on it.
+- **`package.accept_keywords`**: Accepts `~amd64`/`~arm64` for selected
+  packages and accepts the `**` keyword for `<sys-auth/pam_ssh_agent_auth-9999>`
+  (bypassing standard keyword stability checks for non-live versions).
 - **`profile.bashrc`**: Runs custom hooks during Portage phases:
   - `_source_profile_package_env`: Matches atoms in `package.env` and sources
     per-package overrides from `env/*.conf` (for example `gcc.conf`,

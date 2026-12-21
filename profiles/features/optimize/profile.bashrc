@@ -213,8 +213,8 @@ post_src_prepare() {
     _apply_profile_patches
 
     # Merge profile kernel-config.d/*.config fragments into .config for
-    # gentoo-kernel using upstream merge_config.sh (-m: make only, -r: warn on
-    # redundant entries).
+    # gentoo-kernel using upstream merge_config.sh (-m: merge only, skip
+    # make; -r: warn on redundant entries).
     if [[ "${CATEGORY}/${PN}" == "sys-kernel/gentoo-kernel" ]]; then
         local profile_dir
         profile_dir="$(dirname "${BASH_SOURCE[0]}")"
