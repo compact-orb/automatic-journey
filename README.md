@@ -102,8 +102,9 @@ and build hooks across all profiles:
   - `sanitize_flags`: Runs at source time and in `pre_src_prepare`,
     `pre_src_configure`, and `pre_src_compile`. When a package builds with GCC,
     it strips Clang/Polly flags (`-Xclang=-mllvm`, `-Xclang=-polly*`,
-    `-Wl,--lto-O3`, `-Wl,--undefined-version`) and translates `-flto=thin` to
-    `-flto=auto` and `-fuse-ld=lld` to `-fuse-ld=bfd`.
+    `-mllvm` paired with `-polly*`, standalone `-polly*`, `-Wl,--lto-O3`,
+    `-Wl,--undefined-version`) and translates `-flto=thin` to `-flto=auto` and
+    `-fuse-ld=lld` to `-fuse-ld=bfd`.
   - `_apply_profile_patches` (in `post_src_prepare`): Applies patches under
     `profiles/features/optimize/patches/<category>/<pn|p|pf>/`. When
     `PROFILE_PATCH_NAMESPACE` is set (such as `ps4`), it also applies patches
@@ -146,18 +147,55 @@ The overlay maintains 13 packages across 7 categories:
   - `www-client/google-chrome`: Google Chrome browser ebuilds synced from
     `gentoo-mirror/gentoo` with Widevine support.
 
+## Validation and Testing
+
+Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`
+and `python3-yaml` (`PyYAML`). `.github/workflows/ci.yml` runs the same script
+on pull requests and pushes to `main`, installing missing tools via
+`.github/actions/install-validation-tools`.
+
+`./lint.sh` performs these offline checks:
+
+- Shell syntax (`bash -n`), `shellcheck --severity=warning`, and 80-column
+  limits across `lint.sh`, `.scripts/*.sh`, profile env/bashrc files, and
+  `tests/`.
+- Python syntax (`py_compile`) and 80-column limits across `.scripts/*.py`.
+- Profile `env/*.conf` syntax and `package.env` target resolution under
+  `profiles/features/optimize/`.
+- Workflow YAML hardening via `.scripts/check-workflow-yaml.py`.
+- Ebuild syntax (`bash -n`) across all `*.ebuild` files.
+- Manifest integrity via `.scripts/check-manifests.py`.
+- Offline unit test suites (`tests/test-*.sh`), run in sorted order:
+  - `tests/test-ebuild-common.sh`: `ebuild-common.sh` and `lib-net.sh` helpers.
+  - `tests/test-github-pr.sh`: `.scripts/github-pr.sh` PR helpers.
+  - `tests/test-lint.sh`: lint validators and `find_yaml_python`.
+  - `tests/test-profile-bashrc.sh`: `profiles/features/optimize/profile.bashrc`.
+  - `tests/test-update-chrome.sh`: Chrome updater scripts and workflow.
+  - `tests/test-updaters.sh`: package updater scripts, `lib-pr-branch.sh`, and
+    CI workflow checks.
+
 ## Automated Update Workflows
 
 Five workflows under `.github/workflows/` run daily at `20:00 UTC` and support
-manual `workflow_dispatch`. Each validates changes with `./lint.sh` and opens a
-pull request on an `auto-update/<pkg>` branch:
+manual `workflow_dispatch`. Both `reusable-package-update.yml` and
+`update-chrome.yml` split execution into two jobs:
+
+- **`update`** (read-only permissions): Runs the updater script, checks for
+  changes in the target package directory, runs `./lint.sh` only when changes
+  exist, and uploads the updated directory as a workflow artifact.
+- **`open-pr`** (write permissions): Downloads and restores the artifact, then
+  opens or updates a pull request on `auto-update/<pkg>` via
+  `.scripts/github-pr.sh`.
+
+Workflows:
 
 - **`update-amneziawg-modules.yml`**: Updates `net-vpn/amneziawg-modules` via
   `.scripts/update-amneziawg-modules.sh` and `reusable-package-update.yml`.
-- **`update-chrome.yml`**: Verifies the GPG signature of
-  `gentoo-mirror/gentoo`, syncs `www-client/google-chrome` via
-  `.scripts/update-chrome.sh`, and supports a `refresh_widevine` dispatch input
-  to re-fetch and re-hash `libwidevinecdm.so`.
+- **`update-chrome.yml`**: Gates runs with `.scripts/check-chrome-upstream.sh`,
+  verifies the `gentoo-mirror/gentoo` commit PGP signature, fetches and
+  verifies the tree with `.scripts/fetch-chrome-tree.sh`, and syncs
+  `www-client/google-chrome` via `.scripts/update-chrome.sh`. Supports a
+  `refresh_widevine` dispatch input to re-fetch and re-hash `libwidevinecdm.so`.
 - **`update-mcpelauncher.yml`**: Updates `games-util/mcpelauncher` and
   `games-util/mcpelauncher-ui-qt` via `.scripts/update-mcpelauncher.sh` and
   `reusable-package-update.yml`.
