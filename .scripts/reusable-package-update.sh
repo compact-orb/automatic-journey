@@ -108,6 +108,8 @@ cmd_restore_artifact() {
         echo "Error: Artifact directory missing: ${artifact_dir}" >&2
         exit 1
     fi
+    # Use find -print -quit instead of find | grep --quiet . to avoid
+    # SIGPIPE under set -euo pipefail if many symlinks fill the pipe buffer.
     if [[ -z "$(find "${artifact_dir}" -mindepth 1 -maxdepth 1 \
         -print -quit)" ]]; then
         echo "Error: Artifact directory is empty." >&2
@@ -117,6 +119,8 @@ cmd_restore_artifact() {
         echo "Error: Refusing symlink in package artifact." >&2
         exit 1
     fi
+    # Precondition: callers must run cmd_validate_target first so target
+    # matches category/package, preventing path traversal or root deletion.
     rm --force --recursive -- "${target}"
     mkdir --parents -- "${target}"
     cp --archive -- "${artifact_dir}/." "${target}/"
