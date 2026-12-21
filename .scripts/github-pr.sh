@@ -95,7 +95,7 @@ if [[ -z "${status_output}" ]]; then
 fi
 
 REPO="${GITHUB_REPOSITORY:-$(net_gh repo view --jq .nameWithOwner \
-    --json nameWithOwner 2>/dev/null || true)}"
+    --json nameWithOwner || true)}"
 BASE_OID="$(git rev-parse HEAD)"
 
 if [[ -z "${REPO}" || -z "${BASE_OID}" ]]; then

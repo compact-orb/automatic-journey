@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       refresh_widevine:
-        description: 'Force re-download and recompute checksums for libwidevinecdm.so'
+        description: 'Deprecated no-op (kept for compatibility; manual runs always re-fetch and re-hash libwidevinecdm.so)'
         required: false
         default: false
         type: boolean

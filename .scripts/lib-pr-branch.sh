@@ -66,6 +66,8 @@ pr_branch_has_open_pr() {
     local pr_branch
     local repo
     local pr_out
+    local err_file
+    local pr_err=""
     local rc=0
 
     pr_branch="$(_pr_branch_normalize "${raw_branch}")"
@@ -87,6 +89,7 @@ pr_branch_has_open_pr() {
         return 1
     fi
 
+    err_file="$(mktemp)"
     pr_out="$(
         gh pr list \
             --base "${base_branch}" \
@@ -95,15 +98,21 @@ pr_branch_has_open_pr() {
             --json number \
             --limit 1 \
             --repo "${repo}" \
-            --state open 2>/dev/null
+            --state open 2>"${err_file}"
     )" || rc="${?}"
 
     if (( rc != 0 )); then
+        pr_err="$(cat "${err_file}")"
+        rm --force "${err_file}"
+        if [[ -n "${pr_err}" ]]; then
+            printf '%s\n' "${pr_err}" >&2
+        fi
         printf 'Warning: failed to query open PR for %s (exit %d); ' \
             "${pr_branch}" "${rc}" >&2
         printf 'falling back to main-only check.\n' >&2
         return 1
     fi
+    rm --force "${err_file}"
 
     if [[ "${pr_out}" =~ ^[0-9]+$ ]]; then
         return 0
@@ -168,7 +177,7 @@ pr_branch_fetch() {
         >/dev/null 2>&1 ||
         ! git "${git_dir_args[@]}" remote get-url origin >/dev/null 2>&1; then
         if (( strict == 1 )); then
-            printf 'Warning: origin remote unavailable for %s.\n' \
+            printf 'Error: origin remote unavailable for %s.\n' \
                 "${pr_branch}" >&2
         else
             printf 'Warning: origin remote unavailable for %s; ' \
@@ -223,11 +232,12 @@ pr_branch_fetch() {
         attempt=$(( attempt + 1 ))
     done
 
+    if [[ -n "${fetch_err}" ]]; then
+        printf '%s\n' "${fetch_err}" >&2
+    fi
+
     if (( strict == 1 )); then
-        if [[ -n "${fetch_err}" ]]; then
-            printf '%s\n' "${fetch_err}" >&2
-        fi
-        printf 'Warning: failed to fetch origin/%s (exit %d).\n' \
+        printf 'Error: failed to fetch origin/%s (exit %d).\n' \
             "${pr_branch}" "${rc}" >&2
         return "${rc}"
     fi

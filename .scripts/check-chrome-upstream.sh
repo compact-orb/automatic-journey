@@ -93,16 +93,16 @@ widevine_is_up_to_date() {
     local current_line=""
 
     if [[ -z "${recorded_line}" ]]; then
-        return 1
+        return 2
     fi
 
     if [[ "${WIDEVINE_URL}" != https://* ]]; then
         printf 'Warning: WIDEVINE_URL must use https://; ' >&2
         printf 'falling back to full sync.\n' >&2
-        return 1
+        return 3
     fi
 
-    tmp_dir="$(mktemp --directory)"
+    tmp_dir="$(mktemp --directory)" || return 3
     if ! current_line="$(
         dist_manifest_entry "${WIDEVINE_URL}" \
             "${tmp_dir}/libwidevinecdm.so" \
@@ -111,11 +111,14 @@ widevine_is_up_to_date() {
         rm --force --recursive "${tmp_dir}"
         printf 'Warning: Failed to fetch %s; ' "${WIDEVINE_URL}" >&2
         printf 'falling back to full sync.\n' >&2
-        return 1
+        return 3
     fi
     rm --force --recursive "${tmp_dir}"
 
-    [[ "${current_line}" == "${recorded_line}" ]]
+    if [[ "${current_line}" == "${recorded_line}" ]]; then
+        return 0
+    fi
+    return 1
 }
 
 if [[ "${upstream_ebuilds}" == "${local_ebuilds}" ]]; then
@@ -127,14 +130,28 @@ if [[ "${upstream_ebuilds}" == "${local_ebuilds}" ]]; then
                 head --lines=1 || true
         )"
     fi
-    if widevine_is_up_to_date "${local_wv_line}"; then
-        printf 'Chrome ebuilds and Widevine are up to date; '
-        printf 'skipping clone and update.\n'
-        emit_should_update "false"
-    else
-        echo "Widevine checksum changed; proceeding with full sync."
-        emit_should_update "true"
-    fi
+    wv_rc=0
+    widevine_is_up_to_date "${local_wv_line}" || wv_rc="${?}"
+    case "${wv_rc}" in
+        0)
+            printf 'Chrome ebuilds and Widevine are up to date; '
+            printf 'skipping clone and update.\n'
+            emit_should_update "false"
+            ;;
+        1)
+            echo "Widevine checksum changed; proceeding with full sync."
+            emit_should_update "true"
+            ;;
+        2)
+            printf 'Widevine Manifest entry missing; '
+            printf 'proceeding with full sync.\n'
+            emit_should_update "true"
+            ;;
+        *)
+            printf 'Widevine check failed; falling back to full sync.\n'
+            emit_should_update "true"
+            ;;
+    esac
 else
     # shellcheck source=.scripts/lib-pr-branch.sh
     source "${SCRIPT_DIR}/lib-pr-branch.sh"
@@ -154,17 +171,34 @@ else
                 grep --extended-regexp '^DIST libwidevinecdm\.so ' |
                 head --lines=1 || true
         )"
-        if widevine_is_up_to_date "${pr_wv_line}"; then
-            printf 'Chrome ebuilds and Widevine are already up to date on '
-            printf 'origin/auto-update/google-chrome; '
-            printf 'skipping clone and update.\n'
-            emit_should_update "false"
-        else
-            printf 'Widevine checksum changed relative to '
-            printf 'origin/auto-update/google-chrome; '
-            printf 'proceeding with full sync.\n'
-            emit_should_update "true"
-        fi
+        wv_rc=0
+        widevine_is_up_to_date "${pr_wv_line}" || wv_rc="${?}"
+        case "${wv_rc}" in
+            0)
+                printf 'Chrome ebuilds and Widevine are already up to date on '
+                printf 'origin/auto-update/google-chrome; '
+                printf 'skipping clone and update.\n'
+                emit_should_update "false"
+                ;;
+            1)
+                printf 'Widevine checksum changed relative to '
+                printf 'origin/auto-update/google-chrome; '
+                printf 'proceeding with full sync.\n'
+                emit_should_update "true"
+                ;;
+            2)
+                printf 'Widevine Manifest entry missing on '
+                printf 'origin/auto-update/google-chrome; '
+                printf 'proceeding with full sync.\n'
+                emit_should_update "true"
+                ;;
+            *)
+                printf 'Widevine check failed relative to '
+                printf 'origin/auto-update/google-chrome; '
+                printf 'falling back to full sync.\n'
+                emit_should_update "true"
+                ;;
+        esac
     else
         echo "Upstream Chrome ebuild list changed; proceeding with full sync."
         emit_should_update "true"
