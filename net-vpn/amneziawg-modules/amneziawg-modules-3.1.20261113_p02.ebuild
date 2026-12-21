@@ -30,6 +30,9 @@ src_compile() {
 
 pkg_postinst() {
 	linux-mod-r1_pkg_postinst
+	if [[ -n ${ROOT} ]]; then
+		return
+	fi
 	local old new
 	if [[ $(uname -r) != "${KV_FULL}" ]]; then
 		ewarn
@@ -40,8 +43,8 @@ pkg_postinst() {
 		ewarn
 	elif [[ -f /sys/module/amneziawg/version ]] && \
 			old="$(</sys/module/amneziawg/version)" && \
-			new="$(modinfo -F version "${ROOT}/lib/modules/${KV_FULL}/net/amneziawg.ko" 2>/dev/null)" && \
-			[[ $old != "$new" ]]; then
+			new="$(modinfo -k "${KV_FULL}" -F version amneziawg 2>/dev/null)" && \
+			[[ -n ${new} && ${old} != "${new}" ]]; then
 		ewarn
 		ewarn "You appear to have just upgraded AmneziaWG from version v$old to v$new."
 		ewarn "However, the old version is still running on your system. In order to use the"
