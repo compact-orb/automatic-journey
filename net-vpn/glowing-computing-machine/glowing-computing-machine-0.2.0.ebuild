@@ -3,7 +3,10 @@
 
 EAPI=8
 
-inherit systemd toolchain-funcs
+PYTHON_COMPAT=( python3_{11..14} )
+PYTHON_REQ_USE="sqlite"
+
+inherit python-any-r1 systemd toolchain-funcs
 
 DESCRIPTION="Windscribe WireGuard split-tunneler, P2P mesh, Unbound DoT DNS, and control server"
 HOMEPAGE="https://github.com/compact-orb/glowing-computing-machine"
@@ -34,8 +37,20 @@ DEPEND="
 	dev-libs/boost
 "
 BDEPEND="
-	test? ( dev-lang/python )
+	test? (
+		${PYTHON_DEPS}
+		app-misc/jq
+		dev-libs/openssl
+		net-misc/curl[ssl]
+		net-vpn/wireguard-tools
+	)
 "
+
+pkg_setup() {
+	if use test; then
+		python-any-r1_pkg_setup
+	fi
+}
 
 src_compile() {
 	emake \
@@ -51,7 +66,7 @@ src_test() {
 	./tests/unit_hashed_cidr.sh || die
 	./tests/test_windscribe_api.sh || die
 	./tests/test_p2p_control.sh || die
-	python3 -m unittest tests/test_control_server.py -v || die
+	"${EPYTHON}" -m unittest tests/test_control_server.py -v || die
 }
 
 src_install() {
