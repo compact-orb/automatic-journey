@@ -634,6 +634,171 @@ test_lint_missing_shellcheck() {
         "lint.sh without shellcheck omits raw command not found"
 }
 
+test_run_offline_tests_parallel_and_sorted() {
+    local suite_dir="${TMP_DIR}/offline-parallel"
+    local sync_dir="${TMP_DIR}/offline-parallel-sync"
+    local stdout_file="${TMP_DIR}/offline-parallel.out"
+    local stderr_file="${TMP_DIR}/offline-parallel.err"
+    mkdir --parents "${suite_dir}" "${sync_dir}"
+
+    cat > "${suite_dir}/test-a.sh" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+: > "${sync_dir}/a.started"
+sleep 0.35
+if [[ -f "${sync_dir}/b.started" ]]; then
+    : > "${sync_dir}/a.saw_b"
+fi
+echo "a-out-1"
+echo "a-out-2"
+echo "a-err-1" >&2
+EOF
+
+    cat > "${suite_dir}/test-b.sh" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+# Padding comments so test-b.sh is larger than test-a.sh and is scheduled
+# first by largest-first ordering while finishing before test-a.sh.
+# ------------------------------------------------------------------------
+# ------------------------------------------------------------------------
+: > "${sync_dir}/b.started"
+sleep 0.25
+if [[ -f "${sync_dir}/a.started" ]]; then
+    : > "${sync_dir}/b.saw_a"
+fi
+echo "b-out-1"
+echo "b-out-2"
+echo "b-err-1" >&2
+EOF
+    chmod +x "${suite_dir}/test-a.sh" "${suite_dir}/test-b.sh"
+
+    local trap_before
+    trap_before="$(trap -p EXIT)"
+
+    local start_ms
+    local end_ms
+    local elapsed_ms
+    start_ms="$(date +%s%3N)"
+    LINT_JOBS=2 run_offline_tests "${suite_dir}" \
+        >"${stdout_file}" 2>"${stderr_file}"
+    end_ms="$(date +%s%3N)"
+    elapsed_ms=$(( end_ms - start_ms ))
+
+    local trap_after
+    trap_after="$(trap -p EXIT)"
+    assert_eq "${trap_before}" "${trap_after}" \
+        "run_offline_tests preserves caller EXIT trap"
+
+    if [[ ! -f "${sync_dir}/a.saw_b" || ! -f "${sync_dir}/b.saw_a" ]]; then
+        fail "LINT_JOBS=2 did not run test suites concurrently"
+    fi
+    if (( elapsed_ms >= 550 )); then
+        fail "LINT_JOBS=2 took ${elapsed_ms}ms (expected < 550ms speedup)"
+    fi
+
+    local expected_out
+    expected_out="$(printf 'a-out-1\na-out-2\nb-out-1\nb-out-2')"
+    assert_eq "${expected_out}" "$(cat "${stdout_file}")" \
+        "run_offline_tests replays stdout in LC_ALL=C sorted order"
+
+    local expected_err
+    expected_err="$(printf 'a-err-1\nb-err-1')"
+    assert_eq "${expected_err}" "$(cat "${stderr_file}")" \
+        "run_offline_tests replays stderr in LC_ALL=C sorted order"
+}
+
+test_run_offline_tests_serial() {
+    local suite_dir="${TMP_DIR}/offline-serial"
+    local sync_dir="${TMP_DIR}/offline-serial-sync"
+    local stdout_file="${TMP_DIR}/offline-serial.out"
+    local stderr_file="${TMP_DIR}/offline-serial.err"
+    mkdir --parents "${suite_dir}" "${sync_dir}"
+
+    local name
+    for name in a b; do
+        cat > "${suite_dir}/test-${name}.sh" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -f "${sync_dir}/active" ]]; then
+    : > "${sync_dir}/overlap"
+fi
+: > "${sync_dir}/active"
+sleep 0.15
+rm --force "${sync_dir}/active"
+echo "serial-${name}"
+EOF
+        chmod +x "${suite_dir}/test-${name}.sh"
+    done
+
+    LINT_JOBS=1 run_offline_tests "${suite_dir}" \
+        >"${stdout_file}" 2>"${stderr_file}"
+
+    if [[ -f "${sync_dir}/overlap" ]]; then
+        fail "LINT_JOBS=1 ran test suites concurrently"
+    fi
+    assert_eq "$(printf 'serial-a\nserial-b')" "$(cat "${stdout_file}")" \
+        "LINT_JOBS=1 replays sorted stdout"
+    assert_eq "" "$(cat "${stderr_file}")" \
+        "LINT_JOBS=1 writes nothing to stderr on success"
+}
+
+test_run_offline_tests_failure_and_errors() {
+    local suite_dir="${TMP_DIR}/offline-fail"
+    local stdout_file="${TMP_DIR}/offline-fail.out"
+    local stderr_file="${TMP_DIR}/offline-fail.err"
+    mkdir --parents "${suite_dir}"
+
+    cat > "${suite_dir}/test-a.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "a-passed"
+EOF
+    cat > "${suite_dir}/test-b.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "b-failed" >&2
+exit 1
+EOF
+    cat > "${suite_dir}/test-c.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "c-passed"
+EOF
+    chmod +x "${suite_dir}/test-a.sh" "${suite_dir}/test-b.sh" \
+        "${suite_dir}/test-c.sh"
+
+    local rc=0
+    LINT_JOBS=2 run_offline_tests "${suite_dir}" \
+        >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" "run_offline_tests propagates suite failure"
+    assert_eq "$(printf 'a-passed\nc-passed')" "$(cat "${stdout_file}")" \
+        "run_offline_tests replays passing stdout when another suite fails"
+    assert_eq "b-failed" "$(cat "${stderr_file}")" \
+        "run_offline_tests replays failing stderr"
+
+    local bad_jobs
+    for bad_jobs in "0" "-1" "abc" ""; do
+        rc=0
+        LINT_JOBS="${bad_jobs}" run_offline_tests "${suite_dir}" \
+            >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+        assert_eq "1" "${rc}" \
+            "run_offline_tests rejects LINT_JOBS=${bad_jobs}"
+        assert_eq "" "$(cat "${stdout_file}")" \
+            "invalid LINT_JOBS=${bad_jobs} writes nothing to stdout"
+        assert_contains "$(cat "${stderr_file}")" "ERROR: LINT_JOBS" \
+            "invalid LINT_JOBS=${bad_jobs} prints error to stderr"
+    done
+
+    local empty_dir="${TMP_DIR}/offline-empty"
+    mkdir --parents "${empty_dir}"
+    rc=0
+    run_offline_tests "${empty_dir}" \
+        >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" "run_offline_tests fails when no suites exist"
+    assert_eq "" "$(cat "${stdout_file}")" \
+        "missing suites writes nothing to stdout"
+    assert_contains "$(cat "${stderr_file}")" \
+        "ERROR: No test scripts found in ${empty_dir}/" \
+        "missing suites prints error to stderr"
+}
+
 test_workflow_validator_valid_and_empty
 test_workflow_validator_concurrency_rules
 test_workflow_validator_timeout_and_apt_rules
@@ -644,4 +809,7 @@ test_check_profile_env_valid_and_ifs
 test_check_profile_env_errors
 test_lint_cli_flags
 test_lint_missing_shellcheck
+test_run_offline_tests_parallel_and_sorted
+test_run_offline_tests_serial
+test_run_offline_tests_failure_and_errors
 echo "All lint tests passed."

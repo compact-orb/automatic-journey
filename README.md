@@ -176,7 +176,8 @@ script on pull requests and pushes to `main`, installing missing tools via
 - Ebuild syntax (`bash -n`) across all `*.ebuild` files.
 - Manifest integrity via `.scripts/check-manifests.py`.
 - Offline unit test suites (`tests/test-*.sh`), auto-discovered and run in
-  sorted order:
+  parallel across up to `LINT_JOBS` workers (defaulting to `nproc`) with
+  deterministic `LC_ALL=C` sorted output:
   - `tests/test-apparmor-d-ebuild.sh`: `sec-policy/apparmor-d` ebuild hook
     tests.
   - `tests/test-check-chrome-upstream.sh`: `.scripts/check-chrome-upstream.sh`.
