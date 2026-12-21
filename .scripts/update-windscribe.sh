@@ -32,6 +32,7 @@ Environment:
   GH_TOKEN           GitHub token for Releases API, Git fetch, and gh CLI auth
   GITHUB_REPOSITORY  Target owner/repo for PR checks (fallback: gh repo view)
   GITHUB_SERVER_URL  GitHub server base URL (default: https://github.com)
+  NET_MAX_TIME       Max curl timeout in seconds (default: 30 API, 120 dist)
   PR_BRANCH          Open PR branch to check for already-updated ebuilds
 EOF
 }

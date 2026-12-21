@@ -165,6 +165,29 @@ test_restore_artifact_and_symlink_guard() {
     local err_out=""
     local rc=0
     err_out="$(
+        ARTIFACT_DIR="" TARGET="${target}" \
+            run_under_ci_bash "${WORKFLOW_SCRIPT}" restore-artifact 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "restore-artifact should fail when ARTIFACT_DIR is empty"
+    assert_contains "${err_out}" "Error: ARTIFACT_DIR is required." \
+        "restore-artifact reports required ARTIFACT_DIR when empty"
+
+    err_out=""
+    rc=0
+    err_out="$(
+        unset ARTIFACT_DIR
+        TARGET="${target}" \
+            run_under_ci_bash "${WORKFLOW_SCRIPT}" restore-artifact 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "restore-artifact should fail when ARTIFACT_DIR is unset"
+    assert_contains "${err_out}" "Error: ARTIFACT_DIR is required." \
+        "restore-artifact reports required ARTIFACT_DIR when unset"
+
+    err_out=""
+    rc=0
+    err_out="$(
         ARTIFACT_DIR="${work}/missing-artifact" TARGET="${target}" \
             run_under_ci_bash "${WORKFLOW_SCRIPT}" restore-artifact 2>&1
     )" || rc="${?}"
