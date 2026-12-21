@@ -36,9 +36,12 @@ Environment:
                      (default: /tmp/gentoo-mirror)
   GENTOO_MIRROR_URL  Gentoo mirror Git URL
                      (default: https://github.com/gentoo-mirror/gentoo.git)
+  GH_TOKEN           Forwarded to check-chrome-upstream.sh
+  GITHUB_EVENT_NAME  Forwarded to check-chrome-upstream.sh
+  GITHUB_REPOSITORY  Forwarded to check-chrome-upstream.sh
+  GITHUB_SERVER_URL  Forwarded to check-chrome-upstream.sh
   GNUPGHOME          GnuPG home directory for Gentoo key import
                      (default: ${HOME}/.gnupg)
-  GITHUB_EVENT_NAME  Forwarded to check-chrome-upstream.sh
   PR_BRANCH          Forwarded to check-chrome-upstream.sh
   WIDEVINE_URL       Forwarded to check-chrome-upstream.sh and
                      update-chrome.sh

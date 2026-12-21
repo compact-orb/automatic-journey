@@ -33,6 +33,7 @@ Environment:
   GITHUB_REF_NAME    Default PR base branch when --base is omitted
   GITHUB_REPOSITORY  Target owner/repo (fallback: gh repo view)
   GITHUB_SERVER_URL  GitHub server base URL (default: https://github.com)
+  NET_GH_RETRIES     Retry attempts for gh pr create (default: 4)
 EOF
 }
 

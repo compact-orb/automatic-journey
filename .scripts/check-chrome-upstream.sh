@@ -25,10 +25,14 @@ Options:
   --help, -h  Show this help message
 
 Environment:
+  GH_TOKEN           GitHub token for HTTPS Git fetch and gh CLI auth
   GITHUB_EVENT_NAME  Trigger event name; upstream checks run only for
                      schedule (default: local)
   GITHUB_OUTPUT      File path to append should_update=<value> (default:
                      stdout)
+  GITHUB_REPOSITORY  Target owner/repo for open PR lookup
+                     (fallback: gh repo view)
+  GITHUB_SERVER_URL  GitHub server base URL (default: https://github.com)
   PR_BRANCH          Open PR branch to compare against when local differs
                      (default: auto-update/google-chrome)
   WIDEVINE_URL       Widevine binary URL to verify against Manifest
@@ -104,7 +108,8 @@ widevine_is_up_to_date() {
     fi
 
     if [[ "${WIDEVINE_URL}" != https://* ]]; then
-        printf 'Warning: WIDEVINE_URL must use https://; ' >&2
+        printf 'Warning: WIDEVINE_URL must use https://: %s; ' \
+            "${WIDEVINE_URL}" >&2
         printf 'falling back to full sync.\n' >&2
         return 3
     fi
