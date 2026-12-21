@@ -93,7 +93,7 @@ resolve_verified_child_tree() {
     local jq_mktree jq_child
 
     if ! tree_json="$(
-        gh api "repos/gentoo-mirror/gentoo/git/trees/${parent_oid}"
+        net_gh api "repos/gentoo-mirror/gentoo/git/trees/${parent_oid}"
     )"; then
         return 2
     fi
