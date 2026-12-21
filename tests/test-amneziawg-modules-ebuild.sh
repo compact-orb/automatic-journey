@@ -6,10 +6,19 @@ set -euo pipefail
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${TESTS_DIR}/.." && pwd)"
 EBUILD_DIR="${REPO_ROOT}/net-vpn/amneziawg-modules"
-EBUILD="${EBUILD_DIR}/amneziawg-modules-3.1.20261113_p02.ebuild"
 
 # shellcheck source=tests/lib/assert.sh
 source "${TESTS_DIR}/lib/assert.sh"
+# shellcheck source=.scripts/ebuild-common.sh
+source "${REPO_ROOT}/.scripts/ebuild-common.sh"
+
+if ! EBUILD="$(select_latest_ebuild "${EBUILD_DIR}" "amneziawg-modules")" ||
+    [[ -z "${EBUILD}" ]]; then
+    fail "could not resolve amneziawg-modules ebuild in ${EBUILD_DIR}"
+fi
+EBUILD_VERSION="$(extract_version "${EBUILD_DIR}" "${EBUILD}")"
+EBUILD_PV="${EBUILD_VERSION%-r[0-9]*}"
+EBUILD_P="amneziawg-modules-${EBUILD_PV}"
 
 TMP_DIR="$(mktemp --directory)"
 trap 'rm --force --recursive "${TMP_DIR}"' EXIT
@@ -69,7 +78,7 @@ run_pkg_postinst() {
     (
         set +euo pipefail
         export PATH="${work}/bin"
-        export PV="3.1.20261113_p02" P="amneziawg-modules-3.1.20261113_p02"
+        export PV="${EBUILD_PV}" P="${EBUILD_P}"
         export WORKDIR="${work}"
         export ROOT="${root_val}"
         export KV_FULL="${kv_full}"
