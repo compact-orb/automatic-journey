@@ -396,6 +396,48 @@ EOF
     assert_eq "7" "${rc}" "net_retry returns command exit code on exhaustion"
     assert_eq "2" "$(cat "${state_file}")" \
         "net_retry stops after NET_GIT_RETRIES attempts"
+
+    local fn_state="${TMP_DIR}/net-retry-fn-attempts"
+    local fn_after="${TMP_DIR}/net-retry-fn-after"
+    _test_net_retry_multi_cmd() {
+        local count=0
+        if [[ -f "${fn_state}" ]]; then
+            count="$(cat "${fn_state}")"
+        fi
+        count=$(( count + 1 ))
+        printf '%s\n' "${count}" > "${fn_state}"
+        if (( count < 3 )); then
+            (exit 9) || return
+        fi
+        printf 'reached-%d\n' "${count}" >> "${fn_after}"
+        printf 'fn-recovered\n'
+    }
+
+    rm --force "${fn_state}" "${fn_after}"
+    out="$(
+        NET_GIT_RETRIES=3 \
+        NET_RETRY_DELAY=0 \
+            net_retry _test_net_retry_multi_cmd 2>/dev/null
+    )"
+    assert_eq "fn-recovered" "${out}" \
+        "net_retry recovers multi-command shell function"
+    assert_eq "3" "$(cat "${fn_state}")" \
+        "net_retry retries multi-command shell function until success"
+    assert_eq "reached-3" "$(cat "${fn_after}")" \
+        "guarded multi-command function skips trailing commands on failure"
+
+    rm --force "${fn_state}" "${fn_after}"
+    rc=0
+    NET_GIT_RETRIES=2 \
+    NET_RETRY_DELAY=0 \
+        net_retry _test_net_retry_multi_cmd >/dev/null 2>&1 || rc="${?}"
+    assert_eq "9" "${rc}" \
+        "net_retry propagates multi-command function exit code"
+    assert_eq "2" "$(cat "${fn_state}")" \
+        "net_retry exhausts multi-command function attempts"
+    if [[ -e "${fn_after}" ]]; then
+        fail "guarded multi-command function must not run trailing command"
+    fi
 }
 
 test_net_git_retry() {

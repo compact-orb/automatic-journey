@@ -17,6 +17,10 @@ net_curl() {
         "${@}"
 }
 
+# Note: net_retry executes its target inside an `if` condition, which disables
+# Bash `set -e` (errexit) across the body of shell functions. Multi-command
+# functions passed to net_retry must check intermediate errors explicitly
+# (e.g., with `|| return`).
 net_retry() {
     if (( ${#} == 0 )); then
         return 1

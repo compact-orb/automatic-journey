@@ -66,18 +66,18 @@ MIRROR_PARENT="$(dirname "${MIRROR_DIR}")"
 REPO_URL="${GENTOO_MIRROR_URL:-${DEFAULT_REPO_URL}}"
 
 _fallback_sparse_clone_attempt() {
-    cd "${MIRROR_PARENT}"
-    rm --force --recursive -- "${MIRROR_DIR}"
+    cd "${MIRROR_PARENT}" || return
+    rm --force --recursive -- "${MIRROR_DIR}" || return
     net_git clone \
         --depth=1 \
         --filter=blob:none \
         --no-checkout \
         --sparse \
         "${REPO_URL}" \
-        "${MIRROR_DIR}"
-    cd "${MIRROR_DIR}"
-    git sparse-checkout set www-client/google-chrome
-    net_git checkout
+        "${MIRROR_DIR}" || return
+    cd "${MIRROR_DIR}" || return
+    git sparse-checkout set www-client/google-chrome || return
+    net_git checkout || return
 }
 
 fallback_sparse_clone() {

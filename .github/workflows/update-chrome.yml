@@ -52,7 +52,7 @@ jobs:
         run: |
           source ./.scripts/lib-net.sh
           clone_gentoo_mirror() {
-            rm --force --recursive -- /tmp/gentoo-mirror
+            rm --force --recursive -- /tmp/gentoo-mirror || return
             net_git clone \
               --depth=1 \
               --filter=tree:0 \
