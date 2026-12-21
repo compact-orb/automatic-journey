@@ -1672,6 +1672,99 @@ test_updater_validation_error_hints() {
         "update-mcpelauncher.sh empty version suggests explicit argument"
 }
 
+test_pr_branch_ls_tree_failure_and_trap_preservation() {
+    local work="${TMP_DIR}/pr-branch-ls-tree-trap"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local sub_tmp="${work}/tmp"
+    local trap_marker="${work}/caller-trap.txt"
+    local output=""
+    local rc=0
+
+    install_mock_gh_pr_list "${bin_dir}"
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
+    init_test_repo_with_origin "${repo_dir}" "${work}/origin.git"
+    mkdir --parents "${repo_dir}/pkg" "${sub_tmp}"
+    printf 'EAPI=8\n' > "${repo_dir}/pkg/pkg-1.0.ebuild"
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="initial" --quiet
+    git -C "${repo_dir}" push --quiet origin main
+    push_pr_branch_ebuild "${repo_dir}" "auto-update/pkg" "pkg" \
+        "pkg-1.0.ebuild" "pkg-2.0.ebuild"
+
+    # shellcheck source=.scripts/lib-pr-branch.sh
+    source "${SCRIPT_DIR}/lib-pr-branch.sh"
+
+    # 1. git ls-tree failure propagates non-zero exit status
+    rc=0
+    output="$(
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_OUT="42" \
+        MOCK_GIT_FAIL_MSG="fatal: simulated ls-tree error" \
+        MOCK_GIT_FAIL_SUBS="ls-tree" \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_list_ebuilds "${repo_dir}" "auto-update/pkg" \
+                "pkg" "pkg" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "git ls-tree failure returns 1"
+    assert_contains "${output}" "fatal: simulated ls-tree error" \
+        "git ls-tree failure preserves git stderr"
+
+    # 2. Empty git ls-tree output succeeds with zero entries
+    rc=0
+    output="$(
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_OUT="42" \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_list_ebuilds "${repo_dir}" "auto-update/pkg" \
+                "missing-dir" "pkg" 2>&1
+    )" || rc="${?}"
+    assert_eq "0" "${rc}" "empty git ls-tree output returns 0"
+    assert_eq "" "${output}" "empty git ls-tree output emits zero entries"
+
+    # 3. Subshell-trapped helpers preserve caller EXIT trap and clean temp files
+    output="$(
+        env --unset=GITHUB_REPOSITORY \
+            MOCK_GH_PR_ERR="HTTP 500: simulated error" \
+            MOCK_GH_PR_FAIL=1 \
+            MOCK_GH_REPO_ERR="gh: auth required" \
+            MOCK_GH_REPO_FAIL=1 \
+            NET_GH_RETRIES=1 \
+            NET_RETRY_DELAY=0 \
+            PATH="${bin_dir}:${PATH}" \
+            TMPDIR="${sub_tmp}" \
+            bash -euo pipefail -c '
+                trap "printf caller-trap-ran > \"'"${trap_marker}"'\"" EXIT
+                source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
+                ok_out="$(
+                    pr_branch_run_capture_stderr bash -c \
+                        "printf ok-out; printf hidden-err >&2"
+                )"
+                printf "ok=%s\n" "${ok_out}"
+                fail_rc=0
+                pr_branch_run_capture_stderr bash -c \
+                    "printf visible-err >&2; exit 7" || fail_rc="${?}"
+                printf "fail_rc=%d\n" "${fail_rc}"
+                _pr_branch_resolve_repo "'"${repo_dir}"'" >/dev/null || true
+                GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+                    pr_branch_has_open_pr "'"${repo_dir}"'" \
+                        "auto-update/pkg" || true
+            ' 2>&1
+    )"
+    assert_contains "${output}" "ok=ok-out" \
+        "stderr helper preserves stdout on success"
+    assert_not_contains "${output}" "hidden-err" \
+        "stderr helper suppresses stderr on success"
+    assert_contains "${output}" "visible-err" \
+        "stderr helper replays stderr on failure"
+    assert_contains "${output}" "fail_rc=7" \
+        "stderr helper preserves non-zero exit code"
+    assert_eq "caller-trap-ran" "$(cat "${trap_marker}")" \
+        "library helpers preserve caller EXIT trap"
+    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
+        "library helpers leave no temporary files behind"
+}
+
 test_scripts_help_flag
 test_windscribe_preserves_revision_ebuild
 test_windscribe_download_failure_atomic
@@ -1696,4 +1789,5 @@ test_nightcap_missing_egit_commit_atomic
 test_pr_branch_refs_heads_normalization
 test_validation_tools_action_and_lint
 test_updater_validation_error_hints
+test_pr_branch_ls_tree_failure_and_trap_preservation
 echo "All updater tests passed."
