@@ -28,6 +28,7 @@ Arguments:
 Environment:
   GENTOO_MIRROR_URL  Fallback clone URL
                      (default: https://github.com/gentoo-mirror/gentoo.git)
+  GH_TOKEN           GitHub token for gh CLI GitHub API requests
 EOF
 }
 

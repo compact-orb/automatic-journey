@@ -101,6 +101,8 @@ test_fetch_chrome_tree_help_and_missing_mirror_dir() {
     fetch_help="$("${SCRIPT_DIR}/fetch-chrome-tree.sh" --help)"
     assert_contains "${fetch_help}" "GENTOO_MIRROR_URL" \
         "fetch-chrome-tree.sh --help documents GENTOO_MIRROR_URL"
+    assert_contains "${fetch_help}" "GH_TOKEN" \
+        "fetch-chrome-tree.sh --help documents GH_TOKEN"
 
     output="$("${SCRIPT_DIR}/fetch-chrome-tree.sh" "${missing_dir}" 2>&1)" ||
         rc="${?}"

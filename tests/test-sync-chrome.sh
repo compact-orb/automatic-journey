@@ -32,6 +32,8 @@ test_sync_chrome_help() {
             "sync-chrome.sh ${flag} documents GENTOO_MIRROR_URL"
         assert_contains "${sync_help}" "GH_TOKEN" \
             "sync-chrome.sh ${flag} documents GH_TOKEN"
+        assert_contains "${sync_help}" "fetch-chrome-tree.sh" \
+            "sync-chrome.sh ${flag} documents GH_TOKEN forwarding"
         assert_contains "${sync_help}" "GITHUB_EVENT_NAME" \
             "sync-chrome.sh ${flag} documents GITHUB_EVENT_NAME"
         assert_contains "${sync_help}" "GITHUB_REPOSITORY" \
