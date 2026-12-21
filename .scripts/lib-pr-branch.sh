@@ -16,6 +16,9 @@ _pr_branch_normalize() {
     printf '%s\n' "${branch}"
 }
 
+# Force LC_ALL=C so Git emits English diagnostics; _pr_branch_fetch_attempt
+# matches the English stderr substring "couldn't find remote ref" to detect
+# missing remote branches without retrying.
 pr_branch_git() {
     if [[ -n "${GH_TOKEN:-}" ]]; then
         local server_url="${GITHUB_SERVER_URL:-https://github.com}"

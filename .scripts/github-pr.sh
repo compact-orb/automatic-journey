@@ -274,6 +274,8 @@ create_pr_attempt() {
         printf 'Error: PR creation failed due to repository permissions. ' >&2
         printf 'Enable "Allow GitHub Actions to create and approve pull ' >&2
         printf 'requests" in repository Actions settings.\n' >&2
+        # Exit directly instead of returning to abort the net_retry loop
+        # on permanent permission errors.
         exit "${rc}"
     fi
 
