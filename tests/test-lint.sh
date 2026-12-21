@@ -12,6 +12,9 @@ MANIFEST_CHECK="${REPO_ROOT}/.scripts/check-manifests.py"
 # shellcheck source=tests/lib/assert.sh
 source "${TESTS_DIR}/lib/assert.sh"
 
+# shellcheck source=lint.sh
+source "${REPO_ROOT}/lint.sh"
+
 TMP_DIR="$(mktemp --directory)"
 trap 'rm --force --recursive "${TMP_DIR}"' EXIT
 
@@ -364,6 +367,111 @@ EOF
         "find_yaml_python prints clear error when PyYAML is absent"
 }
 
+assert_profile_env_check_fails() {
+    local profile_dir="${1}"
+    local expected="${2}"
+    local label="${3}"
+    local output=""
+    local rc=0
+
+    output="$(check_profile_env "${profile_dir}" 2>&1)" || rc="${?}"
+    if (( rc == 0 )); then
+        fail "${label}: expected non-zero exit status"
+    fi
+    assert_contains "${output}" "${expected}" "${label}"
+}
+
+test_check_profile_env_valid_and_ifs() {
+    local file_profile="${TMP_DIR}/penv-valid-file"
+    mkdir --parents "${file_profile}/env"
+    printf 'CFLAGS="-O2"\n' > "${file_profile}/env/a.conf"
+    printf 'CFLAGS="-O1"\n' > "${file_profile}/env/b.conf"
+    cat > "${file_profile}/package.env" <<'EOF'
+# comment line
+app-misc/demo a.conf
+app-misc/demo:2 b.conf # inline comment
+=app-misc/demo-1.0 a.conf b.conf
+=app-misc/demo-1.0-r1 a.conf
+EOF
+
+    local output
+    output="$(IFS=':' check_profile_env "${file_profile}")"
+    assert_contains "${output}" \
+        "Checked 2 profile env files and 5 package.env targets." \
+        "check_profile_env accepts valid file fixture under custom IFS"
+
+    local dir_profile="${TMP_DIR}/penv-valid-dir"
+    mkdir --parents "${dir_profile}/env" "${dir_profile}/package.env"
+    printf 'CFLAGS="-O2"\n' > "${dir_profile}/env/one.conf"
+    printf 'app-misc/demo\tone.conf\n' > "${dir_profile}/package.env/01-demo"
+
+    output="$(check_profile_env "${dir_profile}")"
+    assert_contains "${output}" \
+        "Checked 1 profile env files and 1 package.env targets." \
+        "check_profile_env accepts valid directory fixture"
+}
+
+test_check_profile_env_errors() {
+    local no_env="${TMP_DIR}/penv-no-env"
+    mkdir --parents "${no_env}/env"
+    printf 'app-misc/demo a.conf\n' > "${no_env}/package.env"
+    assert_profile_env_check_fails "${no_env}" \
+        "ERROR: No profile env files found in" \
+        "missing env/*.conf fails"
+
+    local no_penv="${TMP_DIR}/penv-no-target"
+    mkdir --parents "${no_penv}/env"
+    printf 'CFLAGS="-O2"\n' > "${no_penv}/env/a.conf"
+    assert_profile_env_check_fails "${no_penv}" \
+        "ERROR: No package.env files found at" \
+        "non-existent package.env target fails"
+
+    local empty_dir="${TMP_DIR}/penv-empty-dir"
+    mkdir --parents "${empty_dir}/env" "${empty_dir}/package.env"
+    printf 'CFLAGS="-O2"\n' > "${empty_dir}/env/a.conf"
+    assert_profile_env_check_fails "${empty_dir}" \
+        "ERROR: No package.env files found at" \
+        "empty package.env directory fails"
+
+    local missing_target="${TMP_DIR}/penv-missing-target"
+    mkdir --parents "${missing_target}/env"
+    printf 'CFLAGS="-O2"\n' > "${missing_target}/env/a.conf"
+    printf '\napp-misc/demo\n' > "${missing_target}/package.env"
+    assert_profile_env_check_fails "${missing_target}" \
+        "package.env:2: missing env target for app-misc/demo" \
+        "missing env target reports file and line number"
+
+    local missing_file="${TMP_DIR}/penv-missing-file"
+    mkdir --parents "${missing_file}/env"
+    printf 'CFLAGS="-O2"\n' > "${missing_file}/env/a.conf"
+    printf 'app-misc/demo nope.conf\n' > "${missing_file}/package.env"
+    assert_profile_env_check_fails "${missing_file}" \
+        "package.env:1: missing profile env file" \
+        "missing env file reports file and line number"
+
+    local bad_atoms="${TMP_DIR}/penv-bad-atoms"
+    mkdir --parents "${bad_atoms}/env"
+    printf 'CFLAGS="-O2"\n' > "${bad_atoms}/env/a.conf"
+    local bad_atom
+    for bad_atom in \
+        '>=app-misc/demo-1.0' \
+        '<=app-misc/demo-1.0' \
+        '~app-misc/demo-1.0' \
+        '<app-misc/demo-1.0' \
+        '>app-misc/demo-1.0' \
+        'demo' \
+        '=app-misc/demo' \
+        'app-misc/demo:0/1'; do
+        printf '%s a.conf\n' "${bad_atom}" > "${bad_atoms}/package.env"
+        assert_profile_env_check_fails "${bad_atoms}" \
+            "package.env:1: unsupported atom '${bad_atom}'" \
+            "check_profile_env rejects ${bad_atom}"
+        assert_profile_env_check_fails "${bad_atoms}" \
+            "supported: cp, cp:slot, =cpv, =cpf" \
+            "check_profile_env lists supported formats for ${bad_atom}"
+    done
+}
+
 test_validator_cli_and_errors() {
     local py_bin
     py_bin="$(find_yaml_python)"
@@ -475,5 +583,7 @@ test_workflow_validator_timeout_and_apt_rules
 test_manifest_validator
 test_validator_cli_and_errors
 test_find_yaml_python
+test_check_profile_env_valid_and_ifs
+test_check_profile_env_errors
 test_lint_cli_flags
 echo "All lint tests passed."
