@@ -563,6 +563,75 @@ test_check_chrome_upstream_pr_branch_manifest_read_errors() {
         "PR branch missing Widevine entry does not log Manifest read error"
 }
 
+test_check_chrome_upstream_git_show_retries() {
+    local work="${TMP_DIR}/check-chrome-show-retry"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local gh_log="${work}/gh.log"
+    local gh_out="${work}/github_output"
+    local state_dir="${work}/git-state"
+    local sub_tmp="${work}/tmp"
+    local repo_slug="compact-orb/automatic-journey"
+    local wv_url="https://example.invalid/libwidevinecdm.so"
+    local output=""
+
+    setup_check_chrome_upstream_work "${work}"
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
+    mkdir --parents "${sub_tmp}"
+
+    # 1. Transient promisor git show failure retries and recovers
+    output="$(
+        run_check_chrome_upstream "${repo_dir}" "${bin_dir}" \
+            "${gh_log}" "${gh_out}" \
+            CURL_STATIC_BODY="widevine-binary-v1" \
+            GITHUB_REPOSITORY="${repo_slug}" \
+            MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
+            MOCK_GH_PR_OUT="42" \
+            MOCK_GIT_FAIL_MSG="fatal: unable to access promisor remote" \
+            MOCK_GIT_FAIL_ONCE_SUBS="show" \
+            MOCK_GIT_STATE_DIR="${state_dir}" \
+            NET_GIT_RETRIES=3 \
+            TMPDIR="${sub_tmp}" \
+            WIDEVINE_URL="${wv_url}"
+    )"
+    assert_eq "should_update=false" "$(cat "${gh_out}")" \
+        "transient git show failure recovers to should_update=false"
+    assert_eq "2" "$(cat "${state_dir}/show")" \
+        "transient git show failure retries once before succeeding"
+    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
+        "check-chrome-upstream.sh leaves no temp files on recovery"
+
+    # 2. Persistent git show failure exhausts retries and falls back
+    rm --force --recursive "${state_dir}"
+    output="$(
+        run_check_chrome_upstream "${repo_dir}" "${bin_dir}" \
+            "${gh_log}" "${gh_out}" \
+            CURL_STATIC_BODY="widevine-binary-v1" \
+            GITHUB_REPOSITORY="${repo_slug}" \
+            MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
+            MOCK_GH_PR_OUT="42" \
+            MOCK_GIT_FAIL_MSG="fatal: unable to access promisor remote" \
+            MOCK_GIT_FAIL_SUBS="show" \
+            MOCK_GIT_STATE_DIR="${state_dir}" \
+            NET_GIT_RETRIES=3 \
+            TMPDIR="${sub_tmp}" \
+            WIDEVINE_URL="${wv_url}"
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "persistent git show failure falls back to should_update=true"
+    assert_eq "3" "$(cat "${state_dir}/show")" \
+        "persistent git show failure retries NET_GIT_RETRIES times"
+    assert_contains "${output}" "Warning: git show failed" \
+        "persistent git show failure uses git show retry label"
+    assert_contains "${output}" "fatal: unable to access promisor remote" \
+        "persistent git show failure replays git stderr"
+    assert_contains "${output}" \
+        "Warning: failed to read Manifest on origin/auto-update/google-chrome" \
+        "persistent git show failure logs Manifest warning"
+    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
+        "check-chrome-upstream.sh leaves no temp files on failure"
+}
+
 test_check_chrome_upstream_help
 test_check_chrome_upstream_manual_and_fallbacks
 test_check_chrome_upstream_local_and_widevine_drift
@@ -570,4 +639,5 @@ test_check_chrome_upstream_pr_branch_matching
 test_check_chrome_upstream_widevine_errors_and_missing_manifest
 test_check_chrome_upstream_custom_pr_branch_normalization
 test_check_chrome_upstream_pr_branch_manifest_read_errors
+test_check_chrome_upstream_git_show_retries
 echo "All check-chrome-upstream tests passed."
