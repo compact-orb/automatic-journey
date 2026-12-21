@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Offline unit tests for lint validators and find_yaml_python.
+# Offline unit tests for lint validators, find_yaml_python, and lint.sh CLI.
 
 set -euo pipefail
 
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${TESTS_DIR}/.." && pwd)"
+LINT_SCRIPT="${REPO_ROOT}/lint.sh"
 WORKFLOW_CHECK="${REPO_ROOT}/.scripts/check-workflow-yaml.py"
 MANIFEST_CHECK="${REPO_ROOT}/.scripts/check-manifests.py"
 
@@ -422,10 +423,57 @@ test_validator_cli_and_errors() {
         "check-workflow-yaml.py omits traceback without PyYAML"
 }
 
+assert_lint_cli_help() {
+    local flag="${1}"
+    local stdout_file="${TMP_DIR}/lint-help.out"
+    local stderr_file="${TMP_DIR}/lint-help.err"
+    local rc=0
+
+    "${LINT_SCRIPT}" "${flag}" \
+        >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "0" "${rc}" "lint.sh ${flag} exits 0"
+    assert_contains "$(cat "${stdout_file}")" "Usage: lint.sh" \
+        "lint.sh ${flag} prints usage to stdout"
+    assert_eq "" "$(cat "${stderr_file}")" \
+        "lint.sh ${flag} writes nothing to stderr"
+}
+
+assert_lint_cli_error() {
+    local expected_err="${1}"
+    local label="${2}"
+    shift 2
+    local stdout_file="${TMP_DIR}/lint-err.out"
+    local stderr_file="${TMP_DIR}/lint-err.err"
+    local rc=0
+
+    "${LINT_SCRIPT}" "$@" \
+        >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "2" "${rc}" "${label} exits 2"
+    assert_eq "" "$(cat "${stdout_file}")" "${label} writes nothing to stdout"
+    local err_out
+    err_out="$(cat "${stderr_file}")"
+    assert_contains "${err_out}" "${expected_err}" "${label} prints error"
+    assert_contains "${err_out}" "Usage: lint.sh" "${label} prints usage"
+}
+
+test_lint_cli_flags() {
+    assert_lint_cli_help "-h"
+    assert_lint_cli_help "--help"
+    assert_lint_cli_error "ERROR: Unknown argument: --unknown" \
+        "lint.sh --unknown" --unknown
+    assert_lint_cli_error "ERROR: Unknown argument: extra" \
+        "lint.sh extra" extra
+    assert_lint_cli_error "ERROR: Unexpected argument: extra" \
+        "lint.sh --help extra" --help extra
+    assert_lint_cli_error "ERROR: Unexpected argument: --bad" \
+        "lint.sh -h --bad" -h --bad
+}
+
 test_workflow_validator_valid_and_empty
 test_workflow_validator_concurrency_rules
 test_workflow_validator_timeout_and_apt_rules
 test_manifest_validator
 test_validator_cli_and_errors
 test_find_yaml_python
+test_lint_cli_flags
 echo "All lint tests passed."
