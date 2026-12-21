@@ -112,7 +112,6 @@ count_manifest_dist_entries() {
         "${manifest_path}"
 }
 
-# 1. Stage metadata.xml
 stage_metadata() {
     local upstream_dir="${1}"
     local tmp_dir="${2}"
@@ -146,21 +145,18 @@ stage_metadata() {
     fi
 }
 
-# 2. Stage rendered upstream ebuilds
 _render_chrome_ebuild() {
     local ebuild_path="${1}"
     local staged_ebuild="${2}"
     local widevine_url="${3}"
     local src_uri_expr nofetch_expr pretend_expr
 
-    # Multiline SRC_URI replacement
     src_uri_expr='/^SRC_URI="$/,/^"$/c\'
     src_uri_expr+='SRC_URI="\n'
     src_uri_expr+='\thttps://dl.google.com/linux/chrome/deb/pool/main/g/'
     src_uri_expr+='${MY_PN}/${MY_P}_amd64.deb\n'
     src_uri_expr+="\t${widevine_url}\n\""
 
-    # Multiline pkg_nofetch and pkg_pretend replacements
     nofetch_expr='/^pkg_nofetch() {$/,/^}$/c\'
     nofetch_expr+='pkg_nofetch() {\n'
     nofetch_expr+='\teerror "Please wait 24 hours and sync the '
@@ -173,7 +169,6 @@ _render_chrome_ebuild() {
     pretend_expr+='overzealously\n'
     pretend_expr+='\tuse amd64 || die "${PN} only works on amd64."\n}'
 
-    # Adapt upstream ebuild for this overlay
     sed \
         --expression='s/^KEYWORDS=".*"/KEYWORDS="-* amd64"/' \
         --expression='s/^src_install()/upstream_src_install()/' \
@@ -312,7 +307,6 @@ stage_ebuilds() {
     done
 }
 
-# 3. Stage upstream .deb Manifest entries
 stage_upstream_manifest() {
     local upstream_dir="${1}"
     local tmp_dir="${2}"
@@ -343,7 +337,6 @@ stage_upstream_manifest() {
     done
 }
 
-# 4. Download libwidevinecdm.so and compute full checksums
 fetch_widevine_manifest_entry() {
     local widevine_url="${1}"
     local tmp_dir="${2}"
@@ -353,7 +346,6 @@ fetch_widevine_manifest_entry() {
     dist_manifest_entry "${widevine_url}" "${tmp_widevine}" "libwidevinecdm.so"
 }
 
-# 5. Build and validate final Manifest in staging directory
 build_and_validate_manifest() {
     local tmp_dir="${1}"
     local upstream_deb_manifest="${2}"
@@ -387,7 +379,6 @@ build_and_validate_manifest() {
     fi
 }
 
-# 6. Check whether all staged files (including verified Manifest) match local
 overlay_is_up_to_date() {
     local tmp_dir="${1}"
     local overlay_dir="${2}"
@@ -429,7 +420,6 @@ overlay_is_up_to_date() {
     return 0
 }
 
-# 7. Apply staged updates to overlay directory
 apply_staged_updates() {
     local tmp_dir="${1}"
     local upstream_dir="${2}"
