@@ -645,7 +645,12 @@ test_run_offline_tests_parallel_and_sorted() {
 #!/usr/bin/env bash
 set -euo pipefail
 : > "${sync_dir}/a.started"
-sleep 0.35
+for (( i = 0; i < 100; i++ )); do
+    if [[ -f "${sync_dir}/b.done" ]]; then
+        break
+    fi
+    sleep 0.05
+done
 if [[ -f "${sync_dir}/b.started" ]]; then
     : > "${sync_dir}/a.saw_b"
 fi
@@ -662,27 +667,25 @@ set -euo pipefail
 # ------------------------------------------------------------------------
 # ------------------------------------------------------------------------
 : > "${sync_dir}/b.started"
-sleep 0.25
-if [[ -f "${sync_dir}/a.started" ]]; then
-    : > "${sync_dir}/b.saw_a"
-fi
+for (( i = 0; i < 100; i++ )); do
+    if [[ -f "${sync_dir}/a.started" ]]; then
+        : > "${sync_dir}/b.saw_a"
+        break
+    fi
+    sleep 0.05
+done
 echo "b-out-1"
 echo "b-out-2"
 echo "b-err-1" >&2
+: > "${sync_dir}/b.done"
 EOF
     chmod +x "${suite_dir}/test-a.sh" "${suite_dir}/test-b.sh"
 
     local trap_before
     trap_before="$(trap -p EXIT)"
 
-    local start_ms
-    local end_ms
-    local elapsed_ms
-    start_ms="$(date +%s%3N)"
     LINT_JOBS=2 run_offline_tests "${suite_dir}" \
         >"${stdout_file}" 2>"${stderr_file}"
-    end_ms="$(date +%s%3N)"
-    elapsed_ms=$(( end_ms - start_ms ))
 
     local trap_after
     trap_after="$(trap -p EXIT)"
@@ -691,9 +694,6 @@ EOF
 
     if [[ ! -f "${sync_dir}/a.saw_b" || ! -f "${sync_dir}/b.saw_a" ]]; then
         fail "LINT_JOBS=2 did not run test suites concurrently"
-    fi
-    if (( elapsed_ms >= 550 )); then
-        fail "LINT_JOBS=2 took ${elapsed_ms}ms (expected < 550ms speedup)"
     fi
 
     local expected_out
