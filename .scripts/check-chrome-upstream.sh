@@ -119,84 +119,95 @@ widevine_is_up_to_date() {
     return 1
 }
 
-if [[ "${upstream_ebuilds}" == "${local_ebuilds}" ]]; then
-    local_wv_line=""
-    if [[ -f "www-client/google-chrome/Manifest" ]]; then
-        local_wv_line="$(
-            grep --extended-regexp '^DIST libwidevinecdm\.so ' \
-                "www-client/google-chrome/Manifest" |
-                head --lines=1 || true
-        )"
-    fi
-    wv_rc=0
-    widevine_is_up_to_date "${local_wv_line}" || wv_rc="${?}"
-    case "${wv_rc}" in
-        0)
-            printf 'Chrome ebuilds and Widevine are up to date; '
-            printf 'skipping clone and update.\n'
-            emit_should_update "false"
-            ;;
-        1)
-            echo "Widevine checksum changed; proceeding with full sync."
-            emit_should_update "true"
-            ;;
-        2)
-            printf 'Widevine Manifest entry missing; '
-            printf 'proceeding with full sync.\n'
-            emit_should_update "true"
-            ;;
-        *)
-            printf 'Widevine check failed; falling back to full sync.\n'
-            emit_should_update "true"
-            ;;
-    esac
-else
-    # shellcheck source=.scripts/lib-pr-branch.sh
-    source "${SCRIPT_DIR}/lib-pr-branch.sh"
-    pr_ebuilds="$(
-        pr_branch_list_ebuilds \
-            "." \
-            "auto-update/google-chrome" \
-            "www-client/google-chrome" \
-            "google-chrome" || true
-    )"
-    if [[ -n "${pr_ebuilds}" && "${upstream_ebuilds}" == "${pr_ebuilds}" ]];
-    then
-        pr_ref="refs/remotes/origin/auto-update/google-chrome"
-        pr_wv_line="$(
-            pr_branch_git show \
-                "${pr_ref}:www-client/google-chrome/Manifest" 2>/dev/null |
+check_widevine_manifest() {
+    local manifest_content="${1}"
+    local branch_label="${2:-}"
+    local wv_line=""
+    local wv_rc=0
+
+    if [[ -n "${manifest_content}" ]]; then
+        wv_line="$(
+            printf '%s\n' "${manifest_content}" |
                 grep --extended-regexp '^DIST libwidevinecdm\.so ' |
                 head --lines=1 || true
         )"
-        wv_rc=0
-        widevine_is_up_to_date "${pr_wv_line}" || wv_rc="${?}"
-        case "${wv_rc}" in
-            0)
-                printf 'Chrome ebuilds and Widevine are already up to date on '
-                printf 'origin/auto-update/google-chrome; '
+    fi
+
+    widevine_is_up_to_date "${wv_line}" || wv_rc="${?}"
+    case "${wv_rc}" in
+        0)
+            if [[ -n "${branch_label}" ]]; then
+                printf 'Chrome ebuilds and Widevine are already up to date '
+                printf 'on %s; skipping clone and update.\n' "${branch_label}"
+            else
+                printf 'Chrome ebuilds and Widevine are up to date; '
                 printf 'skipping clone and update.\n'
-                emit_should_update "false"
-                ;;
-            1)
-                printf 'Widevine checksum changed relative to '
-                printf 'origin/auto-update/google-chrome; '
+            fi
+            emit_should_update "false"
+            ;;
+        1)
+            if [[ -n "${branch_label}" ]]; then
+                printf 'Widevine checksum changed relative to %s; ' \
+                    "${branch_label}"
                 printf 'proceeding with full sync.\n'
-                emit_should_update "true"
-                ;;
-            2)
-                printf 'Widevine Manifest entry missing on '
-                printf 'origin/auto-update/google-chrome; '
+            else
+                echo "Widevine checksum changed; proceeding with full sync."
+            fi
+            emit_should_update "true"
+            ;;
+        2)
+            if [[ -n "${branch_label}" ]]; then
+                printf 'Widevine Manifest entry missing on %s; ' \
+                    "${branch_label}"
                 printf 'proceeding with full sync.\n'
-                emit_should_update "true"
-                ;;
-            *)
-                printf 'Widevine check failed relative to '
-                printf 'origin/auto-update/google-chrome; '
+            else
+                printf 'Widevine Manifest entry missing; '
+                printf 'proceeding with full sync.\n'
+            fi
+            emit_should_update "true"
+            ;;
+        *)
+            if [[ -n "${branch_label}" ]]; then
+                printf 'Widevine check failed relative to %s; ' \
+                    "${branch_label}"
                 printf 'falling back to full sync.\n'
-                emit_should_update "true"
-                ;;
-        esac
+            else
+                printf 'Widevine check failed; falling back to full sync.\n'
+            fi
+            emit_should_update "true"
+            ;;
+    esac
+}
+
+if [[ "${upstream_ebuilds}" == "${local_ebuilds}" ]]; then
+    local_manifest=""
+    if [[ -f "www-client/google-chrome/Manifest" ]]; then
+        local_manifest="$(cat "www-client/google-chrome/Manifest")"
+    fi
+    check_widevine_manifest "${local_manifest}"
+else
+    pr_branch="$(
+        _pr_branch_normalize "${PR_BRANCH:-auto-update/google-chrome}"
+    )"
+    pr_ebuilds=""
+    if [[ -n "${pr_branch}" ]]; then
+        pr_ebuilds="$(
+            pr_branch_list_ebuilds \
+                "." \
+                "${pr_branch}" \
+                "www-client/google-chrome" \
+                "google-chrome" || true
+        )"
+    fi
+    if [[ -n "${pr_ebuilds}" && "${upstream_ebuilds}" == "${pr_ebuilds}" ]];
+    then
+        pr_ref="refs/remotes/origin/${pr_branch}"
+        pr_manifest="$(
+            pr_branch_git show \
+                "${pr_ref}:www-client/google-chrome/Manifest" 2>/dev/null ||
+                true
+        )"
+        check_widevine_manifest "${pr_manifest}" "origin/${pr_branch}"
     else
         echo "Upstream Chrome ebuild list changed; proceeding with full sync."
         emit_should_update "true"
