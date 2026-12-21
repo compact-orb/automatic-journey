@@ -21,6 +21,7 @@ Usage: check-chrome-upstream.sh [options]
 Check whether upstream Gentoo google-chrome ebuilds differ from the local
 overlay or the open auto-update/google-chrome PR branch, and emit
 should_update=true|false to GITHUB_OUTPUT (or stdout if unset).
+Upstream API checks run only when GITHUB_EVENT_NAME=schedule.
 
 Options:
   --help, -h  Show this help message
@@ -51,7 +52,7 @@ emit_should_update() {
     fi
 }
 
-event_name="${GITHUB_EVENT_NAME:-}"
+event_name="${GITHUB_EVENT_NAME:-local}"
 if [[ "${event_name}" != "schedule" ]]; then
     echo "Manual run (${event_name}); proceeding with full sync."
     emit_should_update "true"
@@ -66,14 +67,14 @@ if ! upstream_raw="$(
         --jq "${jq_filter}" \
         repos/gentoo-mirror/gentoo/contents/www-client/google-chrome
 )"; then
-    echo "Warning: GitHub API request failed; falling back to full clone." >&2
+    echo "Warning: GitHub API request failed; falling back to full sync." >&2
     emit_should_update "true"
     exit 0
 fi
 
 if [[ -z "${upstream_raw}" ]]; then
     printf 'Warning: No upstream google-chrome ebuilds returned by ' >&2
-    printf 'GitHub API; falling back to full clone.\n' >&2
+    printf 'GitHub API; falling back to full sync.\n' >&2
     emit_should_update "true"
     exit 0
 fi

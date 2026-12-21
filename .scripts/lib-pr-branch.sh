@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared helpers to inspect remote auto-update PR branches before downloads.
+# Shared helpers for remote PR branch checks and ephemeral GH_TOKEN Git auth.
 
 _pr_branch_normalize() {
     local branch="${1}"

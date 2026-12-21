@@ -146,6 +146,35 @@ EOF
         "must declare top-level concurrency" \
         "ci.yml without concurrency fails"
 
+    root="${TMP_DIR}/wf-ci-bad-group"
+    mkdir --parents "${root}/.github/workflows"
+    cat > "${root}/.github/workflows/ci.yml" <<'EOF'
+name: CI
+on:
+  pull_request:
+concurrency:
+  group: custom-ci
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  ci:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - run: echo ok
+EOF
+    local bad_group_out=""
+    local bad_group_rc=0
+    bad_group_out="$(
+        "${py_bin}" "${WORKFLOW_CHECK}" "${root}" 2>&1
+    )" || bad_group_rc="${?}"
+    if (( bad_group_rc == 0 )); then
+        fail "ci.yml with unexpected concurrency group should fail"
+    fi
+    assert_contains "${bad_group_out}" "'custom-ci'" \
+        "ci.yml bad group prints actual group"
+    assert_contains "${bad_group_out}" "github.workflow" \
+        "ci.yml bad group prints expected group"
+
     root="${TMP_DIR}/wf-ci-bad-cancel"
     mkdir --parents "${root}/.github/workflows"
     cat > "${root}/.github/workflows/ci.yml" <<'EOF'

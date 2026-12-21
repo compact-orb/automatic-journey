@@ -370,6 +370,25 @@ test_check_chrome_upstream_manual_and_fallbacks() {
         "manual run emits should_update=true"
     assert_eq "" "$(cat "${gh_log}")" "manual run skips gh api"
 
+    # 1b. Unset GITHUB_EVENT_NAME uses non-empty fallback label
+    : > "${gh_log}"
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        env --unset=GITHUB_EVENT_NAME \
+            GH_LOG="${gh_log}" \
+            GITHUB_OUTPUT="${gh_out}" \
+            PATH="${bin_dir}:${PATH}" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "unset event emits should_update=true"
+    assert_contains "${output}" \
+        "Manual run (local); proceeding with full sync." \
+        "unset event logs non-empty local label"
+    assert_not_contains "${output}" "Manual run ()" \
+        "unset event does not print empty parens"
+
     # 2. Scheduled run with API failure retries then falls back
     : > "${gh_log}"
     : > "${gh_out}"
@@ -388,6 +407,8 @@ test_check_chrome_upstream_manual_and_fallbacks() {
         "API failure emits should_update=true"
     assert_contains "${output}" "Warning: GitHub API request failed" \
         "API failure logs warning"
+    assert_contains "${output}" "falling back to full sync." \
+        "API failure logs full sync fallback"
     assert_eq "2" "$(grep --count '^api ' "${gh_log}")" \
         "API failure retries gh api before falling back"
 
@@ -432,6 +453,32 @@ test_check_chrome_upstream_manual_and_fallbacks() {
         "empty API response emits should_update=true"
     assert_contains "${output}" "No upstream google-chrome ebuilds" \
         "empty API response logs warning"
+    assert_contains "${output}" "falling back to full sync." \
+        "empty API response logs full sync fallback"
+}
+
+test_chrome_helper_help_and_missing_mirror_dir() {
+    local check_help
+    local fetch_help
+    local missing_dir="${TMP_DIR}/nonexistent-gentoo-mirror"
+    local output
+    local rc=0
+
+    check_help="$("${SCRIPT_DIR}/check-chrome-upstream.sh" --help)"
+    assert_contains "${check_help}" "GITHUB_EVENT_NAME=schedule" \
+        "check-chrome-upstream.sh --help documents schedule gate"
+
+    fetch_help="$("${SCRIPT_DIR}/fetch-chrome-tree.sh" --help)"
+    assert_contains "${fetch_help}" "GENTOO_MIRROR_URL" \
+        "fetch-chrome-tree.sh --help documents GENTOO_MIRROR_URL"
+
+    output="$("${SCRIPT_DIR}/fetch-chrome-tree.sh" "${missing_dir}" 2>&1)" ||
+        rc="${?}"
+    assert_eq "1" "${rc}" "fetch-chrome-tree.sh missing mirror_dir exits 1"
+    assert_contains "${output}" "Error: Mirror directory does not exist:" \
+        "fetch-chrome-tree.sh reports missing mirror_dir cleanly"
+    assert_not_contains "${output}" "No such file or directory" \
+        "fetch-chrome-tree.sh avoids raw shell cd error"
 }
 
 test_check_chrome_upstream_matching_and_updates() {
@@ -1231,6 +1278,7 @@ test_chrome_fails_on_missing_maintainer
 test_chrome_detects_same_size_widevine_drift
 test_chrome_prunes_obsolete_ebuilds
 test_check_chrome_upstream_manual_and_fallbacks
+test_chrome_helper_help_and_missing_mirror_dir
 test_check_chrome_upstream_matching_and_updates
 test_fetch_chrome_tree_verified_and_fail_closed
 test_fetch_chrome_tree_api_fallback

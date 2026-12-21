@@ -61,8 +61,12 @@ def main(argv: list[str]) -> int:
                 sys.exit(
                     f"ERROR: {path} must declare top-level concurrency"
                 )
-            if concurrency.get("group") != CI_GROUP:
-                sys.exit(f"ERROR: {path} has unexpected concurrency group")
+            actual_group = concurrency.get("group")
+            if actual_group != CI_GROUP:
+                sys.exit(
+                    f"ERROR: {path} has unexpected concurrency group "
+                    f"{actual_group!r} (expected {CI_GROUP!r})"
+                )
             if concurrency.get("cancel-in-progress") != CI_CANCEL:
                 sys.exit(
                     f"ERROR: {path} must cancel only pull_request runs"

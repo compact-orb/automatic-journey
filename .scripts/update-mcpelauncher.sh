@@ -59,12 +59,17 @@ stage_pkg() {
     ver="${ver%-qt6}"
 
     if [[ -z "${ver}" ]]; then
-        echo "Error: Could not determine version for ${pkg_name}." >&2
+        printf 'Error: Could not determine version for %s. ' \
+            "${pkg_name}" >&2
+        printf 'Pass an explicit tag or version (e.g. v1.2.3-qt6).\n' >&2
         exit 1
     fi
 
     if [[ ! "${ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
-        echo "Error: Invalid version format for ${pkg_name}: ${ver}" >&2
+        printf 'Error: Invalid version format for %s: %s ' \
+            "${pkg_name}" "${ver}" >&2
+        printf '(expected N.N or vN.N-qt6; ' >&2
+        printf 'pass an explicit tag or version).\n' >&2
         exit 1
     fi
 
@@ -141,7 +146,9 @@ case "${TARGET_PKG}" in
         commit_staged_pkgs
         ;;
     *)
-        echo "Usage: $0 [all|mcpelauncher|mcpelauncher-ui-qt] [tag]" >&2
+        printf 'Error: Invalid target %s ' "${TARGET_PKG}" >&2
+        printf '(expected all, mcpelauncher, or mcpelauncher-ui-qt).\n' >&2
+        usage >&2
         exit 1
         ;;
 esac
