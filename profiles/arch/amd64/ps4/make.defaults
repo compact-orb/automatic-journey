@@ -17,5 +17,5 @@ VIDEO_CARDS="amdgpu radeonsi"
 
 USE="-dist-kernel -modules-sign -secureboot -tpm"
 
-# Namespace for profile patches under patches/ps4/<category>/<pn>/.
+# Namespace for profile patches under patches/ps4/<category>/<pn|p|pf>/.
 PROFILE_PATCH_NAMESPACE="ps4"

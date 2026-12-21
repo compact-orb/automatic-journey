@@ -185,6 +185,8 @@ _pr_branch_fetch_attempt() {
         return 0
     fi
 
+    # Exit 75 is a local sentinel for a missing remote branch (stops retries);
+    # remap any genuine git fetch exit 75 to 1 so transient errors still retry.
     if [[ "${_PR_BRANCH_FETCH_ERR}" == *"couldn't find remote ref"* ]]; then
         # shellcheck disable=SC2034
         PR_BRANCH_FETCH_STATUS="missing"
@@ -215,6 +217,8 @@ _pr_branch_fetch_with_retry() {
         fetch_args=(--depth=1 --filter=blob:none --no-tags --quiet)
     fi
 
+    # Stop retrying immediately when _pr_branch_fetch_attempt returns
+    # sentinel 75 (remote branch does not exist).
     if NET_RETRY_ATTEMPTS="${NET_GIT_RETRIES:-4}" \
         NET_RETRY_LABEL="git fetch origin/${pr_branch}" \
         NET_RETRY_STOP_RC=75 \
