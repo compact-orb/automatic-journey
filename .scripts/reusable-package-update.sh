@@ -104,7 +104,11 @@ cmd_restore_artifact() {
         echo "Error: TARGET is required." >&2
         exit 1
     fi
-    if [[ -z "${artifact_dir}" || ! -d "${artifact_dir}" ]]; then
+    if [[ -z "${artifact_dir}" ]]; then
+        echo "Error: ARTIFACT_DIR is required." >&2
+        exit 1
+    fi
+    if [[ ! -d "${artifact_dir}" ]]; then
         echo "Error: Artifact directory missing: ${artifact_dir}" >&2
         exit 1
     fi

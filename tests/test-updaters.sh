@@ -109,6 +109,8 @@ test_scripts_help_flag() {
     out="$("${SCRIPT_DIR}/update-windscribe.sh" --help)"
     assert_contains "${out}" "Releases API" \
         "update-windscribe.sh --help notes GH_TOKEN Releases API auth"
+    assert_contains "${out}" "NET_MAX_TIME" \
+        "update-windscribe.sh --help documents NET_MAX_TIME"
 }
 
 test_windscribe_preserves_revision_ebuild() {
