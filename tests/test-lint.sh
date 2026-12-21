@@ -249,61 +249,6 @@ EOF
         "apt-get step missing lock timeout fails"
 }
 
-test_workflow_validator_install_lint_tools() {
-    local py_bin
-    py_bin="$(find_yaml_python)"
-
-    local root="${TMP_DIR}/wf-installer"
-    mkdir --parents "${root}/.github/workflows"
-    cat > "${root}/.github/workflows/reusable.yml" <<'EOF'
-name: Reusable
-on:
-  workflow_call:
-jobs:
-  build:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    steps:
-      - run: ./.scripts/install-lint-tools.sh
-EOF
-    assert_workflow_check_fails "${py_bin}" "${root}" \
-        "must exist and be executable" \
-        "missing install-lint-tools.sh fails"
-
-    mkdir --parents "${root}/.scripts"
-    cat > "${root}/.scripts/install-lint-tools.sh" <<'EOF'
-#!/usr/bin/env bash
-DEBIAN_FRONTEND=noninteractive apt-get \
-    --option=Acquire::Retries=5 \
-    --option=Acquire::http::Timeout=30 \
-    --option=Acquire::https::Timeout=30 \
-    install --yes shellcheck
-EOF
-    assert_workflow_check_fails "${py_bin}" "${root}" \
-        "must exist and be executable" \
-        "non-executable install-lint-tools.sh fails"
-
-    chmod +x "${root}/.scripts/install-lint-tools.sh"
-    assert_workflow_check_fails "${py_bin}" "${root}" \
-        "missing DPkg::Lock::Timeout=60" \
-        "install-lint-tools.sh missing lock timeout fails"
-
-    cat > "${root}/.scripts/install-lint-tools.sh" <<'EOF'
-#!/usr/bin/env bash
-DEBIAN_FRONTEND=noninteractive apt-get \
-    --option=Acquire::Retries=5 \
-    --option=Acquire::http::Timeout=30 \
-    --option=Acquire::https::Timeout=30 \
-    --option=DPkg::Lock::Timeout=60 \
-    install --yes shellcheck
-EOF
-    chmod +x "${root}/.scripts/install-lint-tools.sh"
-    local output
-    output="$("${py_bin}" "${WORKFLOW_CHECK}" "${root}")"
-    assert_contains "${output}" "Validated 1 workflow YAML files." \
-        "valid install-lint-tools.sh passes"
-}
-
 test_manifest_validator() {
     local empty_root="${TMP_DIR}/mf-none"
     mkdir --parents "${empty_root}"
@@ -392,7 +337,6 @@ EOF
 test_workflow_validator_valid_and_empty
 test_workflow_validator_concurrency_rules
 test_workflow_validator_timeout_and_apt_rules
-test_workflow_validator_install_lint_tools
 test_manifest_validator
 test_find_yaml_python
 echo "All lint tests passed."

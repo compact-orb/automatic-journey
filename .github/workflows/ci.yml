@@ -25,7 +25,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Validation Tools
-        run: ./.scripts/install-lint-tools.sh
+        uses: ./.github/actions/install-validation-tools
 
       - name: Run Lint & Offline Tests
         run: ./lint.sh

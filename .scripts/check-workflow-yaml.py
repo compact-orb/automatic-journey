@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Validate GitHub Actions workflow YAML files."""
+"""Validate GitHub Actions workflow and composite action YAML files."""
 
-import os
 import sys
 from pathlib import Path
 
@@ -21,16 +20,18 @@ CI_GROUP = (
 CI_CANCEL = "${{ github.event_name == 'pull_request' }}"
 
 
-def validate_lint_installer(root: Path) -> None:
-    installer = root / ".scripts" / "install-lint-tools.sh"
-    if not installer.is_file() or not os.access(installer, os.X_OK):
-        sys.exit(f"ERROR: {installer} must exist and be executable")
-    installer_text = installer.read_text(encoding="utf-8")
-    if "apt-get" not in installer_text:
-        sys.exit(f"ERROR: {installer} must invoke apt-get")
-    for token in APT_TOKENS:
-        if token not in installer_text:
-            sys.exit(f"ERROR: {installer} missing {token}")
+def check_apt_steps(steps: object, label: str) -> None:
+    if not isinstance(steps, list):
+        sys.exit(f"ERROR: {label} steps must be a YAML list")
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        run_cmd = step.get("run")
+        if not isinstance(run_cmd, str) or "apt-get" not in run_cmd:
+            continue
+        for token in APT_TOKENS:
+            if token not in run_cmd:
+                sys.exit(f"ERROR: {label} apt-get step missing {token}")
 
 
 def main(argv: list[str]) -> int:
@@ -43,7 +44,6 @@ def main(argv: list[str]) -> int:
     if not paths:
         sys.exit("ERROR: No workflow YAML files found")
 
-    uses_installer = False
     for path in paths:
         with path.open(encoding="utf-8") as handle:
             data = yaml.safe_load(handle)
@@ -90,28 +90,31 @@ def main(argv: list[str]) -> int:
                 sys.exit(
                     f"ERROR: {path} job {job_id} must set timeout-minutes"
                 )
-            for step in job.get("steps", []):
-                if not isinstance(step, dict):
-                    continue
-                run_cmd = step.get("run")
-                if not isinstance(run_cmd, str):
-                    continue
-                if "install-lint-tools.sh" in run_cmd:
-                    uses_installer = True
-                if "apt-get" not in run_cmd:
-                    continue
-                for token in APT_TOKENS:
-                    if token not in run_cmd:
-                        sys.exit(
-                            f"ERROR: {path} job {job_id} apt-get step "
-                            f"missing {token}"
-                        )
+            check_apt_steps(job.get("steps", []), f"{path} job {job_id}")
 
-    installer = root / ".scripts" / "install-lint-tools.sh"
-    if uses_installer or installer.exists():
-        validate_lint_installer(root)
+    actions_dir = root / ".github" / "actions"
+    action_paths = sorted(actions_dir.glob("*/action.yml"))
+    if actions_dir.exists() and not action_paths:
+        sys.exit("ERROR: No composite action YAML files found")
 
-    print(f"Validated {len(paths)} workflow YAML files.")
+    for action_path in action_paths:
+        with action_path.open(encoding="utf-8") as handle:
+            data = yaml.safe_load(handle)
+        if not isinstance(data, dict):
+            sys.exit(f"ERROR: {action_path} did not parse to a YAML mapping")
+        runs = data.get("runs")
+        if not isinstance(runs, dict):
+            sys.exit(f"ERROR: {action_path} runs must be a YAML mapping")
+        if runs.get("using") == "composite":
+            check_apt_steps(runs.get("steps", []), str(action_path))
+
+    if action_paths:
+        print(
+            f"Validated {len(paths)} workflow and "
+            f"{len(action_paths)} action YAML files."
+        )
+    else:
+        print(f"Validated {len(paths)} workflow YAML files.")
     return 0
 
 
