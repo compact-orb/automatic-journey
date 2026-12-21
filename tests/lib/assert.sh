@@ -57,3 +57,23 @@ expected_dist_line() {
     printf 'DIST %s %s BLAKE2B %s SHA512 %s\n' \
         "${dist_name}" "${size}" "${b2}" "${sha512}"
 }
+
+find_yaml_python() {
+    local -a candidates=()
+    if (( $# > 0 )); then
+        candidates=("$@")
+    else
+        candidates=(python3 /usr/bin/python3)
+    fi
+
+    local candidate
+    for candidate in "${candidates[@]}"; do
+        if command -v "${candidate}" >/dev/null 2>&1 &&
+            "${candidate}" -c 'import yaml' 2>/dev/null; then
+            printf '%s\n' "${candidate}"
+            return 0
+        fi
+    done
+    echo "ERROR: python3 with PyYAML (python3-yaml) is required" >&2
+    return 1
+}
