@@ -207,8 +207,9 @@ Workflows:
 - **`update-chrome.yml`**: Gates runs with `.scripts/check-chrome-upstream.sh`,
   verifies the `gentoo-mirror/gentoo` commit PGP signature, fetches and
   verifies the tree with `.scripts/fetch-chrome-tree.sh`, and syncs
-  `www-client/google-chrome` via `.scripts/update-chrome.sh`. Supports a
-  `refresh_widevine` dispatch input to re-fetch and re-hash `libwidevinecdm.so`.
+  `www-client/google-chrome` via `.scripts/update-chrome.sh`. Manual runs
+  always re-fetch and re-hash `libwidevinecdm.so` (the `refresh_widevine`
+  dispatch input is kept as a deprecated compatibility no-op).
 - **`update-mcpelauncher.yml`**: Updates `games-util/mcpelauncher` and
   `games-util/mcpelauncher-ui-qt` via `.scripts/update-mcpelauncher.sh` and
   `reusable-package-update.yml`.

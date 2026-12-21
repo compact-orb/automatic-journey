@@ -526,6 +526,9 @@ test_check_chrome_upstream_matching_and_updates() {
     )"
     assert_eq "should_update=true" "$(cat "${gh_out}")" \
         "same-size Widevine drift emits should_update=true"
+    assert_contains "${output}" \
+        "Widevine checksum changed; proceeding with full sync." \
+        "same-size Widevine drift logs checksum change"
 
     # 3. Scheduled run matching open PR branch and Widevine skips update
     : > "${gh_out}"
@@ -568,6 +571,11 @@ test_check_chrome_upstream_matching_and_updates() {
     )"
     assert_eq "should_update=true" "$(cat "${gh_out}")" \
         "PR branch with drifted Widevine emits should_update=true"
+    assert_contains "${output}" \
+        "Widevine checksum changed relative to" \
+        "PR branch Widevine drift logs checksum change"
+    assert_contains "${output}" "origin/auto-update/google-chrome" \
+        "PR branch Widevine drift logs branch name"
 
     # 5. Scheduled run with newer upstream triggers update
     : > "${gh_out}"
@@ -626,6 +634,103 @@ test_check_chrome_upstream_matching_and_updates() {
         "open PR API failure emits should_update=true"
     assert_contains "${output}" "Warning:" \
         "open PR API failure logs warning"
+
+    # 8. Failing WIDEVINE_URL fetch falls back without claiming checksum drift
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        CURL_SHOULD_FAIL=1 \
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        MOCK_GH_OUT="google-chrome-130.0.0.1.ebuild" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "Widevine fetch failure emits should_update=true"
+    assert_contains "${output}" "Warning: Failed to fetch" \
+        "Widevine fetch failure logs warning"
+    assert_contains "${output}" \
+        "Widevine check failed; falling back to full sync." \
+        "Widevine fetch failure logs fallback message"
+    assert_not_contains "${output}" "Widevine checksum changed" \
+        "Widevine fetch failure does not claim checksum changed"
+
+    # 9. Non-HTTPS WIDEVINE_URL falls back without claiming checksum drift
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        MOCK_GH_OUT="google-chrome-130.0.0.1.ebuild" \
+        PATH="${bin_dir}:${PATH}" \
+        WIDEVINE_URL="http://example.invalid/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "non-HTTPS WIDEVINE_URL emits should_update=true"
+    assert_contains "${output}" "Warning: WIDEVINE_URL must use https://" \
+        "non-HTTPS WIDEVINE_URL logs warning"
+    assert_contains "${output}" \
+        "Widevine check failed; falling back to full sync." \
+        "non-HTTPS WIDEVINE_URL logs fallback message"
+    assert_not_contains "${output}" "Widevine checksum changed" \
+        "non-HTTPS WIDEVINE_URL does not claim checksum changed"
+
+    # 10. Failing WIDEVINE_URL fetch on PR branch match logs PR fallback
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        CURL_SHOULD_FAIL=1 \
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
+        MOCK_GH_PR_OUT="42" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "PR branch Widevine fetch failure emits should_update=true"
+    assert_contains "${output}" \
+        "Widevine check failed relative to origin/auto-update/google-chrome" \
+        "PR branch Widevine fetch failure logs fallback message"
+    assert_not_contains "${output}" "Widevine checksum changed" \
+        "PR branch Widevine fetch failure does not claim checksum changed"
+
+    # 11. Missing Manifest entry logs missing-entry message
+    local saved_manifest
+    saved_manifest="$(cat "${repo_dir}/www-client/google-chrome/Manifest")"
+    : > "${repo_dir}/www-client/google-chrome/Manifest"
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        GH_LOG="${gh_log}" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        MOCK_GH_OUT="google-chrome-130.0.0.1.ebuild" \
+        PATH="${bin_dir}:${PATH}" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    printf '%s\n' "${saved_manifest}" \
+        > "${repo_dir}/www-client/google-chrome/Manifest"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "missing Widevine Manifest entry emits should_update=true"
+    assert_contains "${output}" \
+        "Widevine Manifest entry missing; proceeding with full sync." \
+        "missing Widevine Manifest entry logs missing-entry message"
+    assert_not_contains "${output}" "Widevine checksum changed" \
+        "missing Widevine Manifest entry does not claim checksum changed"
 }
 
 install_mock_chrome_tree_tools() {
@@ -1044,6 +1149,14 @@ import yaml
 
 path = Path(sys.argv[1])
 data = yaml.safe_load(path.read_text(encoding="utf-8"))
+on_block = data.get("on", data.get(True))
+wv_input = on_block["workflow_dispatch"]["inputs"]["refresh_widevine"]
+assert wv_input["type"] == "boolean"
+assert wv_input["required"] is False
+assert wv_input["default"] is False
+wv_desc = wv_input["description"].lower()
+assert "deprecated" in wv_desc and "no-op" in wv_desc
+assert "always" in wv_desc and "libwidevinecdm.so" in wv_input["description"]
 jobs = data["jobs"]
 assert set(jobs.keys()) == {"update", "open-pr"}
 

@@ -37,6 +37,9 @@ if [[ "${1:-}" == "repo" && "${2:-}" == "view" ]]; then
 fi
 if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
     if [[ "${MOCK_GH_PR_FAIL:-0}" == "1" ]]; then
+        if [[ -n "${MOCK_GH_PR_ERR:-}" ]]; then
+            printf '%s\n' "${MOCK_GH_PR_ERR}" >&2
+        fi
         exit 1
     fi
     head_branch=""
@@ -508,6 +511,7 @@ EOF
     local err_output
     err_output="$(
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        GIT_AUTH_LOG="${git_auth_log}" \
         MOCK_GH_PR_OUT="42" \
         NET_GIT_RETRIES=2 \
         NET_RETRY_DELAY=0 \
@@ -515,7 +519,44 @@ EOF
             pr_branch_fetch "${repo_dir}" "auto-update/pkg" 2>&1
     )" || rc="${?}"
     assert_eq "1" "${rc}" "fetch error fails open with rc 1"
-    assert_contains "${err_output}" "Warning:" "fetch error logs warning"
+    assert_contains "${err_output}" "missing.git" \
+        "non-strict fetch error prints captured git fetch stderr"
+    assert_contains "${err_output}" "Warning: failed to fetch" \
+        "fetch error logs warning"
+
+    rc=0
+    err_output="$(
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        GIT_AUTH_LOG="${git_auth_log}" \
+        NET_GIT_RETRIES=1 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_fetch --no-open-pr-check --strict \
+                "${repo_dir}" "auto-update/pkg" 2>&1
+    )" || rc="${?}"
+    if (( rc == 0 )); then
+        fail "strict fetch error should return non-zero"
+    fi
+    assert_contains "${err_output}" "missing.git" \
+        "strict fetch error prints captured git fetch stderr"
+    assert_contains "${err_output}" "Error: failed to fetch" \
+        "strict fetch error uses Error prefix"
+    assert_not_contains "${err_output}" "Warning: failed to fetch" \
+        "strict fetch error avoids Warning prefix"
+
+    git -C "${repo_dir}" remote remove origin
+    rc=0
+    err_output="$(
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_fetch --no-open-pr-check --strict \
+                "${repo_dir}" "auto-update/pkg" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "strict missing origin remote returns 1"
+    assert_contains "${err_output}" \
+        "Error: origin remote unavailable for auto-update/pkg." \
+        "strict missing origin uses Error prefix"
+    assert_not_contains "${err_output}" "Warning: origin remote unavailable" \
+        "strict missing origin avoids Warning prefix"
 }
 
 test_pr_branch_fetch_retries_and_missing_ref() {
@@ -626,16 +667,19 @@ test_pr_branch_open_pr_states() {
     assert_eq "1" "${rc}" "orphaned branch returns 1"
     assert_eq "" "${err_output}" "orphaned branch logs no warning"
 
-    # 3. API failure logs warning and returns 1 (fail open)
+    # 3. API failure logs gh stderr and warning and returns 1 (fail open)
     rc=0
     err_output="$(
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_ERR="HTTP 401: Bad credentials" \
         MOCK_GH_PR_FAIL=1 \
         PATH="${bin_dir}:${PATH}" \
             pr_branch_has_open_pr "${repo_dir}" "auto-update/pkg" 2>&1
     )" || rc="${?}"
     assert_eq "1" "${rc}" "gh pr list error returns 1"
-    assert_contains "${err_output}" "Warning:" \
+    assert_contains "${err_output}" "HTTP 401: Bad credentials" \
+        "gh pr list error preserves gh stderr"
+    assert_contains "${err_output}" "Warning: failed to query open PR" \
         "gh pr list error logs warning"
 
     # 4. Missing gh CLI logs warning and returns 1 (fail open)

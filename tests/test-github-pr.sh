@@ -787,8 +787,10 @@ EOF
     ) || rc="${?}"
 
     assert_eq "128" "${rc}" "single-attempt fetch failure exits 128"
-    assert_contains "$(cat "${stderr_log}")" "Warning: failed to fetch" \
-        "github-pr.sh prints warning to stderr via pr_branch_fetch"
+    assert_contains "$(cat "${stderr_log}")" "Error: failed to fetch" \
+        "github-pr.sh prints error to stderr via strict pr_branch_fetch"
+    assert_not_contains "$(cat "${stderr_log}")" "Warning: failed to fetch" \
+        "github-pr.sh does not label strict fetch abort as Warning"
     assert_contains "$(cat "${stderr_log}")" "authentication failed" \
         "github-pr.sh preserves underlying git fetch stderr"
 }
@@ -805,6 +807,7 @@ test_github_pr_missing_context_error() {
 
     cat << 'EOF' > "${work}/bin/gh"
 #!/usr/bin/env bash
+printf 'gh: authentication required\n' >&2
 exit 1
 EOF
     chmod +x "${work}/bin/gh"
@@ -823,6 +826,8 @@ EOF
     )" || rc="${?}"
 
     assert_eq "1" "${rc}" "missing repo context exits 1"
+    assert_contains "${output}" "gh: authentication required" \
+        "missing context preserves gh repo view stderr"
     assert_contains "${output}" \
         "Error: Missing repository or HEAD OID context." \
         "missing context reports base error"
