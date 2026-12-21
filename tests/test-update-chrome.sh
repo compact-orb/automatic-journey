@@ -1530,9 +1530,138 @@ EOF
     fi
 }
 
+test_chrome_src_install_execution() {
+    local work="${TMP_DIR}/src-install-exec"
+    local upstream_dir="${work}/upstream"
+    local staged="${work}/google-chrome-130.0.6723.58.ebuild"
+    local distdir="${work}/distdir"
+    local wv_url="https://example.invalid/libwidevinecdm.so"
+    local chrome_home="opt/google/chrome"
+    local cdm_rel="${chrome_home}/WidevineCdm/_platform_specific/linux_x64"
+    local ed_dir launcher err_out rc
+
+    mkdir --parents "${distdir}"
+    printf 'mock-widevine-so\n' > "${distdir}/libwidevinecdm.so"
+    write_upstream_chrome_fixture "${upstream_dir}" "130.0.6723.58"
+
+    # shellcheck source=.scripts/update-chrome.sh
+    source "${SCRIPT_DIR}/update-chrome.sh"
+    stage_ebuild \
+        "${upstream_dir}/google-chrome-130.0.6723.58.ebuild" \
+        "${staged}" \
+        "${wv_url}"
+
+    # 1. Valid launcher succeeds and writes config + launcher hook
+    ed_dir="${work}/ed-valid"
+    launcher="${ed_dir}/${chrome_home}/google-chrome"
+    mkdir --parents "${ed_dir}/${cdm_rel}"
+    cat << 'EOF' > "${launcher}"
+#!/bin/bash
+exec -a "$0" "$HERE/chrome" "$@"
+EOF
+
+    (
+        set +euo pipefail
+        export PV="130.0.6723.58"
+        export DISTDIR="${distdir}"
+        export ED="${ed_dir}"
+        export CHROME_HOME="${chrome_home}"
+        einfo() { :; }
+        dodir() { mkdir --parents "${ED}/${1}"; }
+        die() { printf '%s\n' "${*}" >&2; exit 1; }
+        # shellcheck source=/dev/null
+        source "${staged}"
+        upstream_src_install() { :; }
+        src_install
+    )
+
+    assert_eq "mock-widevine-so" \
+        "$(cat "${ed_dir}/${cdm_rel}/libwidevinecdm.so")" \
+        "src_install copies libwidevinecdm.so"
+    assert_contains "$(cat "${ed_dir}/etc/default/google-chrome")" \
+        'Chrome/130.0.0.0' \
+        "src_install writes ChromeOS user agent to /etc/default/google-chrome"
+    assert_contains "$(cat "${ed_dir}/etc/default/google-chrome")" \
+        'CHROME_FLAGS="--enable-features=' \
+        "src_install writes CHROME_FLAGS to /etc/default/google-chrome"
+    assert_contains "$(cat "${launcher}")" \
+        'source /etc/default/google-chrome' \
+        "src_install injects config hook into launcher"
+    assert_contains "$(cat "${launcher}")" \
+        'exec -a "$0" "$HERE/chrome" "$@"' \
+        "src_install preserves exec -a line in launcher"
+
+    # 2. Unmatched launcher fails verification
+    ed_dir="${work}/ed-unmatched"
+    launcher="${ed_dir}/${chrome_home}/google-chrome"
+    mkdir --parents "${ed_dir}/${cdm_rel}"
+    cat << 'EOF' > "${launcher}"
+#!/bin/bash
+exec "$HERE/chrome" "$@"
+EOF
+
+    rc=0
+    err_out="$(
+        set +euo pipefail
+        export PV="130.0.6723.58"
+        export DISTDIR="${distdir}"
+        export ED="${ed_dir}"
+        export CHROME_HOME="${chrome_home}"
+        einfo() { :; }
+        dodir() { mkdir --parents "${ED}/${1}"; }
+        die() { printf '%s\n' "${*}" >&2; exit 1; }
+        # shellcheck source=/dev/null
+        source "${staged}"
+        upstream_src_install() { :; }
+        src_install 2>&1
+    )" || rc="${?}"
+
+    if (( rc == 0 )); then
+        fail "src_install should fail when launcher lacks exec -a line"
+    fi
+    assert_contains "${err_out}" \
+        "Failed to verify google-chrome launcher patch" \
+        "src_install reports launcher patch verification failure"
+
+    # 3. Read-only /etc/default fails config write
+    ed_dir="${work}/ed-readonly"
+    launcher="${ed_dir}/${chrome_home}/google-chrome"
+    mkdir --parents "${ed_dir}/${cdm_rel}" "${ed_dir}/etc/default"
+    cat << 'EOF' > "${launcher}"
+#!/bin/bash
+exec -a "$0" "$HERE/chrome" "$@"
+EOF
+    chmod 0555 "${ed_dir}/etc/default"
+
+    rc=0
+    err_out="$(
+        set +euo pipefail
+        export PV="130.0.6723.58"
+        export DISTDIR="${distdir}"
+        export ED="${ed_dir}"
+        export CHROME_HOME="${chrome_home}"
+        einfo() { :; }
+        dodir() { mkdir --parents "${ED}/${1}"; }
+        die() { printf '%s\n' "${*}" >&2; exit 1; }
+        # shellcheck source=/dev/null
+        source "${staged}"
+        upstream_src_install() { :; }
+        src_install 2>&1
+    )" || rc="${?}"
+    chmod 0755 "${ed_dir}/etc/default"
+
+    if (( rc == 0 )); then
+        fail "src_install should fail when /etc/default is read-only"
+    fi
+    assert_contains "${err_out}" \
+        "Failed to write /etc/default/google-chrome" \
+        "src_install reports /etc/default/google-chrome write failure"
+}
+
 test_chrome_source_guard_and_deb_filename
 test_chrome_manifest_helpers
 test_chrome_stage_metadata_and_ebuild_units
+test_chrome_src_install_execution
 test_chrome_rejects_http_widevine_url
 test_chrome_offline_render_and_rewrites
 test_chrome_idempotent_rerun
