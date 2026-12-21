@@ -67,15 +67,32 @@ PATCHES=(
 src_prepare() {
 	default
 
+	local f
+	local -a sshd_profiles=(
+		apparmor.d/groups/ssh/sshd
+		apparmor.d/groups/ssh/sshd-session
+		apparmor.d/groups/ssh/sshd-auth
+	)
+	local -a ssh_helper_profiles=(
+		apparmor.d/groups/ssh/ssh
+		apparmor.d/groups/ssh/ssh-keygen
+		apparmor.d/groups/ssh/ssh-sk-helper
+	)
+
 	# Gentoo net-misc/openssh installs helpers in /usr/lib64/misc
 	sed -i -e 's|{openssh,ssh}|{openssh,ssh,misc}|g' \
-		apparmor.d/groups/ssh/sshd \
-		apparmor.d/groups/ssh/sshd-session \
-		apparmor.d/groups/ssh/sshd-auth || die "failed to patch sshd paths"
+		"${sshd_profiles[@]}" || die "failed to patch sshd paths"
+	for f in "${sshd_profiles[@]}"; do
+		grep -qF '{openssh,ssh,misc}' "${f}" \
+			|| die "failed to verify sshd path patch in ${f}"
+	done
+
 	sed -i -e 's|{,ssh/}|{,ssh/,misc/}|g' \
-		apparmor.d/groups/ssh/ssh \
-		apparmor.d/groups/ssh/ssh-keygen \
-		apparmor.d/groups/ssh/ssh-sk-helper || die "failed to patch ssh helper paths"
+		"${ssh_helper_profiles[@]}" || die "failed to patch ssh helper paths"
+	for f in "${ssh_helper_profiles[@]}"; do
+		grep -qF '{,ssh/,misc/}' "${f}" \
+			|| die "failed to verify ssh helper path patch in ${f}"
+	done
 
 	# Include ARM64 tokens in @{arch} for aarch64 hosts
 	sed -i -e 's|^@{arch}=x86\[-_\]64 x64 amd64 i386 i686$|& aarch64 arm64|' \
@@ -153,6 +170,11 @@ src_install() {
 }
 
 pkg_postinst() {
+	if [[ -z ${ROOT} ]] && systemd_is_booted; then
+		systemctl daemon-reload \
+			|| ewarn "systemctl daemon-reload failed; run manually."
+	fi
+
 	if [[ -z ${REPLACING_VERSIONS} ]]; then
 		elog "apparmor.d profiles have been installed."
 		if use tools; then
@@ -165,16 +187,17 @@ pkg_postinst() {
 		elog "  systemctl enable --now apparmor.service"
 	elif [[ -z ${ROOT} && -f /etc/apparmor/install.db ]] && use tools; then
 		elog "Refreshing installed AppArmor profiles..."
-		DISTRIBUTION=arch /usr/bin/aa-install --install --no-reload || {
+		if DISTRIBUTION=arch /usr/bin/aa-install --install --no-reload; then
+			if systemctl is-active --quiet apparmor.service 2>/dev/null; then
+				/usr/share/apparmor/apparmor_load.sh || {
+					ewarn "AppArmor profile reload failed; reload manually:"
+					ewarn "  /usr/share/apparmor/apparmor_load.sh"
+					ewarn "  or: systemctl reload apparmor.service"
+				}
+			fi
+		else
 			ewarn "aa-install failed; run manually:"
 			ewarn "  DISTRIBUTION=arch aa-install --install"
-		}
-		if systemctl is-active --quiet apparmor.service 2>/dev/null; then
-			/usr/share/apparmor/apparmor_load.sh || {
-				ewarn "AppArmor profile reload failed; reload manually:"
-				ewarn "  /usr/share/apparmor/apparmor_load.sh"
-				ewarn "  or: systemctl reload apparmor.service"
-			}
 		fi
 	fi
 }
