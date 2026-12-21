@@ -161,12 +161,35 @@ check_manifests() {
     python3 .scripts/check-manifests.py
 }
 
+# shellcheck disable=SC2120
 run_offline_tests() {
+    local tests_dir="${1:-tests}"
+    local jobs=""
+    if [[ -n "${LINT_JOBS+x}" ]]; then
+        jobs="${LINT_JOBS}"
+        if [[ ! "${jobs}" =~ ^[1-9][0-9]*$ ]]; then
+            printf 'ERROR: LINT_JOBS must be a positive integer (got %q)\n' \
+                "${jobs}" >&2
+            return 1
+        fi
+    else
+        if command -v nproc >/dev/null 2>&1; then
+            jobs="$(nproc 2>/dev/null || true)"
+        fi
+        if [[ ! "${jobs}" =~ ^[1-9][0-9]*$ ]]; then
+            jobs=1
+        fi
+    fi
+
+    local had_nullglob=0
+    shopt -q nullglob && had_nullglob=1
     shopt -s nullglob
-    local -a discovered=(tests/test-*.sh)
+    local -a discovered=("${tests_dir}"/test-*.sh)
+    (( had_nullglob )) || shopt -u nullglob
+
     if (( ${#discovered[@]} == 0 )); then
-        echo "ERROR: No test scripts found in tests/" >&2
-        exit 1
+        echo "ERROR: No test scripts found in ${tests_dir}/" >&2
+        return 1
     fi
 
     local -a test_scripts=()
@@ -174,10 +197,68 @@ run_offline_tests() {
         printf '%s\n' "${discovered[@]}" | LC_ALL=C sort
     )
 
-    local test_script
-    for test_script in "${test_scripts[@]}"; do
-        "${test_script}"
-    done
+    local total="${#test_scripts[@]}"
+    if (( jobs > total )); then
+        jobs="${total}"
+    fi
+
+    local -a schedule_indices=()
+    local idx
+    local size
+    while IFS=' ' read -r _ idx; do
+        schedule_indices+=("${idx}")
+    done < <(
+        for idx in "${!test_scripts[@]}"; do
+            size="$(stat --format=%s "${test_scripts[${idx}]}")"
+            printf '%s %d\n' "${size}" "${idx}"
+        done | LC_ALL=C sort --key=1,1nr --key=2,2n
+    )
+
+    (
+        log_dir="$(mktemp --directory)"
+        trap 'rm --force --recursive "${log_dir}"' EXIT
+
+        local active=0
+        local i
+        local script
+        for i in "${schedule_indices[@]}"; do
+            script="${test_scripts[${i}]}"
+            (
+                rc=0
+                "${script}" \
+                    >"${log_dir}/${i}.out" \
+                    2>"${log_dir}/${i}.err" || rc="${?}"
+                printf '%d\n' "${rc}" >"${log_dir}/${i}.rc"
+            ) &
+            active=$(( active + 1 ))
+            if (( active >= jobs )); then
+                wait -n || true
+                active=$(( active - 1 ))
+            fi
+        done
+
+        wait || true
+
+        local failed=0
+        local suite_rc
+        for i in "${!test_scripts[@]}"; do
+            if [[ -s "${log_dir}/${i}.out" ]]; then
+                cat "${log_dir}/${i}.out"
+            fi
+            if [[ -s "${log_dir}/${i}.err" ]]; then
+                cat "${log_dir}/${i}.err" >&2
+            fi
+            suite_rc=1
+            if [[ -f "${log_dir}/${i}.rc" ]]; then
+                suite_rc="$(cat "${log_dir}/${i}.rc")"
+            fi
+            if (( suite_rc != 0 )); then
+                failed=1
+            fi
+        done
+
+        exit "${failed}"
+    )
 }
 
 usage() {
