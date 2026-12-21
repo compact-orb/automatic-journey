@@ -36,13 +36,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
-      - run: |
-          DEBIAN_FRONTEND=noninteractive apt-get \
-            --option=Acquire::Retries=5 \
-            --option=Acquire::http::Timeout=30 \
-            --option=Acquire::https::Timeout=30 \
-            --option=DPkg::Lock::Timeout=60 \
-            install --yes shellcheck
+      - run: ./lint.sh
 EOF
 }
 
@@ -260,6 +254,31 @@ EOF
         "job with boolean timeout-minutes fails"
 
     root="${TMP_DIR}/wf-apt-missing-opt"
+    mkdir --parents "${root}/.github/workflows" "${root}/.scripts"
+    cat > "${root}/.github/workflows/reusable.yml" <<'EOF'
+name: Reusable
+on:
+  workflow_call:
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - run: ./.scripts/install-validation-tools.sh
+EOF
+    cat > "${root}/.scripts/install-validation-tools.sh" <<'EOF'
+#!/usr/bin/env bash
+DEBIAN_FRONTEND=noninteractive apt-get \
+  --option=Acquire::Retries=5 \
+  --option=Acquire::http::Timeout=30 \
+  --option=Acquire::https::Timeout=30 \
+  install --yes shellcheck
+EOF
+    assert_workflow_check_fails "${py_bin}" "${root}" \
+        "missing DPkg::Lock::Timeout=60" \
+        "apt-get script missing lock timeout fails"
+
+    root="${TMP_DIR}/wf-multiline-run"
     mkdir --parents "${root}/.github/workflows"
     cat > "${root}/.github/workflows/reusable.yml" <<'EOF'
 name: Reusable
@@ -271,15 +290,30 @@ jobs:
     timeout-minutes: 10
     steps:
       - run: |
-          DEBIAN_FRONTEND=noninteractive apt-get \
-            --option=Acquire::Retries=5 \
-            --option=Acquire::http::Timeout=30 \
-            --option=Acquire::https::Timeout=30 \
-            install --yes shellcheck
+          echo line1
+          echo line2
 EOF
     assert_workflow_check_fails "${py_bin}" "${root}" \
-        "missing DPkg::Lock::Timeout=60" \
-        "apt-get step missing lock timeout fails"
+        "move shell logic into .scripts/" \
+        "workflow with multi-line run block fails"
+
+    root="${TMP_DIR}/wf-action-multiline-run"
+    mkdir --parents "${root}/.github/workflows" \
+        "${root}/.github/actions/install-validation-tools"
+    write_valid_reusable_workflow "${root}/.github/workflows/reusable.yml"
+    cat > "${root}/.github/actions/install-validation-tools/action.yml" <<'EOF'
+name: Install Tools
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        echo line1
+        echo line2
+EOF
+    assert_workflow_check_fails "${py_bin}" "${root}" \
+        "move shell logic into .scripts/" \
+        "composite action with multi-line run block fails"
 }
 
 test_manifest_validator() {
