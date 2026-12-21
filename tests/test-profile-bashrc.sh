@@ -6,6 +6,7 @@ set -euo pipefail
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${TESTS_DIR}/.." && pwd)"
 PROFILE_BASHRC="${REPO_ROOT}/profiles/features/optimize/profile.bashrc"
+PROFILE_PKG_ENV_LIB="${REPO_ROOT}/profiles/features/optimize/lib-package-env.sh"
 
 # shellcheck source=tests/lib/assert.sh
 source "${TESTS_DIR}/lib/assert.sh"
@@ -18,6 +19,7 @@ stage_profile_dir() {
 
     mkdir --parents "${dest}"
     cp "${PROFILE_BASHRC}" "${dest}/profile.bashrc"
+    cp "${PROFILE_PKG_ENV_LIB}" "${dest}/lib-package-env.sh"
 }
 
 test_opt_is_gcc() {
@@ -579,6 +581,120 @@ EOF
         "full-lto.conf updates CGO_LDFLAGS"
 }
 
+test_source_profile_package_env_empty_dir_and_nullglob() {
+    local work="${TMP_DIR}/penv-empty-dir"
+    local result
+
+    stage_profile_dir "${work}"
+    mkdir --parents "${work}/env" "${work}/package.env"
+
+    result="$(
+        shopt -u nullglob
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0"
+        SLOT="0" CC="clang" CXX="clang++"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        shopt -q nullglob && echo "on" || echo "off"
+    )"
+    assert_eq "off" "${result}" \
+        "empty package.env dir succeeds and restores nullglob off"
+
+    result="$(
+        shopt -s nullglob
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0"
+        SLOT="0" CC="clang" CXX="clang++"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        shopt -q nullglob && echo "on" || echo "off"
+    )"
+    assert_eq "on" "${result}" \
+        "empty package.env dir succeeds and restores nullglob on"
+}
+
+test_source_profile_package_env_malformed_lines_fail() {
+    local work="${TMP_DIR}/penv-malformed"
+    local err_out
+    local rc=0
+
+    stage_profile_dir "${work}"
+    mkdir --parents "${work}/env"
+    printf 'ENV_APPLIED+="ok,"\n' > "${work}/env/a.conf"
+    printf 'app-misc/demo\n' > "${work}/package.env"
+
+    err_out="$(
+        set +e
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0"
+        SLOT="0" CC="clang" CXX="clang++"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "_source_profile_package_env fails on missing env_names"
+    assert_contains "${err_out}" "missing env target for app-misc/demo" \
+        "_source_profile_package_env logs missing env target"
+
+    rc=0
+    err_out="$(
+        set +e
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0"
+        SLOT="0" CC="clang" CXX="clang++"
+        die() { printf 'DIE:%s\n' "${1}" >&2; exit 42; }
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc" 2>&1
+    )" || rc="${?}"
+    assert_eq "42" "${rc}" \
+        "_source_profile_package_env invokes die on missing env_names"
+    assert_contains "${err_out}" "DIE:" \
+        "_source_profile_package_env passes missing env target to die"
+
+    local bad_atom
+    for bad_atom in \
+        '>=app-misc/demo-1.0' \
+        '<=app-misc/demo-1.0' \
+        '~app-misc/demo-1.0' \
+        '<app-misc/demo-1.0' \
+        '>app-misc/demo-1.0' \
+        'demo' \
+        '=app-misc/demo' \
+        'app-misc/demo-1.0'; do
+        printf '%s a.conf\n' "${bad_atom}" > "${work}/package.env"
+        rc=0
+        err_out="$(
+            set +e
+            CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0"
+            SLOT="0" CC="clang" CXX="clang++"
+            # shellcheck disable=SC1091
+            source "${work}/profile.bashrc" 2>&1
+        )" || rc="${?}"
+        assert_eq "1" "${rc}" \
+            "_source_profile_package_env rejects unsupported atom ${bad_atom}"
+        assert_contains "${err_out}" "unsupported atom '${bad_atom}'" \
+            "_source_profile_package_env logs unsupported atom ${bad_atom}"
+    done
+}
+
+test_source_profile_package_env_pinned_ifs() {
+    local work="${TMP_DIR}/penv-ifs"
+    local result
+
+    stage_profile_dir "${work}"
+    mkdir --parents "${work}/env"
+    printf 'ENV_APPLIED+="one,"\n' > "${work}/env/one.conf"
+    printf 'ENV_APPLIED+="two,"\n' > "${work}/env/two.conf"
+    printf 'app-misc/demo\tone.conf  two.conf\n' > "${work}/package.env"
+
+    result="$(
+        IFS=':'
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0"
+        SLOT="0" CC="clang" CXX="clang++" ENV_APPLIED=""
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        printf '%s\n' "${ENV_APPLIED}"
+    )"
+    assert_eq "one,two," "${result}" \
+        "_source_profile_package_env parses entries under custom IFS"
+}
+
 test_opt_is_gcc
 test_opt_translate_flag_glob_safe
 test_opt_strip_polly_flags
@@ -589,6 +705,9 @@ test_sanitize_flags_clang_cgo_noop
 test_env_snippets_cgo_and_polly
 test_source_profile_package_env_file
 test_source_profile_package_env_dir
+test_source_profile_package_env_empty_dir_and_nullglob
+test_source_profile_package_env_malformed_lines_fail
+test_source_profile_package_env_pinned_ifs
 test_source_profile_package_env_missing_target_fails
 test_source_profile_package_env_broken_source_fails
 test_gnu_objcopy_exports_objcopy_to_children

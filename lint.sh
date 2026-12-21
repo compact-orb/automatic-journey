@@ -4,7 +4,6 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "${REPO_ROOT}"
 
 # shellcheck source=tests/lib/assert.sh
 source "${REPO_ROOT}/tests/lib/assert.sh"
@@ -26,6 +25,7 @@ check_shell_scripts() {
         lint.sh
         .scripts/*.sh
         profiles/features/optimize/env/*.conf
+        profiles/features/optimize/lib-package-env.sh
         profiles/features/optimize/profile.bashrc
         tests/*.sh
         tests/lib/*.sh
@@ -64,78 +64,75 @@ check_python_scripts() {
     echo "Checked ${#py_scripts[@]} Python scripts."
 }
 
-check_profile_env() {
-    shopt -s nullglob
-    local env_dir="profiles/features/optimize/env"
-    local penv_target="profiles/features/optimize/package.env"
-    local -a env_files=("${env_dir}"/*.conf)
+_lint_pkg_env_error() {
+    local penv_file="${1}"
+    local lineno="${2}"
+    local msg="${3}"
 
-    if (( ${#env_files[@]} == 0 )); then
-        echo "ERROR: No profile env files found in ${env_dir}" >&2
-        exit 1
-    fi
+    printf 'ERROR: %s:%d: %s\n' "${penv_file}" "${lineno}" "${msg}" >&2
+    _lint_penv_failed=1
+    return 0
+}
 
-    local failed=0
-    local env_file
-    for env_file in "${env_files[@]}"; do
-        if ! bash -n "${env_file}"; then
-            failed=1
+_lint_pkg_env_entry() {
+    local penv_file="${1}"
+    local lineno="${2}"
+    shift 3
+
+    local env_name
+    for env_name in "$@"; do
+        _lint_penv_target_count=$(( _lint_penv_target_count + 1 ))
+        if [[ ! -f "${_lint_penv_env_dir}/${env_name}" ]]; then
+            printf 'ERROR: %s:%d: missing profile env file %s/%s\n' \
+                "${penv_file}" "${lineno}" \
+                "${_lint_penv_env_dir}" "${env_name}" >&2
+            _lint_penv_failed=1
         fi
     done
+}
+
+# shellcheck disable=SC2120
+check_profile_env() {
+    local profile_dir="${1:-profiles/features/optimize}"
+    local _lint_penv_env_dir="${profile_dir}/env"
+    local penv_target="${profile_dir}/package.env"
+
+    # shellcheck source=profiles/features/optimize/lib-package-env.sh
+    source "${REPO_ROOT}/profiles/features/optimize/lib-package-env.sh"
+
+    local had_nullglob=0
+    shopt -q nullglob && had_nullglob=1
+    shopt -s nullglob
+    local -a env_files=("${_lint_penv_env_dir}"/*.conf)
+    (( had_nullglob )) || shopt -u nullglob
+
+    if (( ${#env_files[@]} == 0 )); then
+        echo "ERROR: No profile env files found in ${_lint_penv_env_dir}" >&2
+        return 1
+    fi
 
     local -a penv_files=()
-    if [[ -d "${penv_target}" ]]; then
-        local f
-        for f in "${penv_target}"/*; do
-            [[ -f "${f}" ]] && penv_files+=("${f}")
-        done
-    elif [[ -f "${penv_target}" ]]; then
-        penv_files+=("${penv_target}")
-    fi
+    _opt_pkg_env_discover "${penv_target}" penv_files
 
     if (( ${#penv_files[@]} == 0 )); then
         echo "ERROR: No package.env files found at ${penv_target}" >&2
-        exit 1
+        return 1
     fi
 
-    local target_count=0
-    local penv_file line lineno atom env_names env_name
+    local _lint_penv_failed=0
+    local _lint_penv_target_count=0
+    local penv_file
     for penv_file in "${penv_files[@]}"; do
-        lineno=0
-        while IFS= read -r line || [[ -n "${line}" ]]; do
-            lineno=$(( lineno + 1 ))
-            line="${line%%#*}"
-            line="${line#"${line%%[![:space:]]*}"}"
-            line="${line%"${line##*[![:space:]]}"}"
-            [[ -z "${line}" ]] && continue
-
-            read -r atom env_names <<< "${line}"
-            if [[ -z "${env_names}" ]]; then
-                printf 'ERROR: %s:%d: missing env target for %s\n' \
-                    "${penv_file}" "${lineno}" "${atom}" >&2
-                failed=1
-                continue
-            fi
-
-            local -a env_list=()
-            read -r -a env_list <<< "${env_names}"
-            for env_name in "${env_list[@]}"; do
-                target_count=$(( target_count + 1 ))
-                if [[ ! -f "${env_dir}/${env_name}" ]]; then
-                    printf 'ERROR: %s:%d: missing profile env file %s/%s\n' \
-                        "${penv_file}" "${lineno}" "${env_dir}" "${env_name}" \
-                        >&2
-                    failed=1
-                fi
-            done
-        done < "${penv_file}"
+        _opt_pkg_env_parse_file "${penv_file}" \
+            _lint_pkg_env_entry \
+            _lint_pkg_env_error
     done
 
-    if (( failed != 0 )); then
-        exit 1
+    if (( _lint_penv_failed != 0 )); then
+        return 1
     fi
     echo "Checked ${#env_files[@]} profile env files and" \
-        "${target_count} package.env targets."
+        "${_lint_penv_target_count} package.env targets."
 }
 
 check_workflow_yaml() {
@@ -181,11 +178,18 @@ run_offline_tests() {
     done
 }
 
-check_shell_scripts
-check_python_scripts
-check_profile_env
-check_workflow_yaml
-check_ebuild_syntax
-check_manifests
-run_offline_tests
-echo "All checks passed."
+main() {
+    cd "${REPO_ROOT}"
+    check_shell_scripts
+    check_python_scripts
+    check_profile_env
+    check_workflow_yaml
+    check_ebuild_syntax
+    check_manifests
+    run_offline_tests
+    echo "All checks passed."
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi

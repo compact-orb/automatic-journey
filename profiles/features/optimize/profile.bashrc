@@ -136,68 +136,81 @@ _opt_profile_env_error() {
     return 1
 }
 
+_opt_profile_pkg_env_parse_error() {
+    local penv_file="${1}"
+    local lineno="${2}"
+    local msg="${3}"
+
+    _opt_profile_env_error "${penv_file}:${lineno}: ${msg}"
+}
+
+_opt_profile_pkg_env_entry() {
+    local atom="${3}"
+    shift 3
+
+    local matched=0
+    if [[ "${atom}" == =* ]]; then
+        local atom_stripped="${atom#=}"
+        if [[ "${_opt_penv_cpv}" == "${atom_stripped}" || \
+              "${_opt_penv_cpf}" == "${atom_stripped}" ]]; then
+            matched=1
+        fi
+    elif [[ "${_opt_penv_cp}" == "${atom}" || \
+            "${_opt_penv_cps}" == "${atom}" ]]; then
+        matched=1
+    fi
+
+    if (( matched == 0 )); then
+        return 0
+    fi
+
+    local env_name
+    for env_name in "$@"; do
+        local env_path="${_opt_penv_env_dir}/${env_name}"
+        if [[ ! -f "${env_path}" ]]; then
+            _opt_profile_env_error \
+                "Missing profile env file: ${env_path}" || return 1
+        fi
+        # shellcheck disable=SC1090
+        if ! source "${env_path}"; then
+            _opt_profile_env_error \
+                "Failed to source profile env file: ${env_path}" || return 1
+        fi
+    done
+}
+
 # Custom package.env loader: Portage does not support per-package env/ files
-# inside repo profiles. Matches cp, cp:slot, cpv, and cpf atoms and sources
+# inside repo profiles. Matches cp, cp:slot, =cpv, and =cpf atoms and sources
 # matching files from env/.
 _source_profile_package_env() {
     local profile_dir
     profile_dir="$(dirname "${BASH_SOURCE[0]}")"
     local penv_target="${profile_dir}/package.env"
-    local env_dir="${profile_dir}/env"
+    local _opt_penv_env_dir="${profile_dir}/env"
 
-    [[ -e "${penv_target}" && -d "${env_dir}" ]] || return 0
+    [[ -e "${penv_target}" && -d "${_opt_penv_env_dir}" ]] || return 0
 
-    local -a penv_files=()
-    if [[ -d "${penv_target}" ]]; then
-        local f
-        for f in "${penv_target}"/*; do
-            [[ -f "${f}" ]] && penv_files+=("${f}")
-        done
-    elif [[ -f "${penv_target}" ]]; then
-        penv_files+=("${penv_target}")
+    local lib_path="${profile_dir}/lib-package-env.sh"
+    # shellcheck source=profiles/features/optimize/lib-package-env.sh
+    if ! source "${lib_path}"; then
+        _opt_profile_env_error \
+            "Failed to source package.env library: ${lib_path}" || return 1
     fi
 
-    local cp="${CATEGORY}/${PN}"
-    local cps="${CATEGORY}/${PN}:${SLOT%/*}"
-    local cpv="${CATEGORY}/${P}"
-    local cpf="${CATEGORY}/${PF}"
+    local -a penv_files=()
+    _opt_pkg_env_discover "${penv_target}" penv_files
+    (( ${#penv_files[@]} == 0 )) && return 0
 
-    local penv_file line
+    local _opt_penv_cp="${CATEGORY}/${PN}"
+    local _opt_penv_cps="${CATEGORY}/${PN}:${SLOT%/*}"
+    local _opt_penv_cpv="${CATEGORY}/${P}"
+    local _opt_penv_cpf="${CATEGORY}/${PF}"
+
+    local penv_file
     for penv_file in "${penv_files[@]}"; do
-        while IFS= read -r line || [[ -n "${line}" ]]; do
-            line="${line%%#*}"
-            line="${line#"${line%%[![:space:]]*}"}"
-            line="${line%"${line##*[![:space:]]}"}"
-            [[ -z "${line}" ]] && continue
-
-            local atom env_names
-            read -r atom env_names <<< "${line}"
-            [[ -z "${atom}" || -z "${env_names}" ]] && continue
-
-            local atom_stripped="${atom#=}"
-            # shellcheck disable=SC2053
-            if [[ "${cp}" == ${atom} || \
-                  "${cps}" == ${atom} || \
-                  "${cpv}" == ${atom_stripped} || \
-                  "${cpf}" == ${atom_stripped} ]]; then
-                local -a env_list=()
-                IFS=$' \t\n' read -r -a env_list <<< "${env_names}"
-                local env_name
-                for env_name in "${env_list[@]}"; do
-                    local env_path="${env_dir}/${env_name}"
-                    if [[ ! -f "${env_path}" ]]; then
-                        _opt_profile_env_error \
-                            "Missing profile env file: ${env_path}" || return 1
-                    fi
-                    # shellcheck disable=SC1090
-                    if ! source "${env_path}"; then
-                        _opt_profile_env_error \
-                            "Failed to source profile env file: ${env_path}" \
-                            || return 1
-                    fi
-                done
-            fi
-        done < "${penv_file}"
+        _opt_pkg_env_parse_file "${penv_file}" \
+            _opt_profile_pkg_env_entry \
+            _opt_profile_pkg_env_parse_error || return 1
     done
 }
 
