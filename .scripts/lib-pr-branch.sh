@@ -119,7 +119,7 @@ pr_branch_has_open_pr() {
         return 1
     fi
 
-    if ! repo="$(_pr_branch_resolve_repo "${repo_root}" 2>/dev/null)"; then
+    if ! repo="$(_pr_branch_resolve_repo "${repo_root}")"; then
         printf 'Warning: repository context unavailable for %s; ' \
             "${pr_branch}" >&2
         printf 'falling back to main-only check.\n' >&2
