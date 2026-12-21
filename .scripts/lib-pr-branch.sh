@@ -35,7 +35,7 @@ pr_branch_git() {
 }
 
 _pr_branch_resolve_repo() {
-    local repo_root="${1}"
+    local repo_root="${1:-.}"
     local repo="${GITHUB_REPOSITORY:-}"
 
     if [[ -n "${repo}" ]]; then

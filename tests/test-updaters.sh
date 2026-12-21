@@ -558,6 +558,24 @@ test_pr_branch_open_pr_states() {
 
     # 1. Open PR returns 0 and passes alphabetical GNU-long options
     : > "${gh_log}"
+    local found_pr
+    found_pr="$(
+        GH_LOG="${gh_log}" \
+        GITHUB_REF_NAME="main" \
+        MOCK_GH_PR_OUT="77" \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_find_open_pr \
+                "compact-orb/automatic-journey" "origin/auto-update/pkg"
+    )"
+    assert_eq "77" "${found_pr}" \
+        "pr_branch_find_open_pr returns open PR number"
+    local expected_args="pr list --base main --head auto-update/pkg "
+    expected_args+="--jq .[0].number // empty --json number --limit 1 "
+    expected_args+="--repo compact-orb/automatic-journey --state open"
+    assert_eq "${expected_args}" "$(cat "${gh_log}")" \
+        "pr_branch_find_open_pr passes expected gh pr list arguments"
+
+    : > "${gh_log}"
     if ! GH_LOG="${gh_log}" \
         GITHUB_REF_NAME="main" \
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
@@ -566,9 +584,6 @@ test_pr_branch_open_pr_states() {
         pr_branch_has_open_pr "${repo_dir}" "origin/auto-update/pkg"; then
         fail "pr_branch_has_open_pr should return 0 when PR is open"
     fi
-    local expected_args="pr list --base main --head auto-update/pkg "
-    expected_args+="--jq .[0].number // empty --json number --limit 1 "
-    expected_args+="--repo compact-orb/automatic-journey --state open"
     assert_eq "${expected_args}" "$(cat "${gh_log}")" \
         "pr_branch_has_open_pr passes expected gh pr list arguments"
 
