@@ -10,8 +10,6 @@ source "${SCRIPT_DIR}/ebuild-common.sh"
 # shellcheck source=.scripts/lib-net.sh
 source "${SCRIPT_DIR}/lib-net.sh"
 
-DEFAULT_WV_URL="https://lively-flower-f91a.compact-orb.workers.dev"
-DEFAULT_WV_URL+="/local/libwidevinecdm.so"
 WIDEVINE_URL="${WIDEVINE_URL:-${DEFAULT_WV_URL}}"
 
 usage() {

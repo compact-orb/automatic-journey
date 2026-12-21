@@ -14,6 +14,10 @@ source "${TESTS_DIR}/lib/assert.sh"
 source "${TESTS_DIR}/lib/git-helpers.sh"
 # shellcheck source=tests/lib/mock-curl.sh
 source "${TESTS_DIR}/lib/mock-curl.sh"
+# shellcheck source=tests/lib/mock-gh.sh
+source "${TESTS_DIR}/lib/mock-gh.sh"
+# shellcheck source=tests/lib/mock-git.sh
+source "${TESTS_DIR}/lib/mock-git.sh"
 
 TMP_DIR="$(mktemp --directory)"
 trap 'rm --force --recursive "${TMP_DIR}"' EXIT
@@ -310,39 +314,7 @@ setup_check_chrome_upstream_work() {
     git -C "${repo_dir}" checkout --quiet main
     git -C "${repo_dir}" branch -D "auto-update/google-chrome" >/dev/null
 
-    cat << 'EOF' > "${bin_dir}/gh"
-#!/usr/bin/env bash
-set -euo pipefail
-printf '%s\n' "${*}" >> "${GH_LOG}"
-if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
-    if [[ "${MOCK_GH_PR_FAIL:-0}" == "1" ]]; then
-        exit 1
-    fi
-    if [[ -n "${MOCK_GH_PR_OUT:-}" ]]; then
-        printf '%s\n' "${MOCK_GH_PR_OUT}"
-    fi
-    exit 0
-fi
-if [[ "${MOCK_GH_FAIL:-0}" == "1" ]]; then
-    exit 1
-fi
-if [[ "${MOCK_GH_FAIL_COUNT:-0}" -gt 0 && -n "${MOCK_GH_COUNT_FILE:-}" ]]
-then
-    count=0
-    if [[ -f "${MOCK_GH_COUNT_FILE}" ]]; then
-        count="$(cat "${MOCK_GH_COUNT_FILE}")"
-    fi
-    count=$(( count + 1 ))
-    printf '%s\n' "${count}" > "${MOCK_GH_COUNT_FILE}"
-    if (( count <= MOCK_GH_FAIL_COUNT )); then
-        exit 1
-    fi
-fi
-if [[ -n "${MOCK_GH_OUT:-}" ]]; then
-    printf '%s\n' "${MOCK_GH_OUT}"
-fi
-EOF
-    chmod +x "${bin_dir}/gh"
+    install_mock_gh "${bin_dir}"
 }
 
 test_check_chrome_upstream_manual_and_fallbacks() {
@@ -738,7 +710,7 @@ install_mock_chrome_tree_tools() {
     local root_oid="${2}"
     local www_oid="${3}"
     local chrome_oid="${4}"
-    local bad_oid="0000000000000000000000000000000000000000"
+    local map_dir="${5}"
     local root_json www_json
 
     root_json="$(
@@ -752,76 +724,12 @@ install_mock_chrome_tree_tools() {
             "${chrome_oid}"
     )"
 
-    cat << EOF > "${bin_dir}/gh"
-#!/usr/bin/env bash
-set -euo pipefail
-endpoint="\${2:-}"
-case "\${GH_MODE:-ok}" in
-    ok)
-        if [[ "\${endpoint}" == *"${root_oid}" ]]; then
-            printf '%s\n' '${root_json}'
-        elif [[ "\${endpoint}" == *"${www_oid}" ]]; then
-            printf '%s\n' '${www_json}'
-        else
-            exit 1
-        fi
-        ;;
-    mismatch)
-        printf '{"truncated":false,"tree":[{"mode":"040000",'
-        printf '"type":"tree","sha":"%s","path":"www-client"}]}\n' \
-            "${bad_oid}"
-        ;;
-    truncated)
-        printf '{"truncated":true,"tree":[]}\n'
-        ;;
-    malformed)
-        printf '{"truncated":false,"tree":"not-an-array"}\n'
-        ;;
-    retry_ok)
-        count=0
-        if [[ -f "\${GH_COUNT_FILE}" ]]; then
-            count="\$(cat "\${GH_COUNT_FILE}")"
-        fi
-        count=\$(( count + 1 ))
-        printf '%s\n' "\${count}" > "\${GH_COUNT_FILE}"
-        if (( count == 1 )); then
-            exit 1
-        fi
-        if [[ "\${endpoint}" == *"${root_oid}" ]]; then
-            printf '%s\n' '${root_json}'
-        elif [[ "\${endpoint}" == *"${www_oid}" ]]; then
-            printf '%s\n' '${www_json}'
-        else
-            exit 1
-        fi
-        ;;
-    api_fail)
-        exit 1
-        ;;
-    *)
-        exit 1
-        ;;
-esac
-EOF
-    chmod +x "${bin_dir}/gh"
+    mkdir --parents "${map_dir}"
+    printf '%s\n' "${root_json}" > "${map_dir}/${root_oid}"
+    printf '%s\n' "${www_json}" > "${map_dir}/${www_oid}"
 
-    cat << EOF > "${bin_dir}/git"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ "\${1:-}" == "verify-commit" ]]; then
-    printf 'verify-commit %s\n' "\${2:-}" >> "\${GIT_LOG}"
-    exit 0
-fi
-if [[ "\${1:-}" == "clone" ]]; then
-    printf 'clone %s\n' "\${*}" >> "\${GIT_LOG}"
-fi
-if [[ "\${MOCK_FETCH_FAIL:-0}" == "1" && "\${*}" == *"--stdin"* ]]; then
-    printf 'fetch-fail %s\n' "\${*}" >> "\${GIT_LOG}"
-    exit 128
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${bin_dir}/git"
+    install_mock_gh "${bin_dir}"
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
 }
 
 setup_fetch_chrome_tree_work() {
@@ -829,6 +737,7 @@ setup_fetch_chrome_tree_work() {
     local origin_dir="${work}/origin.git"
     local seed_dir="${work}/seed"
     local bin_dir="${work}/bin"
+    local map_dir="${work}/gh-api-map"
     local root_oid www_oid chrome_oid
 
     mkdir --parents "${bin_dir}"
@@ -851,7 +760,7 @@ setup_fetch_chrome_tree_work() {
         git -C "${origin_dir}" rev-parse 'HEAD:www-client/google-chrome'
     )"
     install_mock_chrome_tree_tools \
-        "${bin_dir}" "${root_oid}" "${www_oid}" "${chrome_oid}"
+        "${bin_dir}" "${root_oid}" "${www_oid}" "${chrome_oid}" "${map_dir}"
 }
 
 clone_partial_chrome_mirror() {
@@ -873,8 +782,14 @@ test_fetch_chrome_tree_verified_and_fail_closed() {
     local origin_dir="${work}/origin.git"
     local mirror_dir="${work}/gentoo-mirror"
     local bin_dir="${work}/bin"
+    local map_dir="${work}/gh-api-map"
     local git_log="${work}/git.log"
     local extracted="${mirror_dir}/www-client/google-chrome"
+    local bad_oid="0000000000000000000000000000000000000000"
+    local mismatch_json
+    mismatch_json='{"truncated":false,"tree":[{"mode":"040000",'
+    mismatch_json+="\"type\":\"tree\",\"sha\":\"${bad_oid}\","
+    mismatch_json+='"path":"www-client"}]}'
     local output rc=0
 
     setup_fetch_chrome_tree_work "${work}"
@@ -883,8 +798,9 @@ test_fetch_chrome_tree_verified_and_fail_closed() {
     clone_partial_chrome_mirror "${origin_dir}" "${mirror_dir}"
     : > "${git_log}"
     GENTOO_MIRROR_URL="file://${origin_dir}" \
-    GH_MODE="ok" \
-    GIT_LOG="${git_log}" \
+    MOCK_GH_API_MAP_DIR="${map_dir}" \
+    MOCK_GIT_SUB_LOG="${git_log}" \
+    MOCK_GIT_VERIFY_COMMIT_OK=1 \
     PATH="${bin_dir}:${PATH}" \
         "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" >/dev/null
     if [[ ! -f "${extracted}/google-chrome-130.0.0.1.ebuild" ]]; then
@@ -899,8 +815,9 @@ test_fetch_chrome_tree_verified_and_fail_closed() {
     rc=0
     output="$(
         GENTOO_MIRROR_URL="file://${origin_dir}" \
-        GH_MODE="mismatch" \
-        GIT_LOG="${git_log}" \
+        MOCK_GH_API_STATIC="${mismatch_json}" \
+        MOCK_GIT_SUB_LOG="${git_log}" \
+        MOCK_GIT_VERIFY_COMMIT_OK=1 \
         PATH="${bin_dir}:${PATH}" \
             "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" 2>&1
     )" || rc="${?}"
@@ -919,8 +836,9 @@ test_fetch_chrome_tree_verified_and_fail_closed() {
     rc=0
     output="$(
         GENTOO_MIRROR_URL="file://${origin_dir}" \
-        GH_MODE="truncated" \
-        GIT_LOG="${git_log}" \
+        MOCK_GH_API_STATIC='{"truncated":true,"tree":[]}' \
+        MOCK_GIT_SUB_LOG="${git_log}" \
+        MOCK_GIT_VERIFY_COMMIT_OK=1 \
         PATH="${bin_dir}:${PATH}" \
             "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" 2>&1
     )" || rc="${?}"
@@ -936,8 +854,9 @@ test_fetch_chrome_tree_verified_and_fail_closed() {
     rc=0
     output="$(
         GENTOO_MIRROR_URL="file://${origin_dir}" \
-        GH_MODE="malformed" \
-        GIT_LOG="${git_log}" \
+        MOCK_GH_API_STATIC='{"truncated":false,"tree":"not-an-array"}' \
+        MOCK_GIT_SUB_LOG="${git_log}" \
+        MOCK_GIT_VERIFY_COMMIT_OK=1 \
         PATH="${bin_dir}:${PATH}" \
             "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" 2>&1
     )" || rc="${?}"
@@ -953,9 +872,11 @@ test_fetch_chrome_tree_verified_and_fail_closed() {
     clone_partial_chrome_mirror "${origin_dir}" "${mirror_dir}"
     : > "${git_log}"
     GENTOO_MIRROR_URL="file://${origin_dir}" \
-    GH_COUNT_FILE="${gh_count}" \
-    GH_MODE="retry_ok" \
-    GIT_LOG="${git_log}" \
+    MOCK_GH_API_FAIL_ONCE=1 \
+    MOCK_GH_API_MAP_DIR="${map_dir}" \
+    MOCK_GH_COUNT_FILE="${gh_count}" \
+    MOCK_GIT_SUB_LOG="${git_log}" \
+    MOCK_GIT_VERIFY_COMMIT_OK=1 \
     NET_GH_RETRIES=2 \
     NET_RETRY_DELAY=0 \
     PATH="${bin_dir}:${PATH}" \
@@ -984,8 +905,9 @@ test_fetch_chrome_tree_api_fallback() {
 
     output="$(
         GENTOO_MIRROR_URL="file://${origin_dir}" \
-        GH_MODE="api_fail" \
-        GIT_LOG="${git_log}" \
+        MOCK_GH_FAIL=1 \
+        MOCK_GIT_SUB_LOG="${git_log}" \
+        MOCK_GIT_VERIFY_COMMIT_OK=1 \
         NET_GH_RETRIES=2 \
         NET_RETRY_DELAY=0 \
         PATH="${bin_dir}:${PATH}" \
@@ -1007,6 +929,7 @@ test_fetch_chrome_tree_fetch_fallback() {
     local origin_dir="${work}/origin.git"
     local mirror_dir="${work}/gentoo-mirror"
     local bin_dir="${work}/bin"
+    local map_dir="${work}/gh-api-map"
     local git_log="${work}/git.log"
     local extracted="${mirror_dir}/www-client/google-chrome"
     local output
@@ -1017,9 +940,10 @@ test_fetch_chrome_tree_fetch_fallback() {
 
     output="$(
         GENTOO_MIRROR_URL="file://${origin_dir}" \
-        GH_MODE="ok" \
-        GIT_LOG="${git_log}" \
-        MOCK_FETCH_FAIL=1 \
+        MOCK_GH_API_MAP_DIR="${map_dir}" \
+        MOCK_GIT_FAIL_SUBS="fetch_stdin" \
+        MOCK_GIT_SUB_LOG="${git_log}" \
+        MOCK_GIT_VERIFY_COMMIT_OK=1 \
         NET_GIT_RETRIES=2 \
         NET_RETRY_DELAY=0 \
         PATH="${bin_dir}:${PATH}" \
@@ -1043,70 +967,32 @@ test_fetch_chrome_tree_retries_and_cleanup() {
     local origin_dir="${work}/origin.git"
     local mirror_dir="${work}/gentoo-mirror"
     local bin_dir="${work}/bin"
-    local fetch_count="${work}/fetch-count"
-    local clone_count="${work}/clone-count"
+    local map_dir="${work}/gh-api-map"
+    local state_dir="${work}/git-state"
     local env_log="${work}/git-env.log"
     local extracted="${mirror_dir}/www-client/google-chrome"
 
     setup_fetch_chrome_tree_work "${work}"
 
-    cat << EOF > "${bin_dir}/git"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ "\${1:-}" == "verify-commit" ]]; then
-    exit 0
-fi
-if [[ "\${*}" == *"--stdin"* ]]; then
-    printf 'fetch|prompt=%s|limit=%s|time=%s\n' \
-        "\${GIT_TERMINAL_PROMPT:-}" "\${GIT_HTTP_LOW_SPEED_LIMIT:-}" \
-        "\${GIT_HTTP_LOW_SPEED_TIME:-}" >> "${env_log}"
-    count=0
-    if [[ -f "${fetch_count}" ]]; then
-        count="\$(cat "${fetch_count}")"
-    fi
-    count=\$(( count + 1 ))
-    printf '%s\n' "\${count}" > "${fetch_count}"
-    if (( count == 1 )); then
-        cat >/dev/null
-        exit 128
-    fi
-fi
-if [[ "\${1:-}" == "clone" ]]; then
-    printf 'clone|prompt=%s|limit=%s|time=%s\n' \
-        "\${GIT_TERMINAL_PROMPT:-}" "\${GIT_HTTP_LOW_SPEED_LIMIT:-}" \
-        "\${GIT_HTTP_LOW_SPEED_TIME:-}" >> "${env_log}"
-    count=0
-    if [[ -f "${clone_count}" ]]; then
-        count="\$(cat "${clone_count}")"
-    fi
-    count=\$(( count + 1 ))
-    printf '%s\n' "\${count}" > "${clone_count}"
-    if (( count == 1 )); then
-        mkdir --parents "${mirror_dir}"
-        printf 'partial\n' > "${mirror_dir}/partial.tmp"
-        exit 128
-    fi
-    if [[ -e "${mirror_dir}" ]]; then
-        printf 'Error: partial mirror dir was not cleaned\n' >&2
-        exit 99
-    fi
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${bin_dir}/git"
-
     # 1. Transient git fetch --stdin failure retries and re-pipes tree OID
     clone_partial_chrome_mirror "${origin_dir}" "${mirror_dir}"
-    rm --force "${fetch_count}" "${env_log}"
+    rm --force --recursive "${state_dir}" "${env_log}"
     GENTOO_MIRROR_URL="file://${origin_dir}" \
-    GH_MODE="ok" \
+    MOCK_GH_API_MAP_DIR="${map_dir}" \
+    MOCK_GIT_ENV_LOG="${env_log}" \
+    MOCK_GIT_ENV_SUBS="fetch_stdin" \
+    MOCK_GIT_FAIL_ONCE_SUBS="fetch_stdin" \
+    MOCK_GIT_STATE_DIR="${state_dir}" \
+    MOCK_GIT_VERIFY_COMMIT_OK=1 \
     NET_GIT_RETRIES=2 \
     NET_RETRY_DELAY=0 \
     PATH="${bin_dir}:${PATH}" \
         "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" >/dev/null 2>&1
-    assert_eq "2" "$(cat "${fetch_count}")" \
+    assert_eq "2" "$(cat "${state_dir}/fetch_stdin")" \
         "fetch-chrome-tree.sh retries git fetch --stdin once"
-    assert_contains "$(cat "${env_log}")" "fetch|prompt=0|limit=1000|time=30" \
+    assert_contains "$(cat "${env_log}")" "sub=fetch|" \
+        "fetch-chrome-tree.sh invokes git fetch"
+    assert_contains "$(cat "${env_log}")" "prompt=0|limit=1000|time=30|" \
         "fetch-chrome-tree.sh passes low-speed env vars to git fetch"
     if [[ ! -f "${extracted}/google-chrome-130.0.0.1.ebuild" ]]; then
         fail "retried git fetch --stdin did not extract chrome ebuild"
@@ -1114,17 +1000,25 @@ EOF
 
     # 2. fallback_sparse_clone cleans partial mirror_dir before retrying
     clone_partial_chrome_mirror "${origin_dir}" "${mirror_dir}"
-    rm --force "${clone_count}" "${env_log}"
+    rm --force --recursive "${state_dir}" "${env_log}"
     GENTOO_MIRROR_URL="file://${origin_dir}" \
-    GH_MODE="api_fail" \
+    MOCK_GH_FAIL=1 \
+    MOCK_GIT_CLONE_PARTIAL_DIR="${mirror_dir}" \
+    MOCK_GIT_ENV_LOG="${env_log}" \
+    MOCK_GIT_ENV_SUBS="clone" \
+    MOCK_GIT_FAIL_ONCE_SUBS="clone" \
+    MOCK_GIT_STATE_DIR="${state_dir}" \
+    MOCK_GIT_VERIFY_COMMIT_OK=1 \
     NET_GH_RETRIES=1 \
     NET_GIT_RETRIES=2 \
     NET_RETRY_DELAY=0 \
     PATH="${bin_dir}:${PATH}" \
         "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" >/dev/null 2>&1
-    assert_eq "2" "$(cat "${clone_count}")" \
+    assert_eq "2" "$(cat "${state_dir}/clone")" \
         "fallback_sparse_clone retries after cleaning partial mirror dir"
-    assert_contains "$(cat "${env_log}")" "clone|prompt=0|limit=1000|time=30" \
+    assert_contains "$(cat "${env_log}")" "sub=clone|" \
+        "fallback_sparse_clone invokes git clone"
+    assert_contains "$(cat "${env_log}")" "prompt=0|limit=1000|time=30|" \
         "fallback_sparse_clone passes low-speed env vars to git clone"
     if [[ -e "${mirror_dir}/partial.tmp" ]]; then
         fail "fallback_sparse_clone left partial file from failed attempt"
@@ -1148,84 +1042,33 @@ import sys
 import yaml
 
 path = Path(sys.argv[1])
-data = yaml.safe_load(path.read_text(encoding="utf-8"))
+text = path.read_text(encoding="utf-8")
+assert "refresh_widevine" not in text
+data = yaml.safe_load(text)
 on_block = data.get("on", data.get(True))
-wv_input = on_block["workflow_dispatch"]["inputs"]["refresh_widevine"]
-assert wv_input["type"] == "boolean"
-assert wv_input["required"] is False
-assert wv_input["default"] is False
-wv_desc = wv_input["description"].lower()
-assert "deprecated" in wv_desc and "no-op" in wv_desc
-assert "always" in wv_desc and "libwidevinecdm.so" in wv_input["description"]
-jobs = data["jobs"]
-assert set(jobs.keys()) == {"update", "open-pr"}
-
-update_job = jobs["update"]
-assert update_job["permissions"] == {
-    "contents": "read",
-    "pull-requests": "read",
+assert "workflow_dispatch" in on_block
+dispatch = on_block["workflow_dispatch"]
+assert dispatch is None or "inputs" not in dispatch
+assert on_block["schedule"] == [{"cron": "0 20 * * *"}]
+assert data["concurrency"] == {
+    "group": "update-main-chrome",
+    "cancel-in-progress": False,
 }
-assert update_job["timeout-minutes"] == 20
-assert update_job["outputs"]["has-changes"] == (
-    "${{ steps.check-changes.outputs.has-changes }}"
-)
-u_steps = {s["name"]: s for s in update_job["steps"]}
+assert data["permissions"] == {"contents": "read"}
 
-check_up = u_steps["Check Upstream Chrome Ebuilds"]
-assert check_up["run"].strip() == "./.scripts/check-chrome-upstream.sh"
-
-clone_step = u_steps["Clone gentoo-mirror/gentoo Commit"]
-assert "source ./.scripts/lib-net.sh" in clone_step["run"]
-assert (
-    "rm --force --recursive -- /tmp/gentoo-mirror || return"
-    in clone_step["run"]
-)
-assert "net_git clone" in clone_step["run"]
-assert "net_retry" in clone_step["run"]
-
-fetch_tree = u_steps["Fetch Verified Chrome Tree"]
-assert fetch_tree["run"].strip() == "./.scripts/fetch-chrome-tree.sh"
-
-check_chg = u_steps["Check for Changes"]
-assert check_chg["id"] == "check-changes"
-assert "git status --porcelain -- www-client/google-chrome" in check_chg["run"]
-assert "has-changes=true" in check_chg["run"]
-assert "has-changes=false" in check_chg["run"]
-
-install_step = u_steps["Install Validation Tools"]
-assert (
-    install_step["if"] == "steps.check-changes.outputs.has-changes == 'true'"
-)
-assert install_step["uses"] == "./.github/actions/install-validation-tools"
-
-val_step = u_steps["Validate Changes"]
-assert val_step["if"] == "steps.check-changes.outputs.has-changes == 'true'"
-assert val_step["run"].strip() == "./lint.sh"
-assert "apt-get" not in val_step["run"]
-
-upload_step = u_steps["Upload Updated Package"]
-assert upload_step["if"] == "steps.check-changes.outputs.has-changes == 'true'"
-assert upload_step["uses"] == "actions/upload-artifact@v7"
-
-pr_job = jobs["open-pr"]
-assert pr_job["needs"] == "update"
-assert pr_job["if"] == "needs.update.outputs.has-changes == 'true'"
-assert pr_job["timeout-minutes"] == 10
-assert pr_job["permissions"] == {
+jobs = data["jobs"]
+assert list(jobs.keys()) == ["update-chrome"]
+chrome_job = jobs["update-chrome"]
+assert chrome_job["uses"] == "./.github/workflows/reusable-package-update.yml"
+assert chrome_job["permissions"] == {
     "contents": "write",
     "pull-requests": "write",
 }
-p_steps = {s["name"]: s for s in pr_job["steps"]}
-assert p_steps["Checkout Repository"]["uses"] == "actions/checkout@v7"
-assert p_steps["Download Updated Package"]["uses"] == (
-    "actions/download-artifact@v8"
-)
-restore_run = p_steps["Restore Updated Package"]["run"]
-assert "-type l" in restore_run
-assert "Artifact directory is empty" in restore_run
-pr_run = p_steps["Open Pull Request"]["run"]
-assert "./.scripts/github-pr.sh" in pr_run
-assert "www-client/google-chrome: update from gentoo-mirror" in pr_run
+assert chrome_job["with"] == {
+    "commit-message": "www-client/google-chrome: update from gentoo-mirror",
+    "script": "./.scripts/sync-chrome.sh",
+    "target": "www-client/google-chrome",
+}
 EOF
 }
 
@@ -1389,55 +1232,28 @@ test_fetch_chrome_tree_sparse_checkout_retry() {
     local origin_dir="${work}/origin.git"
     local mirror_dir="${work}/gentoo-mirror"
     local bin_dir="${work}/bin"
-    local sparse_count="${work}/sparse-count"
-    local checkout_count="${work}/checkout-count"
+    local state_dir="${work}/git-state"
     local extracted="${mirror_dir}/www-client/google-chrome"
     local rc=0
 
     setup_fetch_chrome_tree_work "${work}"
 
-    cat << EOF > "${bin_dir}/git"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ "\${1:-}" == "verify-commit" ]]; then
-    exit 0
-fi
-if [[ "\${1:-}" == "sparse-checkout" ]]; then
-    count=0
-    if [[ -f "${sparse_count}" ]]; then
-        count="\$(cat "${sparse_count}")"
-    fi
-    count=\$(( count + 1 ))
-    printf '%s\n' "\${count}" > "${sparse_count}"
-    if [[ "\${MOCK_SPARSE_FAIL:-0}" == "1" ]] || (( count == 1 )); then
-        exit 128
-    fi
-fi
-if [[ "\${1:-}" == "checkout" ]]; then
-    count=0
-    if [[ -f "${checkout_count}" ]]; then
-        count="\$(cat "${checkout_count}")"
-    fi
-    count=\$(( count + 1 ))
-    printf '%s\n' "\${count}" > "${checkout_count}"
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${bin_dir}/git"
-
     # 1. Transient sparse-checkout failure skips checkout and retries
     clone_partial_chrome_mirror "${origin_dir}" "${mirror_dir}"
-    rm --force "${sparse_count}" "${checkout_count}"
+    rm --force --recursive "${state_dir}"
     GENTOO_MIRROR_URL="file://${origin_dir}" \
-    GH_MODE="api_fail" \
+    MOCK_GH_FAIL=1 \
+    MOCK_GIT_FAIL_ONCE_SUBS="sparse-checkout" \
+    MOCK_GIT_STATE_DIR="${state_dir}" \
+    MOCK_GIT_VERIFY_COMMIT_OK=1 \
     NET_GH_RETRIES=1 \
     NET_GIT_RETRIES=2 \
     NET_RETRY_DELAY=0 \
     PATH="${bin_dir}:${PATH}" \
         "${SCRIPT_DIR}/fetch-chrome-tree.sh" "${mirror_dir}" >/dev/null 2>&1
-    assert_eq "2" "$(cat "${sparse_count}")" \
+    assert_eq "2" "$(cat "${state_dir}/sparse-checkout")" \
         "sparse-checkout failure triggers retry"
-    assert_eq "1" "$(cat "${checkout_count}")" \
+    assert_eq "1" "$(cat "${state_dir}/checkout")" \
         "failed sparse-checkout stops before net_git checkout"
     if [[ ! -f "${extracted}/google-chrome-130.0.0.1.ebuild" ]]; then
         fail "retried sparse-checkout did not extract chrome ebuild"
@@ -1445,11 +1261,13 @@ EOF
 
     # 2. Persistent sparse-checkout failure exits non-zero without checkout
     clone_partial_chrome_mirror "${origin_dir}" "${mirror_dir}"
-    rm --force "${sparse_count}" "${checkout_count}"
+    rm --force --recursive "${state_dir}"
     rc=0
     GENTOO_MIRROR_URL="file://${origin_dir}" \
-    GH_MODE="api_fail" \
-    MOCK_SPARSE_FAIL=1 \
+    MOCK_GH_FAIL=1 \
+    MOCK_GIT_FAIL_SUBS="sparse-checkout" \
+    MOCK_GIT_STATE_DIR="${state_dir}" \
+    MOCK_GIT_VERIFY_COMMIT_OK=1 \
     NET_GH_RETRIES=1 \
     NET_GIT_RETRIES=2 \
     NET_RETRY_DELAY=0 \
@@ -1458,42 +1276,21 @@ EOF
         >/dev/null 2>&1 || rc="${?}"
     assert_eq "128" "${rc}" \
         "persistent sparse-checkout failure exits non-zero"
-    assert_eq "2" "$(cat "${sparse_count}")" \
+    assert_eq "2" "$(cat "${state_dir}/sparse-checkout")" \
         "persistent sparse-checkout failure retries NET_GIT_RETRIES times"
-    if [[ -f "${checkout_count}" ]]; then
+    if [[ -f "${state_dir}/checkout" ]]; then
         fail "persistent sparse-checkout failure must not run checkout"
     fi
 }
 
 test_update_chrome_workflow_clone_rm_guard() {
-    local workflow="${REPO_ROOT}/.github/workflows/update-chrome.yml"
     local work="${TMP_DIR}/workflow-clone-rm-guard"
     local bin_dir="${work}/bin"
     local rm_count="${work}/rm-count"
     local git_log="${work}/git.log"
-    local clone_script="${work}/clone-step.sh"
-    local py_bin
     local rc=0
 
-    if ! py_bin="$(find_yaml_python)"; then
-        fail "python3 with PyYAML is required for workflow verification"
-    fi
-
     mkdir --parents "${bin_dir}"
-    "${py_bin}" - "${workflow}" "${clone_script}" << 'EOF'
-from pathlib import Path
-import sys
-import yaml
-
-data = yaml.safe_load(Path(sys.argv[1]).read_text(encoding="utf-8"))
-steps = {s["name"]: s for s in data["jobs"]["update"]["steps"]}
-run_body = steps["Clone gentoo-mirror/gentoo Commit"]["run"]
-Path(sys.argv[2]).write_text(
-    "#!/usr/bin/env bash\nset -euo pipefail\n" + run_body,
-    encoding="utf-8",
-)
-EOF
-
     cat << EOF > "${bin_dir}/rm"
 #!/usr/bin/env bash
 set -euo pipefail
@@ -1505,20 +1302,18 @@ count=\$(( count + 1 ))
 printf '%s\n' "\${count}" > "${rm_count}"
 exit 1
 EOF
-    cat << EOF > "${bin_dir}/git"
-#!/usr/bin/env bash
-set -euo pipefail
-printf '%s\n' "\${*}" >> "${git_log}"
-exit 0
-EOF
-    chmod +x "${bin_dir}/rm" "${bin_dir}/git"
+    chmod +x "${bin_dir}/rm"
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
 
     (
-        cd "${REPO_ROOT}"
+        # shellcheck source=.scripts/sync-chrome.sh
+        source "${SCRIPT_DIR}/sync-chrome.sh"
+        MOCK_GIT_LOG="${git_log}" \
+        MOCK_GIT_NO_EXEC=1 \
         NET_GIT_RETRIES=2 \
         NET_RETRY_DELAY=0 \
         PATH="${bin_dir}:${PATH}" \
-            bash "${clone_script}" >/dev/null 2>&1
+            net_retry clone_gentoo_mirror "${work}/mirror" >/dev/null 2>&1
     ) || rc="${?}"
 
     assert_eq "1" "${rc}" \
@@ -1528,6 +1323,89 @@ EOF
     if [[ -f "${git_log}" ]]; then
         fail "clone_gentoo_mirror must not invoke net_git clone when rm fails"
     fi
+}
+
+test_sync_chrome_entry_script() {
+    local work="${TMP_DIR}/sync-chrome-entry"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local mirror_dir="${work}/mirror"
+    local log_file="${work}/sync.log"
+    local gpg_home="${work}/gnupg"
+
+    mkdir --parents \
+        "${repo_dir}/.github/keys" \
+        "${repo_dir}/.scripts" \
+        "${repo_dir}/www-client/google-chrome" \
+        "${bin_dir}"
+    cp "${SCRIPT_DIR}/lib-net.sh" \
+        "${SCRIPT_DIR}/sync-chrome.sh" \
+        "${repo_dir}/.scripts/"
+    printf 'fake-key\n' > "${repo_dir}/.github/keys/gentoo-release.asc"
+
+    cat << EOF > "${repo_dir}/.scripts/check-chrome-upstream.sh"
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'check\n' >> "${log_file}"
+printf 'should_update=%s\n' "\${MOCK_SHOULD_UPDATE:-false}" \
+    >> "\${GITHUB_OUTPUT}"
+EOF
+    cat << EOF > "${repo_dir}/.scripts/fetch-chrome-tree.sh"
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'fetch:%s\n' "\${1}" >> "${log_file}"
+EOF
+    cat << EOF > "${repo_dir}/.scripts/update-chrome.sh"
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'update:%s|%s\n' "\${1}" "\${2}" >> "${log_file}"
+EOF
+    cat << EOF > "${bin_dir}/gpg"
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'gpg:%s\n' "\${*}" >> "${log_file}"
+EOF
+    chmod +x \
+        "${repo_dir}/.scripts/check-chrome-upstream.sh" \
+        "${repo_dir}/.scripts/fetch-chrome-tree.sh" \
+        "${repo_dir}/.scripts/update-chrome.sh" \
+        "${bin_dir}/gpg"
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
+
+    # 1. Skips clone/verify/fetch/update when check-chrome-upstream emits false
+    : > "${log_file}"
+    CHROME_MIRROR_DIR="${mirror_dir}" \
+    GNUPGHOME="${gpg_home}" \
+    MOCK_GIT_LOG="${log_file}" \
+    MOCK_GIT_NO_EXEC=1 \
+    MOCK_SHOULD_UPDATE="false" \
+    PATH="${bin_dir}:${PATH}" \
+        "${repo_dir}/.scripts/sync-chrome.sh"
+    assert_eq "check" "$(cat "${log_file}")" \
+        "sync-chrome.sh exits early when should_update=false"
+
+    # 2. Runs full pipeline when check-chrome-upstream emits true
+    : > "${log_file}"
+    CHROME_MIRROR_DIR="${mirror_dir}" \
+    GNUPGHOME="${gpg_home}" \
+    MOCK_GIT_LOG="${log_file}" \
+    MOCK_GIT_NO_EXEC=1 \
+    MOCK_SHOULD_UPDATE="true" \
+    PATH="${bin_dir}:${PATH}" \
+        "${repo_dir}/.scripts/sync-chrome.sh"
+    local log_text
+    log_text="$(cat "${log_file}")"
+    assert_contains "${log_text}" "gpg:--import " \
+        "sync-chrome.sh imports Gentoo PGP key"
+    assert_contains "${log_text}" "clone --depth=1 --filter=tree:0" \
+        "sync-chrome.sh clones gentoo-mirror/gentoo"
+    assert_contains "${log_text}" "-C ${mirror_dir} verify-commit HEAD" \
+        "sync-chrome.sh verifies commit PGP signature"
+    assert_contains "${log_text}" "fetch:${mirror_dir}" \
+        "sync-chrome.sh invokes fetch-chrome-tree.sh"
+    assert_contains "${log_text}" \
+        "update:${mirror_dir}/www-client/google-chrome|" \
+        "sync-chrome.sh invokes update-chrome.sh"
 }
 
 test_chrome_source_guard_and_deb_filename
@@ -1549,4 +1427,5 @@ test_fetch_chrome_tree_retries_and_cleanup
 test_fetch_chrome_tree_sparse_checkout_retry
 test_update_chrome_workflow
 test_update_chrome_workflow_clone_rm_guard
+test_sync_chrome_entry_script
 echo "All update-chrome tests passed."
