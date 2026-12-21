@@ -202,6 +202,8 @@ run_offline_tests() {
         jobs="${total}"
     fi
 
+    # Schedule largest test scripts first using file size as a runtime proxy
+    # to cut tail latency; logs are replayed below in LC_ALL=C order.
     local -a schedule_indices=()
     local idx
     local size
@@ -269,6 +271,10 @@ Run offline lint, syntax, Manifest, and test suites for automatic-journey.
 
 Options:
   --help, -h  Show this help message and exit
+
+Environment:
+  LINT_JOBS  Positive integer worker limit for offline test suites
+             (default: nproc or 1)
 
 Exit codes:
   0  All checks passed
