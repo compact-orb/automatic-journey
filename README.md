@@ -178,6 +178,8 @@ script on pull requests and pushes to `main`, installing missing tools via
 - Offline unit test suites (`tests/test-*.sh`), auto-discovered and run in
   parallel across up to `LINT_JOBS` workers (defaulting to `nproc`) with
   deterministic `LC_ALL=C` sorted output:
+  - `tests/test-amneziawg-modules-ebuild.sh`: `net-vpn/amneziawg-modules`
+    ebuild hook tests.
   - `tests/test-apparmor-d-ebuild.sh`: `sec-policy/apparmor-d` ebuild hook
     tests.
   - `tests/test-check-chrome-upstream.sh`: `.scripts/check-chrome-upstream.sh`.
