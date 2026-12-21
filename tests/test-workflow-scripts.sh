@@ -290,6 +290,20 @@ test_cli_usage_and_errors() {
     help_out="$(run_under_ci_bash "${WORKFLOW_SCRIPT}" --help)"
     assert_contains "${help_out}" "Usage: reusable-package-update.sh" \
         "reusable-package-update.sh --help prints usage"
+    assert_contains "${help_out}" "Options:" \
+        "reusable-package-update.sh --help includes Options section"
+    assert_contains "${help_out}" "Environment:" \
+        "reusable-package-update.sh --help includes Environment section"
+    assert_contains "${help_out}" "Run SCRIPT for TARGET" \
+        "reusable-package-update.sh --help documents TARGET for run-update"
+    assert_contains "${help_out}" "GITHUB_EVENT_NAME=schedule" \
+        "reusable-package-update.sh --help notes schedule PR_BRANCH export"
+    assert_contains "${help_out}" "ARTIFACT_DIR" \
+        "reusable-package-update.sh --help documents ARTIFACT_DIR"
+    assert_contains "${help_out}" "COMMIT_MESSAGE" \
+        "reusable-package-update.sh --help documents COMMIT_MESSAGE"
+    assert_contains "${help_out}" "GITHUB_OUTPUT" \
+        "reusable-package-update.sh --help documents GITHUB_OUTPUT"
 
     local err_out=""
     local rc=0
@@ -340,6 +354,52 @@ EOF
 printf '%s\n' "$*" >> "${SUDO_LOG}"
 EOF
     chmod +x "${bin_missing}/python3" "${bin_missing}/sudo"
+
+    local flag
+    local help_out=""
+    for flag in --help -h; do
+        help_out="$(
+            SUDO_LOG="${sudo_log}" PATH="${bin_missing}" \
+                run_under_ci_bash "${INSTALL_SCRIPT}" "${flag}"
+        )"
+        assert_contains "${help_out}" "Usage: install-validation-tools.sh" \
+            "install-validation-tools.sh ${flag} prints usage"
+        assert_contains "${help_out}" "Options:" \
+            "install-validation-tools.sh ${flag} prints Options section"
+        if [[ -f "${sudo_log}" ]]; then
+            fail "install-validation-tools.sh ${flag} ran sudo"
+        fi
+    done
+
+    local err_out=""
+    local rc=0
+    err_out="$(
+        SUDO_LOG="${sudo_log}" PATH="${bin_missing}" \
+            run_under_ci_bash "${INSTALL_SCRIPT}" --unknown 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "install-validation-tools.sh rejects unknown arg"
+    assert_contains "${err_out}" "Error: Unknown argument: --unknown" \
+        "install-validation-tools.sh reports unknown arg"
+    assert_contains "${err_out}" "Usage: install-validation-tools.sh" \
+        "install-validation-tools.sh prints usage on unknown arg"
+    if [[ -f "${sudo_log}" ]]; then
+        fail "install-validation-tools.sh --unknown ran sudo"
+    fi
+
+    err_out=""
+    rc=0
+    err_out="$(
+        SUDO_LOG="${sudo_log}" PATH="${bin_missing}" \
+            run_under_ci_bash "${INSTALL_SCRIPT}" --help --extra 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "install-validation-tools.sh rejects extra args"
+    assert_contains "${err_out}" "Error: Unexpected argument: --extra" \
+        "install-validation-tools.sh reports unexpected extra arg"
+    assert_contains "${err_out}" "Usage: install-validation-tools.sh" \
+        "install-validation-tools.sh prints usage on extra arg"
+    if [[ -f "${sudo_log}" ]]; then
+        fail "install-validation-tools.sh --help --extra ran sudo"
+    fi
 
     SUDO_LOG="${sudo_log}" PATH="${bin_missing}" \
         run_under_ci_bash "${INSTALL_SCRIPT}"

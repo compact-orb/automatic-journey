@@ -29,6 +29,12 @@ Options:
 
 Arguments:
   tag_or_version  Upstream tag or version (default: latest v* tag)
+
+Environment:
+  GH_TOKEN           GitHub token for HTTPS Git fetch and gh CLI auth
+  GITHUB_REPOSITORY  Target owner/repo for PR checks (fallback: gh repo view)
+  GITHUB_SERVER_URL  GitHub server base URL (default: https://github.com)
+  PR_BRANCH          Open PR branch to check for already-updated ebuilds
 EOF
 }
 

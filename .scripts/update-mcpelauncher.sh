@@ -27,6 +27,12 @@ Options:
 Arguments:
   target  all, mcpelauncher, or mcpelauncher-ui-qt (default: all)
   tag     Specific upstream qt6 tag (default: latest v*-qt6 tag)
+
+Environment:
+  GH_TOKEN           GitHub token for HTTPS Git fetch and gh CLI auth
+  GITHUB_REPOSITORY  Target owner/repo for PR checks (fallback: gh repo view)
+  GITHUB_SERVER_URL  GitHub server base URL (default: https://github.com)
+  PR_BRANCH          Open PR branch to check for already-updated ebuilds
 EOF
 }
 
