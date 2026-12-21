@@ -102,7 +102,7 @@ jobs:
 
       - name: Upload Updated Package
         if: steps.check-changes.outputs.has-changes == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           if-no-files-found: error
           name: ${{ steps.target.outputs.artifact-name }}
@@ -126,7 +126,7 @@ jobs:
           persist-credentials: false
 
       - name: Download Updated Package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ${{ needs.update.outputs.artifact-name }}
           path: ${{ runner.temp }}/package-artifact
