@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check whether upstream Gentoo google-chrome ebuilds changed.
+# Check whether upstream Gentoo google-chrome ebuilds or Widevine changed.
 
 set -euo pipefail
 
@@ -16,13 +16,17 @@ usage() {
     cat << 'EOF'
 Usage: check-chrome-upstream.sh [options]
 
-Check whether upstream Gentoo google-chrome ebuilds differ from the local
-overlay or the open auto-update/google-chrome PR branch, and emit
-should_update=true|false to GITHUB_OUTPUT (or stdout if unset).
-Upstream API checks run only when GITHUB_EVENT_NAME=schedule.
+Check whether upstream Gentoo google-chrome ebuilds or Widevine checksums
+differ from the local overlay or the open auto-update/google-chrome PR
+branch, and emit should_update=true|false to GITHUB_OUTPUT (or stdout if
+unset). Upstream API checks run only when GITHUB_EVENT_NAME=schedule.
 
 Options:
   --help, -h  Show this help message
+
+Environment:
+  WIDEVINE_URL  Widevine binary URL to verify against Manifest
+                (default: DEFAULT_WV_URL in .scripts/ebuild-common.sh)
 EOF
 }
 

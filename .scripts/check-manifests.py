@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Validate Gentoo Manifest files under a repository root."""
 
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -12,10 +13,24 @@ LINE_RE = re.compile(
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) > 2:
-        sys.exit("ERROR: Usage: check-manifests.py [root_dir]")
+    parser = argparse.ArgumentParser(
+        prog="check-manifests.py",
+        description="Validate Gentoo Manifest files under a repository root.",
+    )
+    parser.add_argument(
+        "root_dir",
+        nargs="?",
+        default=".",
+        help="Repository root directory to scan (default: .)",
+    )
+    args = parser.parse_args(argv[1:])
 
-    root = Path(argv[1]) if len(argv) == 2 else Path(".")
+    root = Path(args.root_dir)
+    if not root.exists():
+        sys.exit(f"ERROR: Root directory does not exist: {root}")
+    if not root.is_dir():
+        sys.exit(f"ERROR: Root path is not a directory: {root}")
+
     manifests = sorted(
         p for p in root.rglob("Manifest")
         if ".git" not in p.parts

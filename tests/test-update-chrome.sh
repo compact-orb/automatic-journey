@@ -439,6 +439,10 @@ test_chrome_helper_help_and_missing_mirror_dir() {
     check_help="$("${SCRIPT_DIR}/check-chrome-upstream.sh" --help)"
     assert_contains "${check_help}" "GITHUB_EVENT_NAME=schedule" \
         "check-chrome-upstream.sh --help documents schedule gate"
+    assert_contains "${check_help}" "Widevine" \
+        "check-chrome-upstream.sh --help documents Widevine check"
+    assert_contains "${check_help}" "WIDEVINE_URL" \
+        "check-chrome-upstream.sh --help documents WIDEVINE_URL"
 
     fetch_help="$("${SCRIPT_DIR}/fetch-chrome-tree.sh" --help)"
     assert_contains "${fetch_help}" "GENTOO_MIRROR_URL" \

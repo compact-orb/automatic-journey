@@ -364,6 +364,65 @@ EOF
         "find_yaml_python prints clear error when PyYAML is absent"
 }
 
+test_validator_cli_and_errors() {
+    local py_bin
+    py_bin="$(find_yaml_python)"
+    local missing_dir="${TMP_DIR}/does-not-exist"
+    local regular_file="${TMP_DIR}/not-a-dir"
+    printf 'plain file\n' > "${regular_file}"
+
+    local help_out
+    help_out="$(python3 "${MANIFEST_CHECK}" --help)"
+    assert_contains "${help_out}" "usage: check-manifests.py" \
+        "check-manifests.py --help prints usage"
+    assert_contains "${help_out}" "root_dir" \
+        "check-manifests.py --help documents root_dir"
+
+    help_out="$(python3 "${MANIFEST_CHECK}" -h)"
+    assert_contains "${help_out}" "usage: check-manifests.py" \
+        "check-manifests.py -h prints usage"
+
+    assert_manifest_check_fails "${missing_dir}" \
+        "ERROR: Root directory does not exist:" \
+        "check-manifests.py rejects non-existent root_dir"
+    assert_manifest_check_fails "${regular_file}" \
+        "ERROR: Root path is not a directory:" \
+        "check-manifests.py rejects regular file root_dir"
+
+    help_out="$("${py_bin}" -S "${WORKFLOW_CHECK}" --help)"
+    assert_contains "${help_out}" "usage: check-workflow-yaml.py" \
+        "check-workflow-yaml.py --help prints usage without PyYAML"
+    assert_contains "${help_out}" "root_dir" \
+        "check-workflow-yaml.py --help documents root_dir"
+
+    help_out="$("${py_bin}" -S "${WORKFLOW_CHECK}" -h)"
+    assert_contains "${help_out}" "usage: check-workflow-yaml.py" \
+        "check-workflow-yaml.py -h prints usage without PyYAML"
+
+    assert_workflow_check_fails "${py_bin}" "${missing_dir}" \
+        "ERROR: Root directory does not exist:" \
+        "check-workflow-yaml.py rejects non-existent root_dir"
+    assert_workflow_check_fails "${py_bin}" "${regular_file}" \
+        "ERROR: Root path is not a directory:" \
+        "check-workflow-yaml.py rejects regular file root_dir"
+
+    local no_yaml_root="${TMP_DIR}/wf-no-yaml"
+    mkdir --parents "${no_yaml_root}/.github/workflows"
+    local no_yaml_out=""
+    local no_yaml_rc=0
+    no_yaml_out="$(
+        "${py_bin}" -S "${WORKFLOW_CHECK}" "${no_yaml_root}" 2>&1
+    )" || no_yaml_rc="${?}"
+    if (( no_yaml_rc == 0 )); then
+        fail "check-workflow-yaml.py without PyYAML should fail"
+    fi
+    assert_contains "${no_yaml_out}" \
+        "ERROR: PyYAML (python3-yaml) is required" \
+        "check-workflow-yaml.py prints clean error without PyYAML"
+    assert_not_contains "${no_yaml_out}" "Traceback" \
+        "check-workflow-yaml.py omits traceback without PyYAML"
+}
+
 assert_lint_cli_help() {
     local flag="${1}"
     local stdout_file="${TMP_DIR}/lint-help.out"
@@ -414,6 +473,7 @@ test_workflow_validator_valid_and_empty
 test_workflow_validator_concurrency_rules
 test_workflow_validator_timeout_and_apt_rules
 test_manifest_validator
+test_validator_cli_and_errors
 test_find_yaml_python
 test_lint_cli_flags
 echo "All lint tests passed."
