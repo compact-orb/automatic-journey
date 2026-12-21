@@ -641,6 +641,136 @@ test_pr_branch_open_pr_states() {
     assert_eq "1" "${rc}" "missing repo context returns 1"
     assert_contains "${err_output}" "Warning:" \
         "missing repo context logs warning"
+
+    # 6. _pr_branch_resolve_repo preserves stderr; has_open_pr suppresses it
+    rc=0
+    err_output="$(
+        env --unset=GITHUB_REPOSITORY \
+            MOCK_GH_REPO_ERR="gh: authentication required" \
+            MOCK_GH_REPO_FAIL=1 \
+            NET_GH_RETRIES=1 \
+            NET_RETRY_DELAY=0 \
+            PATH="${bin_dir}:${PATH}" \
+            bash -c '
+                source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
+                _pr_branch_resolve_repo "'"${repo_dir}"'"
+            ' 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "_pr_branch_resolve_repo returns 1 on gh failure"
+    assert_contains "${err_output}" "gh: authentication required" \
+        "_pr_branch_resolve_repo preserves gh repo view stderr"
+
+    rc=0
+    err_output="$(
+        env --unset=GITHUB_REPOSITORY \
+            MOCK_GH_REPO_ERR="gh: authentication required" \
+            MOCK_GH_REPO_FAIL=1 \
+            NET_GH_RETRIES=1 \
+            NET_RETRY_DELAY=0 \
+            PATH="${bin_dir}:${PATH}" \
+            bash -c '
+                source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
+                pr_branch_has_open_pr "'"${repo_dir}"'" "auto-update/pkg"
+            ' 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "repo view failure in has_open_pr returns 1"
+    assert_contains "${err_output}" "Warning:" \
+        "repo view failure in has_open_pr logs warning"
+    assert_not_contains "${err_output}" "gh: authentication required" \
+        "pr_branch_has_open_pr suppresses gh repo view stderr"
+}
+
+test_pr_branch_find_open_pr() {
+    local work="${TMP_DIR}/pr-branch-find-open-pr"
+    local bin_dir="${work}/bin"
+    local gh_log="${work}/gh.log"
+    local pr_out=""
+    local err_output=""
+    local expected_args=""
+    local rc=0
+
+    install_mock_gh_pr_list "${bin_dir}"
+
+    # shellcheck source=.scripts/lib-pr-branch.sh
+    source "${SCRIPT_DIR}/lib-pr-branch.sh"
+
+    # 1. Returns PR number and normalizes prefixed head and base branches
+    : > "${gh_log}"
+    pr_out="$(
+        GH_LOG="${gh_log}" \
+        MOCK_GH_PR_OUT="91" \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_find_open_pr \
+                "compact-orb/automatic-journey" \
+                "refs/heads/auto-update/pkg" \
+                "origin/release"
+    )"
+    assert_eq "91" "${pr_out}" \
+        "pr_branch_find_open_pr returns open PR number"
+    expected_args="pr list --base release --head auto-update/pkg "
+    expected_args+="--jq .[0].number // empty --json number --limit 1 "
+    expected_args+="--repo compact-orb/automatic-journey --state open"
+    assert_eq "${expected_args}" "$(cat "${gh_log}")" \
+        "pr_branch_find_open_pr normalizes branches and passes --limit 1"
+
+    # 2. Returns empty stdout and exit 0 when no open PR exists
+    pr_out="$(
+        MOCK_GH_PR_OUT="" \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_find_open_pr \
+                "compact-orb/automatic-journey" \
+                "auto-update/pkg" \
+                "main"
+    )"
+    assert_eq "" "${pr_out}" \
+        "pr_branch_find_open_pr returns empty string when no PR is open"
+
+    # 3. Propagates API error exit status and stderr (fail closed)
+    rc=0
+    err_output="$(
+        MOCK_GH_PR_ERR="HTTP 500: Internal Server Error" \
+        MOCK_GH_PR_FAIL=1 \
+        NET_GH_RETRIES=1 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_find_open_pr \
+                "compact-orb/automatic-journey" \
+                "auto-update/pkg" \
+                "main" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "pr_branch_find_open_pr fails closed on gh error"
+    assert_contains "${err_output}" "HTTP 500: Internal Server Error" \
+        "pr_branch_find_open_pr preserves gh stderr"
+
+    # 4. Rejects empty or prefix-only inputs without invoking gh
+    rm --force "${gh_log}"
+    rc=0
+    GH_LOG="${gh_log}" \
+    PATH="${bin_dir}:${PATH}" \
+        pr_branch_find_open_pr "" "auto-update/pkg" "main" || rc="${?}"
+    assert_eq "1" "${rc}" "pr_branch_find_open_pr rejects empty repo"
+
+    rc=0
+    GH_LOG="${gh_log}" \
+    PATH="${bin_dir}:${PATH}" \
+        pr_branch_find_open_pr \
+            "compact-orb/automatic-journey" "refs/heads/" "main" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "pr_branch_find_open_pr rejects prefix-only head branch"
+
+    rc=0
+    GH_LOG="${gh_log}" \
+    PATH="${bin_dir}:${PATH}" \
+        pr_branch_find_open_pr \
+            "compact-orb/automatic-journey" "auto-update/pkg" "origin/" ||
+        rc="${?}"
+    assert_eq "1" "${rc}" \
+        "pr_branch_find_open_pr rejects prefix-only base branch"
+
+    if [[ -f "${gh_log}" ]]; then
+        fail "pr_branch_find_open_pr must not invoke gh on empty inputs"
+    fi
 }
 
 test_pr_branch_gh_retries_and_timeout() {
@@ -1565,6 +1695,7 @@ test_pr_branch_list_and_match
 test_pr_branch_fetch_auth_and_fail_open
 test_pr_branch_fetch_retries_and_missing_ref
 test_pr_branch_open_pr_states
+test_pr_branch_find_open_pr
 test_pr_branch_gh_retries_and_timeout
 test_pr_branch_skip_download_updaters
 test_pr_branch_orphaned_and_api_fail_download_updaters

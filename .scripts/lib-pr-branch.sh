@@ -74,13 +74,15 @@ _pr_branch_resolve_repo() {
 }
 
 pr_branch_find_open_pr() {
-    local repo="${1}"
-    local raw_branch="${2}"
-    local base_branch="${3:-${GITHUB_REF_NAME:-main}}"
+    local repo="${1:-}"
+    local raw_branch="${2:-}"
+    local raw_base="${3:-${GITHUB_REF_NAME:-main}}"
     local pr_branch
+    local base_branch
 
     pr_branch="$(_pr_branch_normalize "${raw_branch}")"
-    if [[ -z "${repo}" || -z "${pr_branch}" ]]; then
+    base_branch="$(_pr_branch_normalize "${raw_base}")"
+    if [[ -z "${repo}" || -z "${pr_branch}" || -z "${base_branch}" ]]; then
         return 1
     fi
 
@@ -117,7 +119,7 @@ pr_branch_has_open_pr() {
         return 1
     fi
 
-    if ! repo="$(_pr_branch_resolve_repo "${repo_root}")"; then
+    if ! repo="$(_pr_branch_resolve_repo "${repo_root}" 2>/dev/null)"; then
         printf 'Warning: repository context unavailable for %s; ' \
             "${pr_branch}" >&2
         printf 'falling back to main-only check.\n' >&2

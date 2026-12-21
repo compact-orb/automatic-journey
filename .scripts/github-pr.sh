@@ -76,8 +76,17 @@ while (( ${#} > 0 )); do
     esac
 done
 
+PR_BRANCH="$(_pr_branch_normalize "${PR_BRANCH}")"
+BASE_BRANCH="$(_pr_branch_normalize "${BASE_BRANCH}")"
+
 if [[ -z "${PR_BRANCH}" || -z "${COMMIT_MSG}" || -z "${TARGET_DIR}" ]]; then
     printf 'Error: --branch, --message, and --target are required.\n' >&2
+    usage >&2
+    exit 1
+fi
+
+if [[ -z "${BASE_BRANCH}" ]]; then
+    printf 'Error: --base must specify a non-empty branch name.\n' >&2
     usage >&2
     exit 1
 fi
@@ -114,8 +123,7 @@ GIT_INDEX_FILE="${tmp_index}" git read-tree "${BASE_OID}"
 GIT_INDEX_FILE="${tmp_index}" git add --all -- "${TARGET_DIR}"
 TREE_OID="$(GIT_INDEX_FILE="${tmp_index}" git write-tree)"
 
-normalized_branch="$(_pr_branch_normalize "${PR_BRANCH}")"
-remote_ref="refs/remotes/origin/${normalized_branch}"
+remote_ref="refs/remotes/origin/${PR_BRANCH}"
 remote_branch_exists=0
 pr_branch_fetch --no-blob-filter --no-open-pr-check --strict "." "${PR_BRANCH}"
 if [[ "${PR_BRANCH_FETCH_STATUS:-}" == "fetched" ]]; then
