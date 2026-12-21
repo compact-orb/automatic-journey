@@ -80,6 +80,7 @@ run_pkg_postinst() {
         set +e
         export PATH="${work}/bin"
         export PV="0.2.0" P="glowing-computing-machine-0.2.0"
+        export PYTHON_DEPS=""
         export ROOT="${root_val}"
         export EROOT="${eroot_val}"
         inherit() { :; }
@@ -262,6 +263,141 @@ test_postinst_non_booted_systemd_skips_systemd_reloads() {
         "non-booted systemd emits no warnings"
 }
 
+run_pkg_setup() {
+    local work="${1}"
+    local use_test="${2}"
+
+    (
+        set +e
+        export PV="0.2.0" P="glowing-computing-machine-0.2.0"
+        export PYTHON_DEPS=""
+        inherit() { :; }
+        use() { [[ "${1}" == "test" && "${use_test}" == "1" ]]; }
+        python-any-r1_pkg_setup() {
+            printf 'python-any-r1_pkg_setup\n' >> "${work}/calls.log"
+        }
+        # shellcheck disable=SC1090
+        source "${EBUILD}"
+        pkg_setup
+    )
+}
+
+test_python_any_r1_metadata_and_bdepend() {
+    local out rc=0
+
+    out="$(
+        set +e
+        export PV="0.2.0" P="glowing-computing-machine-0.2.0"
+        export PYTHON_DEPS="|| ( dev-lang/python:3.13[sqlite] )"
+        inherit() {
+            printf 'INHERIT:%s\n' "${*}"
+            # shellcheck disable=SC2154
+            printf 'PYTHON_COMPAT_COUNT:%d\n' "${#PYTHON_COMPAT[@]}"
+            printf 'PYTHON_REQ_USE:%s\n' "${PYTHON_REQ_USE-}"
+        }
+        # shellcheck disable=SC1090
+        source "${EBUILD}"
+        printf 'BDEPEND:%s\n' "${BDEPEND-}"
+    )" || rc="${?}"
+
+    assert_eq "0" "${rc}" "sourcing ebuild succeeds"
+    assert_contains "${out}" "INHERIT:python-any-r1 systemd toolchain-funcs" \
+        "inherits python-any-r1 alongside systemd and toolchain-funcs"
+    assert_not_contains "${out}" "PYTHON_COMPAT_COUNT:0" \
+        "sets PYTHON_COMPAT before inherit"
+    assert_contains "${out}" "PYTHON_REQ_USE:sqlite" \
+        "sets PYTHON_REQ_USE=sqlite before inherit"
+    assert_contains "${out}" "|| ( dev-lang/python:3.13[sqlite] )" \
+        "BDEPEND includes PYTHON_DEPS"
+    assert_contains "${out}" "app-misc/jq" \
+        "BDEPEND includes app-misc/jq"
+    assert_contains "${out}" "dev-libs/openssl" \
+        "BDEPEND includes dev-libs/openssl"
+    assert_contains "${out}" "net-misc/curl[ssl]" \
+        "BDEPEND includes net-misc/curl[ssl]"
+    assert_contains "${out}" "net-vpn/wireguard-tools" \
+        "BDEPEND includes net-vpn/wireguard-tools"
+}
+
+test_pkg_setup_use_test_enabled() {
+    local work="${TMP_DIR}/pkg-setup-test-on"
+    local calls rc=0
+
+    mkdir --parents "${work}"
+    run_pkg_setup "${work}" "1" || rc="${?}"
+    calls="$(cat "${work}/calls.log")"
+
+    assert_eq "0" "${rc}" "pkg_setup exits 0 when USE=test"
+    assert_contains "${calls}" "python-any-r1_pkg_setup" \
+        "pkg_setup runs python-any-r1_pkg_setup when USE=test"
+}
+
+test_pkg_setup_use_test_disabled() {
+    local work="${TMP_DIR}/pkg-setup-test-off"
+    local rc=0
+
+    mkdir --parents "${work}"
+    run_pkg_setup "${work}" "0" || rc="${?}"
+
+    assert_eq "0" "${rc}" "pkg_setup exits 0 when USE=-test"
+    if [[ -e "${work}/calls.log" ]]; then
+        fail "pkg_setup should skip python-any-r1_pkg_setup when USE=-test"
+    fi
+}
+
+test_src_test_uses_epython() {
+    local work="${TMP_DIR}/src-test-epython"
+    local script calls rc=0
+
+    mkdir --parents "${work}/bin" "${work}/tests"
+    for script in lint.sh unit_hashed_cidr.sh \
+        test_windscribe_api.sh test_p2p_control.sh; do
+        cat << EOF > "${work}/tests/${script}"
+#!${BASH}
+printf 'script %s\n' "${script}" >> "${work}/calls.log"
+exit 0
+EOF
+        chmod +x "${work}/tests/${script}"
+    done
+
+    cat << EOF > "${work}/bin/python3.13"
+#!${BASH}
+printf 'epython %s\n' "\${*}" >> "${work}/calls.log"
+exit 0
+EOF
+    chmod +x "${work}/bin/python3.13"
+
+    cat << EOF > "${work}/bin/python3"
+#!${BASH}
+printf 'raw-python3 %s\n' "\${*}" >> "${work}/calls.log"
+exit 1
+EOF
+    chmod +x "${work}/bin/python3"
+
+    (
+        set +e
+        cd "${work}" || exit 1
+        export PATH="${work}/bin"
+        export PV="0.2.0" P="glowing-computing-machine-0.2.0"
+        export PYTHON_DEPS="" EPYTHON="python3.13"
+        inherit() { :; }
+        tc-getCXX() { printf 'c++\n'; }
+        emake() { printf 'emake %s\n' "${*}" >> "${work}/calls.log"; }
+        die() { printf 'DIE:%s\n' "${*}" >&2; exit 42; }
+        # shellcheck disable=SC1090
+        source "${EBUILD}"
+        src_test
+    ) || rc="${?}"
+    calls="$(cat "${work}/calls.log")"
+
+    assert_eq "0" "${rc}" "src_test exits 0 with EPYTHON stub"
+    assert_contains "${calls}" \
+        "epython -m unittest tests/test_control_server.py -v" \
+        "src_test invokes EPYTHON for unittest"
+    assert_not_contains "${calls}" "raw-python3" \
+        "src_test does not invoke raw python3"
+}
+
 test_postinst_reloads_succeed
 test_postinst_sysctl_failure_warns
 test_postinst_nmcli_failure_warns
@@ -270,4 +406,8 @@ test_postinst_non_empty_root_skips_reloads
 test_postinst_missing_binaries_skip_quietly
 test_postinst_inactive_networkmanager_skips_nmcli
 test_postinst_non_booted_systemd_skips_systemd_reloads
+test_python_any_r1_metadata_and_bdepend
+test_pkg_setup_use_test_enabled
+test_pkg_setup_use_test_disabled
+test_src_test_uses_epython
 echo "All glowing-computing-machine ebuild tests passed."
