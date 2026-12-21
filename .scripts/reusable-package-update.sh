@@ -11,11 +11,25 @@ Usage: reusable-package-update.sh <subcommand>
 
 Subcommands:
   validate-target   Validate TARGET and emit artifact-name/path outputs
-  run-update        Run SCRIPT with optional SCRIPT_ARG and PR_BRANCH
+  run-update        Run SCRIPT for TARGET (optional SCRIPT_ARG; exports
+                    PR_BRANCH when GITHUB_EVENT_NAME=schedule)
   check-changes     Detect git changes under TARGET and emit has-changes
   restore-artifact  Safely restore ARTIFACT_DIR into TARGET
   open-pr           Determine commit message and invoke github-pr.sh
-  --help, -h        Show this help message
+
+Options:
+  --help, -h  Show this help message
+
+Environment:
+  ARTIFACT_DIR       Package artifact directory (restore-artifact)
+  COMMIT_MESSAGE     Optional commit/PR message override (open-pr)
+  GITHUB_EVENT_NAME  Exports PR_BRANCH=auto-update/<pkg> when set to schedule
+                     (run-update)
+  GITHUB_OUTPUT      File path for workflow outputs (validate-target,
+                     check-changes)
+  SCRIPT             Updater script path to execute (run-update)
+  SCRIPT_ARG         Optional argument passed to SCRIPT (run-update)
+  TARGET             Package directory as category/package (all subcommands)
 EOF
 }
 

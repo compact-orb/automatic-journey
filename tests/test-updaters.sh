@@ -84,6 +84,31 @@ test_scripts_help_flag() {
         assert_not_contains "${out}" "Invalid version format" \
             "${script} --help does not parse --help as version"
     done
+
+    local -a env_updaters=(
+        "update-amneziawg-modules.sh"
+        "update-mcpelauncher.sh"
+        "update-nightcap.sh"
+        "update-windscribe.sh"
+    )
+    for script in "${env_updaters[@]}"; do
+        out="$("${SCRIPT_DIR}/${script}" --help)" ||
+            fail "${script} --help exited non-zero"
+        assert_contains "${out}" "Environment:" \
+            "${script} --help includes Environment section"
+        assert_contains "${out}" "PR_BRANCH" \
+            "${script} --help documents PR_BRANCH"
+        assert_contains "${out}" "GH_TOKEN" \
+            "${script} --help documents GH_TOKEN"
+        assert_contains "${out}" "GITHUB_REPOSITORY" \
+            "${script} --help documents GITHUB_REPOSITORY"
+        assert_contains "${out}" "GITHUB_SERVER_URL" \
+            "${script} --help documents GITHUB_SERVER_URL"
+    done
+
+    out="$("${SCRIPT_DIR}/update-windscribe.sh" --help)"
+    assert_contains "${out}" "Releases API" \
+        "update-windscribe.sh --help notes GH_TOKEN Releases API auth"
 }
 
 test_windscribe_preserves_revision_ebuild() {

@@ -3,7 +3,36 @@
 
 set -euo pipefail
 
+usage() {
+    printf '%s\n' \
+        'Usage: install-validation-tools.sh [options]' \
+        '' \
+        'Install python3-yaml and shellcheck for repository linting.' \
+        '' \
+        'Options:' \
+        '  --help, -h  Show this help message'
+}
+
 main() {
+    while (( ${#} > 0 )); do
+        case "${1}" in
+            -h|--help)
+                if (( ${#} > 1 )); then
+                    echo "Error: Unexpected argument: ${2}" >&2
+                    usage >&2
+                    exit 1
+                fi
+                usage
+                exit 0
+                ;;
+            *)
+                echo "Error: Unknown argument: ${1}" >&2
+                usage >&2
+                exit 1
+                ;;
+        esac
+    done
+
     if ! command -v shellcheck >/dev/null 2>&1 ||
         ! python3 -c 'import yaml' 2>/dev/null; then
         local -a apt_opts=(

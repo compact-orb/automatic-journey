@@ -27,6 +27,12 @@ Options:
 
 Arguments:
   version  Target release version or v-tag (default: latest GitHub release)
+
+Environment:
+  GH_TOKEN           GitHub token for Releases API, Git fetch, and gh CLI auth
+  GITHUB_REPOSITORY  Target owner/repo for PR checks (fallback: gh repo view)
+  GITHUB_SERVER_URL  GitHub server base URL (default: https://github.com)
+  PR_BRANCH          Open PR branch to check for already-updated ebuilds
 EOF
 }
 
