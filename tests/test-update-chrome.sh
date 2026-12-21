@@ -1470,12 +1470,16 @@ test_sync_chrome_entry_script() {
     local mirror_dir="${work}/mirror"
     local log_file="${work}/sync.log"
     local gpg_home="${work}/gnupg"
+    local tmp_out_dir="${work}/tmp"
+    local err_file="${work}/stderr.log"
+    local rc
 
     mkdir --parents \
         "${repo_dir}/.github/keys" \
         "${repo_dir}/.scripts" \
         "${repo_dir}/www-client/google-chrome" \
-        "${bin_dir}"
+        "${bin_dir}" \
+        "${tmp_out_dir}"
     cp "${SCRIPT_DIR}/lib-net.sh" \
         "${SCRIPT_DIR}/sync-chrome.sh" \
         "${repo_dir}/.scripts/"
@@ -1485,6 +1489,12 @@ test_sync_chrome_entry_script() {
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'check\n' >> "${log_file}"
+if [[ -n "\${MOCK_CHECK_EXIT:-}" ]]; then
+    exit "\${MOCK_CHECK_EXIT}"
+fi
+if [[ "\${MOCK_SKIP_OUTPUT:-0}" == "1" ]]; then
+    exit 0
+fi
 printf 'should_update=%s\n' "\${MOCK_SHOULD_UPDATE:-false}" \
     >> "\${GITHUB_OUTPUT}"
 EOF
@@ -1518,9 +1528,12 @@ EOF
     MOCK_GIT_NO_EXEC=1 \
     MOCK_SHOULD_UPDATE="false" \
     PATH="${bin_dir}:${PATH}" \
+    TMPDIR="${tmp_out_dir}" \
         "${repo_dir}/.scripts/sync-chrome.sh"
     assert_eq "check" "$(cat "${log_file}")" \
         "sync-chrome.sh exits early when should_update=false"
+    assert_eq "" "$(ls -A "${tmp_out_dir}")" \
+        "sync-chrome.sh cleans temp file on should_update=false"
 
     # 2. Runs full pipeline when check-chrome-upstream emits true
     : > "${log_file}"
@@ -1530,6 +1543,7 @@ EOF
     MOCK_GIT_NO_EXEC=1 \
     MOCK_SHOULD_UPDATE="true" \
     PATH="${bin_dir}:${PATH}" \
+    TMPDIR="${tmp_out_dir}" \
         "${repo_dir}/.scripts/sync-chrome.sh"
     local log_text
     log_text="$(cat "${log_file}")"
@@ -1544,6 +1558,71 @@ EOF
     assert_contains "${log_text}" \
         "update:${mirror_dir}/www-client/google-chrome|" \
         "sync-chrome.sh invokes update-chrome.sh"
+    assert_eq "" "$(ls -A "${tmp_out_dir}")" \
+        "sync-chrome.sh cleans temp file on should_update=true"
+
+    # 3. Fails when check-chrome-upstream exits non-zero
+    : > "${log_file}"
+    rc=0
+    CHROME_MIRROR_DIR="${mirror_dir}" \
+    GNUPGHOME="${gpg_home}" \
+    MOCK_CHECK_EXIT="42" \
+    MOCK_GIT_LOG="${log_file}" \
+    MOCK_GIT_NO_EXEC=1 \
+    PATH="${bin_dir}:${PATH}" \
+    TMPDIR="${tmp_out_dir}" \
+        "${repo_dir}/.scripts/sync-chrome.sh" 2>"${err_file}" || rc="${?}"
+    assert_eq "2" "${rc}" \
+        "sync-chrome.sh exits non-zero when check script fails"
+    assert_contains "$(cat "${err_file}")" \
+        "check-chrome-upstream.sh failed (exit 42)" \
+        "sync-chrome.sh logs error when check script fails"
+    assert_eq "check" "$(cat "${log_file}")" \
+        "sync-chrome.sh skips downstream calls on check script failure"
+    assert_eq "" "$(ls -A "${tmp_out_dir}")" \
+        "sync-chrome.sh cleans temp file on check script failure"
+
+    # 4. Fails when check-chrome-upstream leaves GITHUB_OUTPUT empty
+    : > "${log_file}"
+    rc=0
+    CHROME_MIRROR_DIR="${mirror_dir}" \
+    GNUPGHOME="${gpg_home}" \
+    MOCK_GIT_LOG="${log_file}" \
+    MOCK_GIT_NO_EXEC=1 \
+    MOCK_SKIP_OUTPUT="1" \
+    PATH="${bin_dir}:${PATH}" \
+    TMPDIR="${tmp_out_dir}" \
+        "${repo_dir}/.scripts/sync-chrome.sh" 2>"${err_file}" || rc="${?}"
+    assert_eq "2" "${rc}" \
+        "sync-chrome.sh exits non-zero when GITHUB_OUTPUT is empty"
+    assert_contains "$(cat "${err_file}")" \
+        "invalid should_update value" \
+        "sync-chrome.sh logs error when GITHUB_OUTPUT is empty"
+    assert_eq "check" "$(cat "${log_file}")" \
+        "sync-chrome.sh skips downstream calls on empty GITHUB_OUTPUT"
+    assert_eq "" "$(ls -A "${tmp_out_dir}")" \
+        "sync-chrome.sh cleans temp file on empty GITHUB_OUTPUT"
+
+    # 5. Fails when check-chrome-upstream emits an invalid should_update value
+    : > "${log_file}"
+    rc=0
+    CHROME_MIRROR_DIR="${mirror_dir}" \
+    GNUPGHOME="${gpg_home}" \
+    MOCK_GIT_LOG="${log_file}" \
+    MOCK_GIT_NO_EXEC=1 \
+    MOCK_SHOULD_UPDATE="maybe" \
+    PATH="${bin_dir}:${PATH}" \
+    TMPDIR="${tmp_out_dir}" \
+        "${repo_dir}/.scripts/sync-chrome.sh" 2>"${err_file}" || rc="${?}"
+    assert_eq "2" "${rc}" \
+        "sync-chrome.sh exits non-zero on invalid should_update value"
+    assert_contains "$(cat "${err_file}")" \
+        "invalid should_update value from check-chrome-upstream.sh: maybe" \
+        "sync-chrome.sh logs invalid should_update value"
+    assert_eq "check" "$(cat "${log_file}")" \
+        "sync-chrome.sh skips downstream calls on invalid should_update value"
+    assert_eq "" "$(ls -A "${tmp_out_dir}")" \
+        "sync-chrome.sh cleans temp file on invalid should_update value"
 }
 
 test_chrome_src_install_execution() {

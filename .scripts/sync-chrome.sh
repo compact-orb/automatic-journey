@@ -56,19 +56,37 @@ import_gentoo_keys() {
 
 should_update_chrome() {
     local check_output="${1}"
+    local check_rc=0
     local line
     local value=""
 
     GITHUB_OUTPUT="${check_output}" \
-        "${_SYNC_CHROME_DIR}/check-chrome-upstream.sh" || return 1
+        "${_SYNC_CHROME_DIR}/check-chrome-upstream.sh" || check_rc="${?}"
+    if (( check_rc != 0 )); then
+        printf 'Error: check-chrome-upstream.sh failed (exit %d).\n' \
+            "${check_rc}" >&2
+        return 2
+    fi
 
-    while IFS= read -r line; do
+    while IFS= read -r line || [[ -n "${line}" ]]; do
         if [[ "${line}" == should_update=* ]]; then
             value="${line#should_update=}"
         fi
     done < "${check_output}"
 
-    [[ "${value}" == "true" ]]
+    case "${value}" in
+        true)
+            return 0
+            ;;
+        false)
+            return 1
+            ;;
+        *)
+            printf 'Error: invalid should_update value from ' >&2
+            printf 'check-chrome-upstream.sh: %q\n' "${value}" >&2
+            return 2
+            ;;
+    esac
 }
 
 main() {
@@ -97,9 +115,18 @@ main() {
     _SYNC_CHROME_OUT_FILE="$(mktemp)"
     trap _cleanup_sync_chrome_tmp EXIT
 
-    if ! should_update_chrome "${_SYNC_CHROME_OUT_FILE}"; then
-        return 0
-    fi
+    local check_rc=0
+    should_update_chrome "${_SYNC_CHROME_OUT_FILE}" || check_rc="${?}"
+    case "${check_rc}" in
+        0)
+            ;;
+        1)
+            return 0
+            ;;
+        *)
+            return "${check_rc}"
+            ;;
+    esac
 
     import_gentoo_keys "${key_file}"
     NET_RETRY_LABEL="git clone" \
