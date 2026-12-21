@@ -14,8 +14,6 @@ if ! declare -F dist_manifest_entry >/dev/null 2>&1 ||
     source "${_UPDATE_CHROME_DIR}/ebuild-common.sh"
 fi
 
-DEFAULT_WV_URL="https://lively-flower-f91a.compact-orb.workers.dev"
-DEFAULT_WV_URL+="/local/libwidevinecdm.so"
 DEFAULT_UPSTREAM="/tmp/gentoo-mirror/www-client/google-chrome"
 DEFAULT_OVERLAY="${_UPDATE_CHROME_REPO_ROOT}/www-client/google-chrome"
 
@@ -149,15 +147,11 @@ stage_metadata() {
 }
 
 # 2. Stage rendered upstream ebuilds
-stage_ebuild() {
+_render_chrome_ebuild() {
     local ebuild_path="${1}"
     local staged_ebuild="${2}"
     local widevine_url="${3}"
-    local ebuild_name
     local src_uri_expr nofetch_expr pretend_expr
-    local src_uri_block nofetch_block pretend_block
-
-    ebuild_name="$(basename "${ebuild_path}")"
 
     # Multiline SRC_URI replacement
     src_uri_expr='/^SRC_URI="$/,/^"$/c\'
@@ -187,6 +181,12 @@ stage_ebuild() {
         --expression="${nofetch_expr}" \
         --expression="${pretend_expr}" \
         "${ebuild_path}" > "${staged_ebuild}" || return 1
+
+    _append_chrome_src_install "${staged_ebuild}"
+}
+
+_append_chrome_src_install() {
+    local staged_ebuild="${1}"
 
     # Append custom src_install (ebuilds use tabs)
     sed ':a; s/^\(\t*\)    /\1\t/; ta' << 'EOF' >> "${staged_ebuild}"
@@ -237,6 +237,13 @@ src_install() {
         die "Failed to verify google-chrome launcher patch"
 }
 EOF
+}
+
+_verify_staged_chrome_ebuild() {
+    local staged_ebuild="${1}"
+    local ebuild_name="${2}"
+    local widevine_url="${3}"
+    local src_uri_block nofetch_block pretend_block
 
     if ! grep --fixed-strings --line-regexp --quiet \
         'KEYWORDS="-* amd64"' "${staged_ebuild}"; then
@@ -277,6 +284,19 @@ EOF
         echo "Error: Invalid shell syntax in ${ebuild_name}." >&2
         return 1
     fi
+}
+
+stage_ebuild() {
+    local ebuild_path="${1}"
+    local staged_ebuild="${2}"
+    local widevine_url="${3}"
+    local ebuild_name
+
+    ebuild_name="$(basename "${ebuild_path}")"
+    _render_chrome_ebuild "${ebuild_path}" "${staged_ebuild}" \
+        "${widevine_url}" || return 1
+    _verify_staged_chrome_ebuild "${staged_ebuild}" "${ebuild_name}" \
+        "${widevine_url}"
 }
 
 stage_ebuilds() {

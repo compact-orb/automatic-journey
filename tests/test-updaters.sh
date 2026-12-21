@@ -14,56 +14,16 @@ source "${TESTS_DIR}/lib/assert.sh"
 source "${TESTS_DIR}/lib/git-helpers.sh"
 # shellcheck source=tests/lib/mock-curl.sh
 source "${TESTS_DIR}/lib/mock-curl.sh"
+# shellcheck source=tests/lib/mock-gh.sh
+source "${TESTS_DIR}/lib/mock-gh.sh"
+# shellcheck source=tests/lib/mock-git.sh
+source "${TESTS_DIR}/lib/mock-git.sh"
 
 TMP_DIR="$(mktemp --directory)"
 trap 'rm --force --recursive "${TMP_DIR}"' EXIT
 
 install_mock_gh_pr_list() {
-    local bin_dir="${1}"
-
-    mkdir --parents "${bin_dir}"
-    cat << 'EOF' > "${bin_dir}/gh"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ -n "${GH_LOG:-}" ]]; then
-    printf '%s\n' "${*}" >> "${GH_LOG}"
-fi
-if [[ "${1:-}" == "repo" && "${2:-}" == "view" ]]; then
-    if [[ -n "${MOCK_GH_REPO:-}" ]]; then
-        printf '%s\n' "${MOCK_GH_REPO}"
-        exit 0
-    fi
-    exit 1
-fi
-if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
-    if [[ "${MOCK_GH_PR_FAIL:-0}" == "1" ]]; then
-        if [[ -n "${MOCK_GH_PR_ERR:-}" ]]; then
-            printf '%s\n' "${MOCK_GH_PR_ERR}" >&2
-        fi
-        exit 1
-    fi
-    head_branch=""
-    shift 2
-    while (( ${#} > 0 )); do
-        if [[ "${1}" == "--head" && ${#} -ge 2 ]]; then
-            head_branch="${2}"
-            shift 2
-            continue
-        fi
-        shift
-    done
-    if [[ -n "${MOCK_GH_OPEN_BRANCH:-}" && \
-        "${head_branch}" != "${MOCK_GH_OPEN_BRANCH}" ]]; then
-        exit 0
-    fi
-    if [[ -n "${MOCK_GH_PR_OUT:-}" ]]; then
-        printf '%s\n' "${MOCK_GH_PR_OUT}"
-    fi
-    exit 0
-fi
-exit 1
-EOF
-    chmod +x "${bin_dir}/gh"
+    install_mock_gh "${1}"
 }
 
 push_pr_branch_ebuild() {
@@ -121,17 +81,7 @@ setup_amneziawg_work() {
     printf 'DIST amneziawg-modules-1.0.0.tar.gz 10 BLAKE2B aa SHA512 bb\n' \
         > "${pkg_dir}/Manifest"
     printf 'amneziawg-tarball-payload\n' > "${fixtures_dir}/v2.0.0-1.tar.gz"
-
-    cat << EOF > "${work}/bin/git"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ "\${1:-}" == "ls-remote" ]]; then
-    printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/v2.0.0-1\n'
-    exit 0
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${work}/bin/git"
+    install_mock_git "${work}/bin" "${REAL_GIT}"
 }
 
 test_scripts_help_flag() {
@@ -139,6 +89,7 @@ test_scripts_help_flag() {
         "check-chrome-upstream.sh"
         "fetch-chrome-tree.sh"
         "github-pr.sh"
+        "sync-chrome.sh"
         "update-amneziawg-modules.sh"
         "update-chrome.sh"
         "update-mcpelauncher.sh"
@@ -268,9 +219,13 @@ test_amneziawg_happy_path() {
     local pkg_dir="${work}/repo/net-vpn/amneziawg-modules"
     local expected_manifest="${work}/Manifest.expected"
 
+    local sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    local ls_out="${sha}\trefs/tags/v2.0.0-1\n"
+
     setup_amneziawg_work "${work}"
 
     CURL_FIXTURES_DIR="${work}/fixtures" \
+    MOCK_GIT_LS_REMOTE_OUT="${ls_out}" \
     NET_CURL_RETRIES=0 \
     NET_GIT_RETRIES=1 \
     NET_RETRY_DELAY=0 \
@@ -300,20 +255,8 @@ test_pr_branch_git_auth() {
     local output
 
     expected_b64="$(printf 'x-access-token:%s' "${token}" | base64 --wrap=0)"
-    mkdir --parents "${bin_dir}"
     init_test_repo "${repo_dir}"
-
-    cat << EOF > "${bin_dir}/git"
-#!/usr/bin/env bash
-set -euo pipefail
-printf 'lc=%s|prompt=%s|limit=%s|time=%s|count=%s|key=%s|val=%s\n' \
-    "\${LC_ALL:-}" "\${GIT_TERMINAL_PROMPT:-}" \
-    "\${GIT_HTTP_LOW_SPEED_LIMIT:-}" "\${GIT_HTTP_LOW_SPEED_TIME:-}" \
-    "\${GIT_CONFIG_COUNT:-}" "\${GIT_CONFIG_KEY_0:-}" \
-    "\${GIT_CONFIG_VALUE_0:-}" >> "\${GIT_AUTH_LOG}"
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${bin_dir}/git"
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
 
     # shellcheck source=.scripts/lib-pr-branch.sh
     source "${SCRIPT_DIR}/lib-pr-branch.sh"
@@ -321,14 +264,14 @@ EOF
     : > "${git_auth_log}"
     output="$(
         GH_TOKEN="${token}" \
-        GIT_AUTH_LOG="${git_auth_log}" \
+        MOCK_GIT_ENV_LOG="${git_auth_log}" \
         PATH="${bin_dir}:${PATH}" \
             pr_branch_git -C "${repo_dir}" status --short 2>&1
     )"
     local expected_line="lc=C|prompt=0|limit=1000|time=30|count=1|"
     expected_line+="key=http.https://github.com/.extraheader|"
     expected_line+="val=AUTHORIZATION: basic ${expected_b64}"
-    assert_eq "${expected_line}" "$(cat "${git_auth_log}")" \
+    assert_contains "$(cat "${git_auth_log}")" "${expected_line}" \
         "pr_branch_git sets ephemeral auth for default server"
 
     local git_cfg
@@ -347,25 +290,25 @@ EOF
     : > "${git_auth_log}"
     GH_TOKEN="${token}" \
     GITHUB_SERVER_URL="https://ghe.example.invalid/" \
-    GIT_AUTH_LOG="${git_auth_log}" \
+    MOCK_GIT_ENV_LOG="${git_auth_log}" \
     PATH="${bin_dir}:${PATH}" \
         pr_branch_git -C "${repo_dir}" status --short >/dev/null
     expected_line="lc=C|prompt=0|limit=1000|time=30|count=1|"
     expected_line+="key=http.https://ghe.example.invalid/.extraheader|"
     expected_line+="val=AUTHORIZATION: basic ${expected_b64}"
-    assert_eq "${expected_line}" "$(cat "${git_auth_log}")" \
+    assert_contains "$(cat "${git_auth_log}")" "${expected_line}" \
         "pr_branch_git strips trailing slash from GITHUB_SERVER_URL"
 
     : > "${git_auth_log}"
     env --unset=GH_TOKEN \
-        GIT_AUTH_LOG="${git_auth_log}" \
+        MOCK_GIT_ENV_LOG="${git_auth_log}" \
         PATH="${bin_dir}:${PATH}" \
         bash -c '
             source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
             pr_branch_git -C "'"${repo_dir}"'" status --short >/dev/null
         '
-    assert_eq "lc=C|prompt=0|limit=1000|time=30|count=|key=|val=" \
-        "$(cat "${git_auth_log}")" \
+    assert_contains "$(cat "${git_auth_log}")" \
+        "lc=C|prompt=0|limit=1000|time=30|count=|key=|val=|" \
         "pr_branch_git omits auth when GH_TOKEN is unset"
 }
 
@@ -472,33 +415,20 @@ test_pr_branch_fetch_auth_and_fail_open() {
     push_pr_branch_ebuild "${repo_dir}" "auto-update/pkg" "pkg" \
         "pkg-1.0.ebuild" "pkg-2.0.ebuild"
 
-    cat << EOF > "${bin_dir}/git"
-#!/usr/bin/env bash
-set -euo pipefail
-for arg in "\${@}"; do
-    if [[ "\${arg}" == "fetch" ]]; then
-        printf 'fetch|prompt=%s|count=%s|key=%s|val=%s\n' \
-            "\${GIT_TERMINAL_PROMPT:-}" "\${GIT_CONFIG_COUNT:-}" \
-            "\${GIT_CONFIG_KEY_0:-}" "\${GIT_CONFIG_VALUE_0:-}" \
-            >> "\${GIT_AUTH_LOG}"
-        break
-    fi
-done
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${bin_dir}/git"
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
 
     # shellcheck source=.scripts/lib-pr-branch.sh
     source "${SCRIPT_DIR}/lib-pr-branch.sh"
 
     GH_TOKEN="${token}" \
     GITHUB_REPOSITORY="compact-orb/automatic-journey" \
-    GIT_AUTH_LOG="${git_auth_log}" \
     MOCK_GH_PR_OUT="42" \
+    MOCK_GIT_ENV_LOG="${git_auth_log}" \
+    MOCK_GIT_ENV_SUBS="fetch" \
     PATH="${bin_dir}:${PATH}" \
         pr_branch_fetch "${repo_dir}" "auto-update/pkg"
 
-    local expected_fetch="fetch|prompt=0|count=1|"
+    local expected_fetch="sub=fetch|lc=C|prompt=0|limit=1000|time=30|count=1|"
     expected_fetch+="key=http.https://github.com/.extraheader|"
     expected_fetch+="val=AUTHORIZATION: basic ${expected_b64}"
     assert_contains "$(cat "${git_auth_log}")" "${expected_fetch}" \
@@ -563,10 +493,11 @@ test_pr_branch_fetch_retries_and_missing_ref() {
     local work="${TMP_DIR}/pr-branch-fetch-retry"
     local repo_dir="${work}/repo"
     local bin_dir="${work}/bin"
-    local fetch_count="${work}/fetch-count"
+    local state_dir="${work}/git-state"
     local rc=0
 
     install_mock_gh_pr_list "${bin_dir}"
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
     init_test_repo_with_origin "${repo_dir}" "${work}/origin.git"
     mkdir --parents "${bin_dir}" "${repo_dir}/pkg"
     printf 'EAPI=8\n' > "${repo_dir}/pkg/pkg-1.0.ebuild"
@@ -576,48 +507,29 @@ test_pr_branch_fetch_retries_and_missing_ref() {
     push_pr_branch_ebuild "${repo_dir}" "auto-update/pkg" "pkg" \
         "pkg-1.0.ebuild" "pkg-2.0.ebuild"
 
-    cat << EOF > "${bin_dir}/git"
-#!/usr/bin/env bash
-set -euo pipefail
-for arg in "\${@}"; do
-    if [[ "\${arg}" == "fetch" ]]; then
-        count=0
-        if [[ -f "${fetch_count}" ]]; then
-            count="\$(cat "${fetch_count}")"
-        fi
-        count=\$(( count + 1 ))
-        printf '%s\n' "\${count}" > "${fetch_count}"
-        if [[ "\${MOCK_FETCH_MODE:-}" == "transient" && \${count} -eq 1 ]]; then
-            printf 'fatal: simulated transport error\n' >&2
-            exit 128
-        fi
-        break
-    fi
-done
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${bin_dir}/git"
-
     # shellcheck source=.scripts/lib-pr-branch.sh
     source "${SCRIPT_DIR}/lib-pr-branch.sh"
 
-    rm --force "${fetch_count}"
+    rm --force --recursive "${state_dir}"
     GITHUB_REPOSITORY="compact-orb/automatic-journey" \
-    MOCK_FETCH_MODE="transient" \
     MOCK_GH_PR_OUT="42" \
+    MOCK_GIT_FAIL_MSG="fatal: simulated transport error" \
+    MOCK_GIT_FAIL_ONCE_SUBS="fetch" \
+    MOCK_GIT_STATE_DIR="${state_dir}" \
     NET_GIT_RETRIES=3 \
     NET_RETRY_DELAY=0 \
     PATH="${bin_dir}:${PATH}" \
         pr_branch_fetch "${repo_dir}" "auto-update/pkg" 2>/dev/null
     assert_eq "fetched" "${PR_BRANCH_FETCH_STATUS}" \
         "pr_branch_fetch sets status to fetched on recovery"
-    assert_eq "2" "$(cat "${fetch_count}")" \
+    assert_eq "2" "$(cat "${state_dir}/fetch")" \
         "pr_branch_fetch retries transient failure and recovers"
 
-    rm --force "${fetch_count}"
+    rm --force --recursive "${state_dir}"
     rc=0
     GITHUB_REPOSITORY="compact-orb/automatic-journey" \
     MOCK_GH_PR_OUT="42" \
+    MOCK_GIT_STATE_DIR="${state_dir}" \
     NET_GIT_RETRIES=3 \
     NET_RETRY_DELAY=0 \
     PATH="${bin_dir}:${PATH}" \
@@ -626,7 +538,7 @@ EOF
     assert_eq "1" "${rc}" "pr_branch_fetch returns 1 for missing remote ref"
     assert_eq "missing" "${PR_BRANCH_FETCH_STATUS}" \
         "pr_branch_fetch sets status to missing on missing remote ref"
-    assert_eq "1" "$(cat "${fetch_count}")" \
+    assert_eq "1" "$(cat "${state_dir}/fetch")" \
         "pr_branch_fetch exits immediately without retry on missing ref"
 }
 
@@ -1091,25 +1003,18 @@ test_pr_branch_skip_git_tag_updaters() {
             "$(printf '%b' "${egit_pr}")"
     done
 
-    cat << EOF > "${bin_dir}/git"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ "\${1:-}" == "ls-remote" ]]; then
-    printf '%s\n' "\${*}" >> "\${LS_REMOTE_LOG}"
-    printf '2222222222222222222222222222222222222222\trefs/tags/v1.2.0-qt6\n'
-    printf '2222222222222222222222222222222222222222\trefs/tags/v1.2.0\n'
-    exit 0
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${bin_dir}/git"
+    local ls_tags
+    ls_tags='2222222222222222222222222222222222222222\trefs/tags/v1.2.0-qt6\n'
+    ls_tags+='2222222222222222222222222222222222222222\trefs/tags/v1.2.0\n'
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
 
     for pkg in mcpelauncher mcpelauncher-ui-qt; do
         : > "${ls_log}"
         output="$(
             GITHUB_REPOSITORY="compact-orb/automatic-journey" \
-            LS_REMOTE_LOG="${ls_log}" \
             MOCK_GH_PR_OUT="44" \
+            MOCK_GIT_LS_REMOTE_LOG="${ls_log}" \
+            MOCK_GIT_LS_REMOTE_OUT="${ls_tags}" \
             PR_BRANCH="auto-update/${pkg}" \
             PATH="${bin_dir}:${PATH}" \
                 "${repo_dir}/.scripts/update-mcpelauncher.sh" \
@@ -1124,8 +1029,9 @@ EOF
     : > "${ls_log}"
     output="$(
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
-        LS_REMOTE_LOG="${ls_log}" \
         MOCK_GH_PR_OUT="45" \
+        MOCK_GIT_LS_REMOTE_LOG="${ls_log}" \
+        MOCK_GIT_LS_REMOTE_OUT="${ls_tags}" \
         PR_BRANCH="auto-update/nightcap" \
         PATH="${bin_dir}:${PATH}" \
             "${repo_dir}/.scripts/update-nightcap.sh" "v1.2.0"
@@ -1139,8 +1045,9 @@ EOF
     for pkg in mcpelauncher mcpelauncher-ui-qt; do
         : > "${ls_log}"
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
-        LS_REMOTE_LOG="${ls_log}" \
         MOCK_GH_PR_OUT="" \
+        MOCK_GIT_LS_REMOTE_LOG="${ls_log}" \
+        MOCK_GIT_LS_REMOTE_OUT="${ls_tags}" \
         NET_GIT_RETRIES=1 \
         NET_RETRY_DELAY=0 \
         PR_BRANCH="auto-update/${pkg}" \
@@ -1156,8 +1063,9 @@ EOF
 
     : > "${ls_log}"
     GITHUB_REPOSITORY="compact-orb/automatic-journey" \
-    LS_REMOTE_LOG="${ls_log}" \
     MOCK_GH_PR_OUT="" \
+    MOCK_GIT_LS_REMOTE_LOG="${ls_log}" \
+    MOCK_GIT_LS_REMOTE_OUT="${ls_tags}" \
     NET_GIT_RETRIES=1 \
     NET_RETRY_DELAY=0 \
     PR_BRANCH="auto-update/nightcap" \
@@ -1309,28 +1217,20 @@ test_updaters_select_latest_template() {
         fail "amneziawg did not clean up superseded ebuilds"
     fi
 
+    local ls_out="${sha}\trefs/tags/v2.0.0-qt6\n${sha}\trefs/tags/v2.0.0\n"
     setup_mock_updater_repo "${SCRIPT_DIR}" "${git_repo}" \
         "update-mcpelauncher.sh" "update-nightcap.sh"
-    mkdir --parents "${bin_dir}" \
+    mkdir --parents \
         "${git_repo}/games-util/mcpelauncher" \
         "${git_repo}/games-util/nightcap"
-    cat << EOF > "${bin_dir}/git"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ "\${1:-}" == "ls-remote" ]]; then
-    printf '%s\trefs/tags/v2.0.0-qt6\n' "${sha}"
-    printf '%s\trefs/tags/v2.0.0\n' "${sha}"
-    exit 0
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${bin_dir}/git"
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
 
     local mdir="${git_repo}/games-util/mcpelauncher"
     printf 'EAPI=8\n# old-mcpe\nEGIT_COMMIT="0"\n' \
         > "${mdir}/mcpelauncher-1.9.0.ebuild"
     printf 'EAPI=8\n# new-mcpe\nEGIT_COMMIT="0"\n' \
         > "${mdir}/mcpelauncher-1.10.0.ebuild"
+    MOCK_GIT_LS_REMOTE_OUT="${ls_out}" \
     NET_GIT_RETRIES=1 NET_RETRY_DELAY=0 PATH="${bin_dir}:${PATH}" \
         "${git_repo}/.scripts/update-mcpelauncher.sh" \
             "mcpelauncher" "v2.0.0-qt6" >/dev/null
@@ -1346,6 +1246,7 @@ EOF
         > "${ndir}/nightcap-1.0.0_rc1.ebuild"
     printf 'EAPI=8\n# rel-nightcap\nEGIT_COMMIT="0"\n' \
         > "${ndir}/nightcap-1.0.0.ebuild"
+    MOCK_GIT_LS_REMOTE_OUT="${ls_out}" \
     NET_GIT_RETRIES=1 NET_RETRY_DELAY=0 PATH="${bin_dir}:${PATH}" \
         "${git_repo}/.scripts/update-nightcap.sh" "v2.0.0" >/dev/null
     assert_contains "$(cat "${ndir}/nightcap-2.0.0.ebuild")" \
@@ -1374,17 +1275,9 @@ test_mcpelauncher_all_mode_rollback() {
     printf 'EAPI=8\n# intentionally missing EGIT_COMMIT\n' \
         > "${ui_dir}/mcpelauncher-ui-qt-1.0.0.ebuild"
 
-    cat << EOF > "${bin_dir}/git"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ "\${1:-}" == "ls-remote" ]]; then
-    printf '%s\trefs/tags/v2.0.0-qt6\n' "${sha}"
-    exit 0
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${bin_dir}/git"
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
 
+    MOCK_GIT_LS_REMOTE_OUT="${sha}\trefs/tags/v2.0.0-qt6\n" \
     NET_GIT_RETRIES=1 \
     NET_RETRY_DELAY=0 \
     PATH="${bin_dir}:${PATH}" \
@@ -1420,17 +1313,9 @@ test_nightcap_missing_egit_commit_atomic() {
     mkdir --parents "${bin_dir}" "${ndir}"
     printf 'EAPI=8\n# missing EGIT_COMMIT\n' > "${ndir}/nightcap-1.0.0.ebuild"
 
-    cat << EOF > "${bin_dir}/git"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ "\${1:-}" == "ls-remote" ]]; then
-    printf '%s\trefs/tags/v2.0.0\n' "${sha}"
-    exit 0
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${bin_dir}/git"
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
 
+    MOCK_GIT_LS_REMOTE_OUT="${sha}\trefs/tags/v2.0.0\n" \
     NET_GIT_RETRIES=1 \
     NET_RETRY_DELAY=0 \
     PATH="${bin_dir}:${PATH}" \

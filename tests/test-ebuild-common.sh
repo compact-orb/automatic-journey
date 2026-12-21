@@ -11,6 +11,10 @@ SCRIPT_DIR="${REPO_ROOT}/.scripts"
 source "${TESTS_DIR}/lib/assert.sh"
 # shellcheck source=tests/lib/mock-curl.sh
 source "${TESTS_DIR}/lib/mock-curl.sh"
+# shellcheck source=tests/lib/mock-gh.sh
+source "${TESTS_DIR}/lib/mock-gh.sh"
+# shellcheck source=tests/lib/mock-git.sh
+source "${TESTS_DIR}/lib/mock-git.sh"
 # shellcheck source=.scripts/ebuild-common.sh
 source "${SCRIPT_DIR}/ebuild-common.sh"
 
@@ -174,26 +178,13 @@ test_net_git_ls_remote_retry() {
     local env_log="${TMP_DIR}/git-ls-remote-env.log"
     local out
 
-    mkdir --parents "${bin_dir}"
-    cat << EOF > "${bin_dir}/git"
-#!/usr/bin/env bash
-printf 'prompt=%s|limit=%s|time=%s\n' \
-    "\${GIT_TERMINAL_PROMPT:-}" "\${GIT_HTTP_LOW_SPEED_LIMIT:-}" \
-    "\${GIT_HTTP_LOW_SPEED_TIME:-}" >> "${env_log}"
-count=0
-if [[ -f "${state_file}" ]]; then
-    count="\$(cat "${state_file}")"
-fi
-count=\$(( count + 1 ))
-printf '%s\n' "\${count}" > "${state_file}"
-if (( count < 2 )); then
-    exit 128
-fi
-printf 'deadbeef\trefs/heads/main\n'
-EOF
-    chmod +x "${bin_dir}/git"
+    install_mock_git "${bin_dir}"
 
     out="$(
+        MOCK_GIT_COUNT_FILE="${state_file}" \
+        MOCK_GIT_ENV_LOG="${env_log}" \
+        MOCK_GIT_FAIL_BELOW=2 \
+        MOCK_GIT_STDOUT='deadbeef\trefs/heads/main\n' \
         NET_GIT_RETRIES=3 \
         NET_RETRY_DELAY=0 \
         PATH="${bin_dir}:${PATH}" \
@@ -214,48 +205,38 @@ test_net_git_and_net_gh() {
     local gh_state="${TMP_DIR}/gh-attempts"
     local out rc=0
 
-    mkdir --parents "${bin_dir}"
-    cat << EOF > "${bin_dir}/git"
-#!/usr/bin/env bash
-printf 'prompt=%s|limit=%s|time=%s|args=%s\n' \
-    "\${GIT_TERMINAL_PROMPT:-}" "\${GIT_HTTP_LOW_SPEED_LIMIT:-}" \
-    "\${GIT_HTTP_LOW_SPEED_TIME:-}" "\${*}" > "${git_env_log}"
-EOF
-    chmod +x "${bin_dir}/git"
+    install_mock_git "${bin_dir}"
+    install_mock_gh "${bin_dir}"
 
-    PATH="${bin_dir}:${PATH}" net_git status --short
-    assert_eq "prompt=0|limit=1000|time=30|args=status --short" \
-        "$(cat "${git_env_log}")" "net_git sets default low-speed limits"
+    MOCK_GIT_ENV_LOG="${git_env_log}" \
+    MOCK_GIT_ENV_OVERWRITE=1 \
+    MOCK_GIT_NO_EXEC=1 \
+    PATH="${bin_dir}:${PATH}" \
+        net_git status --short
+    assert_contains "$(cat "${git_env_log}")" \
+        "prompt=0|limit=1000|time=30|" \
+        "net_git sets default low-speed limits"
+    assert_contains "$(cat "${git_env_log}")" "args=status --short" \
+        "net_git passes arguments through"
 
     GIT_HTTP_LOW_SPEED_LIMIT=2048 \
     GIT_HTTP_LOW_SPEED_TIME=45 \
+    MOCK_GIT_ENV_LOG="${git_env_log}" \
+    MOCK_GIT_ENV_OVERWRITE=1 \
+    MOCK_GIT_NO_EXEC=1 \
     PATH="${bin_dir}:${PATH}" \
         net_git fetch origin
-    assert_eq "prompt=0|limit=2048|time=45|args=fetch origin" \
-        "$(cat "${git_env_log}")" "net_git honors custom low-speed limits"
-
-    cat << EOF > "${bin_dir}/gh"
-#!/usr/bin/env bash
-set -euo pipefail
-count=0
-if [[ -f "${gh_state}" ]]; then
-    count="\$(cat "${gh_state}")"
-fi
-count=\$(( count + 1 ))
-printf '%s\n' "\${count}" > "${gh_state}"
-if [[ "\${MOCK_GH_MODE:-}" == "hang" ]]; then
-    sleep 5
-    exit 0
-fi
-if (( count < 2 )); then
-    exit 1
-fi
-printf 'gh-ok-%d\n' "\${count}"
-EOF
-    chmod +x "${bin_dir}/gh"
+    assert_contains "$(cat "${git_env_log}")" \
+        "prompt=0|limit=2048|time=45|" \
+        "net_git honors custom low-speed limits"
+    assert_contains "$(cat "${git_env_log}")" "args=fetch origin" \
+        "net_git passes fetch arguments through"
 
     rm --force "${gh_state}"
     out="$(
+        MOCK_GH_COUNT_FILE="${gh_state}" \
+        MOCK_GH_FAIL_BELOW=2 \
+        MOCK_GH_OK_TEMPLATE="gh-ok-%d" \
         NET_GH_RETRIES=3 \
         NET_GH_TIMEOUT=5 \
         NET_RETRY_DELAY=0 \
@@ -267,6 +248,9 @@ EOF
 
     rm --force "${gh_state}"
     rc=0
+    MOCK_GH_COUNT_FILE="${gh_state}" \
+    MOCK_GH_FAIL_BELOW=2 \
+    MOCK_GH_OK_TEMPLATE="gh-ok-%d" \
     NET_GH_RETRIES=1 \
     NET_GH_TIMEOUT=5 \
     NET_RETRY_DELAY=0 \
@@ -278,6 +262,7 @@ EOF
 
     rm --force "${gh_state}"
     rc=0
+    MOCK_GH_COUNT_FILE="${gh_state}" \
     MOCK_GH_MODE="hang" \
     NET_GH_RETRIES=1 \
     NET_GH_TIMEOUT=1 \
@@ -288,6 +273,8 @@ EOF
 
     rm --force "${gh_state}"
     rc=0
+    MOCK_GH_COUNT_FILE="${gh_state}" \
+    MOCK_GH_FAIL_BELOW=2 \
     NET_GH_TIMEOUT=5 \
     PATH="${bin_dir}:${PATH}" \
         net_gh_once api repos/example/repo >/dev/null 2>&1 || rc="${?}"
@@ -297,6 +284,7 @@ EOF
 
     rm --force "${gh_state}"
     rc=0
+    MOCK_GH_COUNT_FILE="${gh_state}" \
     MOCK_GH_MODE="hang" \
     NET_GH_TIMEOUT=1 \
     PATH="${bin_dir}:${PATH}" \

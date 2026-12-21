@@ -3,6 +3,11 @@ name: Reusable Package Update
 on:
   workflow_call:
     inputs:
+      commit-message:
+        default: ''
+        description: Optional PR and commit message override
+        required: false
+        type: string
       script:
         description: Path to package update script
         required: true
@@ -24,7 +29,7 @@ jobs:
   update:
     name: Update ${{ inputs.target }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
       pull-requests: read
@@ -156,20 +161,26 @@ jobs:
 
       - name: Open Pull Request
         env:
+          COMMIT_MESSAGE: ${{ inputs.commit-message }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET: ${{ needs.update.outputs.path }}
         run: |
           source ./.scripts/ebuild-common.sh
           target="${TARGET%/}"
           pkg="${target##*/}"
-          if ! latest_ebuild="$(
-            select_latest_ebuild "${target}" "${pkg}"
-          )"; then
-            echo "Error: No ebuild found in ${target}." >&2
-            exit 1
+          if [[ -n "${COMMIT_MESSAGE}" ]]; then
+            commit_msg="${COMMIT_MESSAGE}"
+          else
+            if ! latest_ebuild="$(
+              select_latest_ebuild "${target}" "${pkg}"
+            )"; then
+              echo "Error: No ebuild found in ${target}." >&2
+              exit 1
+            fi
+            version="$(extract_version "${target}" "${latest_ebuild}")"
+            commit_msg="${target}: update to ${version}"
           fi
-          version="$(extract_version "${target}" "${latest_ebuild}")"
           ./.scripts/github-pr.sh \
             --branch "auto-update/${pkg}" \
-            --message "${target}: update to ${version}" \
+            --message "${commit_msg}" \
             --target "${target}"

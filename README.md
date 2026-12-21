@@ -184,8 +184,8 @@ on pull requests and pushes to `main`, installing missing tools via
 ## Automated Update Workflows
 
 Five workflows under `.github/workflows/` run daily at `20:00 UTC` and support
-manual `workflow_dispatch`. Both `reusable-package-update.yml` and
-`update-chrome.yml` split execution into two jobs:
+manual `workflow_dispatch`. All five delegate to `reusable-package-update.yml`,
+which splits execution into two jobs:
 
 - **`update`** (read-only permissions): Runs the updater script, checks for
   changes in the target package directory, runs `./lint.sh` only when changes
@@ -204,12 +204,13 @@ Workflows:
 
 - **`update-amneziawg-modules.yml`**: Updates `net-vpn/amneziawg-modules` via
   `.scripts/update-amneziawg-modules.sh` and `reusable-package-update.yml`.
-- **`update-chrome.yml`**: Gates runs with `.scripts/check-chrome-upstream.sh`,
-  verifies the `gentoo-mirror/gentoo` commit PGP signature, fetches and
-  verifies the tree with `.scripts/fetch-chrome-tree.sh`, and syncs
-  `www-client/google-chrome` via `.scripts/update-chrome.sh`. Manual runs
-  always re-fetch and re-hash `libwidevinecdm.so` (the `refresh_widevine`
-  dispatch input is kept as a deprecated compatibility no-op).
+- **`update-chrome.yml`**: Syncs `www-client/google-chrome` via
+  `.scripts/sync-chrome.sh` and `reusable-package-update.yml`, gating runs with
+  `.scripts/check-chrome-upstream.sh`, verifying the `gentoo-mirror/gentoo`
+  commit PGP signature, fetching and verifying the tree with
+  `.scripts/fetch-chrome-tree.sh`, and rendering ebuilds via
+  `.scripts/update-chrome.sh`. Manual runs always re-fetch and re-hash
+  `libwidevinecdm.so`.
 - **`update-mcpelauncher.yml`**: Updates `games-util/mcpelauncher` and
   `games-util/mcpelauncher-ui-qt` via `.scripts/update-mcpelauncher.sh` and
   `reusable-package-update.yml`.

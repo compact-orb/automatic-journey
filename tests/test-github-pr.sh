@@ -12,6 +12,10 @@ REAL_GIT="$(command -v git)"
 source "${TESTS_DIR}/lib/assert.sh"
 # shellcheck source=tests/lib/git-helpers.sh
 source "${TESTS_DIR}/lib/git-helpers.sh"
+# shellcheck source=tests/lib/mock-gh.sh
+source "${TESTS_DIR}/lib/mock-gh.sh"
+# shellcheck source=tests/lib/mock-git.sh
+source "${TESTS_DIR}/lib/mock-git.sh"
 
 TMP_DIR="$(mktemp --directory)"
 trap 'rm --force --recursive "${TMP_DIR}"' EXIT
@@ -28,28 +32,6 @@ setup_pr_repo() {
     git -C "${repo_dir}" add --all
     git -C "${repo_dir}" commit --message="initial" --quiet
     git -C "${repo_dir}" push --quiet origin main
-}
-
-install_mock_gh() {
-    local bin_dir="${1}"
-    local existing_pr="${2:-}"
-
-    mkdir --parents "${bin_dir}"
-    cat << EOF > "${bin_dir}/gh"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ -n "\${GH_LOG:-}" ]]; then
-    printf '%s\n' "\${*}" >> "\${GH_LOG}"
-fi
-if [[ "\${1:-}" == "pr" && "\${2:-}" == "list" ]]; then
-    if [[ -n "${existing_pr}" ]]; then
-        printf '%s\n' "${existing_pr}"
-    fi
-    exit 0
-fi
-exit 0
-EOF
-    chmod +x "${bin_dir}/gh"
 }
 
 test_github_pr_option_validation() {
@@ -161,7 +143,7 @@ test_github_pr_tree_unchanged_noop() {
     local output
 
     setup_pr_repo "${work}"
-    install_mock_gh "${work}/bin" "42"
+    install_mock_gh "${work}/bin"
 
     git -C "${work}/repo" checkout --quiet -b "auto-update/windscribe-bin"
     printf 'EAPI=8\n# same update\n' > "${ebuild}"
@@ -180,6 +162,7 @@ test_github_pr_tree_unchanged_noop() {
         GH_LOG="${gh_log}" \
         GITHUB_REF_NAME="main" \
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_OUT="42" \
         PATH="${work}/bin:${PATH}" \
             "${SCRIPT_DIR}/github-pr.sh" \
                 --branch "auto-update/windscribe-bin" \
@@ -211,7 +194,7 @@ test_github_pr_edit_existing() {
     local output
 
     setup_pr_repo "${work}"
-    install_mock_gh "${work}/bin" "77"
+    install_mock_gh "${work}/bin"
 
     git -C "${work}/repo" checkout --quiet -b "auto-update/windscribe-bin"
     printf 'EAPI=8\n# older pr update\n' > "${ebuild}"
@@ -230,6 +213,7 @@ test_github_pr_edit_existing() {
         GH_LOG="${gh_log}" \
         GITHUB_REF_NAME="main" \
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_OUT="77" \
         PATH="${work}/bin:${PATH}" \
             "${SCRIPT_DIR}/github-pr.sh" \
                 --branch "auto-update/windscribe-bin" \
@@ -260,29 +244,17 @@ test_github_pr_ephemeral_git_auth() {
     expected_b64="$(printf 'x-access-token:%s' "${token}" | base64 --wrap=0)"
     setup_pr_repo "${work}"
     install_mock_gh "${work}/bin"
+    install_mock_git "${work}/bin" "${REAL_GIT}"
     printf 'EAPI=8\n# updated with auth\n' \
         > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
-
-    cat << EOF > "${work}/bin/git"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ "\${1:-}" == "fetch" || "\${1:-}" == "push" ]]; then
-    printf '%s|prompt=%s|limit=%s|time=%s|count=%s|key=%s|val=%s\n' \
-        "\${1}" "\${GIT_TERMINAL_PROMPT:-}" \
-        "\${GIT_HTTP_LOW_SPEED_LIMIT:-}" "\${GIT_HTTP_LOW_SPEED_TIME:-}" \
-        "\${GIT_CONFIG_COUNT:-}" "\${GIT_CONFIG_KEY_0:-}" \
-        "\${GIT_CONFIG_VALUE_0:-}" >> "\${GIT_AUTH_LOG}"
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${work}/bin/git"
 
     output="$(
         cd "${work}/repo"
         GH_TOKEN="${token}" \
-        GIT_AUTH_LOG="${git_auth_log}" \
         GITHUB_REF_NAME="main" \
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GIT_ENV_LOG="${git_auth_log}" \
+        MOCK_GIT_ENV_SUBS="fetch,push" \
         PATH="${work}/bin:${PATH}" \
             "${SCRIPT_DIR}/github-pr.sh" \
                 --branch "auto-update/windscribe-bin" \
@@ -295,9 +267,9 @@ EOF
     expected_hdr+="val=AUTHORIZATION: basic ${expected_b64}"
     local auth_log
     auth_log="$(cat "${git_auth_log}")"
-    assert_contains "${auth_log}" "fetch|${expected_hdr}" \
+    assert_contains "${auth_log}" "sub=fetch|lc=C|${expected_hdr}" \
         "github-pr.sh passes ephemeral auth to git fetch"
-    assert_contains "${auth_log}" "push|${expected_hdr}" \
+    assert_contains "${auth_log}" "sub=push|lc=C|${expected_hdr}" \
         "github-pr.sh passes ephemeral auth to git push"
 
     local git_cfg
@@ -325,7 +297,7 @@ test_github_pr_force_pushed_tracking_ref() {
     local output
 
     setup_pr_repo "${work}"
-    install_mock_gh "${work}/bin" "61"
+    install_mock_gh "${work}/bin"
 
     git -C "${work}/repo" checkout --quiet -b "${pr_branch}"
     printf 'EAPI=8\n# commit A\n' > "${ebuild}"
@@ -358,6 +330,7 @@ test_github_pr_force_pushed_tracking_ref() {
         GH_LOG="${gh_log}" \
         GITHUB_REF_NAME="main" \
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_OUT="61" \
         NET_GIT_RETRIES=2 \
         NET_RETRY_DELAY=0 \
         PATH="${work}/bin:${PATH}" \
@@ -381,7 +354,7 @@ test_github_pr_force_pushed_tracking_ref() {
 test_github_pr_missing_remote_ref_stale_tracking() {
     local work="${TMP_DIR}/pr-missing-ref"
     local gh_log="${work}/gh.log"
-    local fetch_count_file="${work}/fetch-count"
+    local state_dir="${work}/git-state"
     local pkg_dir="${work}/repo/net-vpn/windscribe-bin"
     local ebuild="${pkg_dir}/windscribe-bin-1.0.0.ebuild"
     local pr_branch="auto-update/windscribe-bin"
@@ -389,6 +362,7 @@ test_github_pr_missing_remote_ref_stale_tracking() {
 
     setup_pr_repo "${work}"
     install_mock_gh "${work}/bin"
+    install_mock_git "${work}/bin" "${REAL_GIT}"
 
     git -C "${work}/repo" checkout --quiet -b "${pr_branch}"
     printf 'EAPI=8\n# deleted remote content\n' > "${ebuild}"
@@ -402,21 +376,6 @@ test_github_pr_missing_remote_ref_stale_tracking() {
         "+refs/heads/${pr_branch}:${remote_ref}"
     git -C "${work}/origin.git" branch -D "${pr_branch}" >/dev/null
 
-    cat << EOF > "${work}/bin/git"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ "\${1:-}" == "fetch" ]]; then
-    count=0
-    if [[ -f "${fetch_count_file}" ]]; then
-        count="\$(cat "${fetch_count_file}")"
-    fi
-    count=\$(( count + 1 ))
-    printf '%s\n' "\${count}" > "${fetch_count_file}"
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${work}/bin/git"
-
     printf 'EAPI=8\n# deleted remote content\n' > "${ebuild}"
 
     (
@@ -424,6 +383,7 @@ EOF
         GH_LOG="${gh_log}" \
         GITHUB_REF_NAME="main" \
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GIT_STATE_DIR="${state_dir}" \
         NET_GIT_RETRIES=3 \
         NET_RETRY_DELAY=0 \
         PATH="${work}/bin:${PATH}" \
@@ -433,7 +393,7 @@ EOF
                 --target "net-vpn/windscribe-bin" >/dev/null 2>&1
     )
 
-    assert_eq "1" "$(cat "${fetch_count_file}")" \
+    assert_eq "1" "$(cat "${state_dir}/fetch")" \
         "missing remote ref does not retry fetch"
     if ! git -C "${work}/origin.git" rev-parse --quiet --verify \
         "refs/heads/${pr_branch}" >/dev/null; then
@@ -446,41 +406,24 @@ EOF
 test_github_pr_persistent_fetch_failure() {
     local work="${TMP_DIR}/pr-fetch-fail"
     local gh_log="${work}/gh.log"
-    local fetch_count_file="${work}/fetch-count"
-    local push_count_file="${work}/push-count"
+    local state_dir="${work}/git-state"
     local rc=0
     local output
 
     setup_pr_repo "${work}"
     install_mock_gh "${work}/bin"
+    install_mock_git "${work}/bin" "${REAL_GIT}"
     printf 'EAPI=8\n# updated\n' \
         > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
-
-    cat << EOF > "${work}/bin/git"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ "\${1:-}" == "fetch" ]]; then
-    count=0
-    if [[ -f "${fetch_count_file}" ]]; then
-        count="\$(cat "${fetch_count_file}")"
-    fi
-    count=\$(( count + 1 ))
-    printf '%s\n' "\${count}" > "${fetch_count_file}"
-    printf 'fatal: unable to access origin: simulated network error\n' >&2
-    exit 128
-fi
-if [[ "\${1:-}" == "push" ]]; then
-    printf '1\n' > "${push_count_file}"
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${work}/bin/git"
 
     output="$(
         cd "${work}/repo"
         GH_LOG="${gh_log}" \
         GITHUB_REF_NAME="main" \
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GIT_FAIL_MSG="fatal: unable to access origin: simulated error" \
+        MOCK_GIT_FAIL_SUBS="fetch" \
+        MOCK_GIT_STATE_DIR="${state_dir}" \
         NET_GIT_RETRIES=3 \
         NET_RETRY_DELAY=0 \
         PATH="${work}/bin:${PATH}" \
@@ -491,11 +434,11 @@ EOF
     )" || rc="${?}"
 
     assert_eq "128" "${rc}" "persistent fetch failure exits non-zero"
-    assert_eq "3" "$(cat "${fetch_count_file}")" \
+    assert_eq "3" "$(cat "${state_dir}/fetch")" \
         "persistent fetch failure retries NET_GIT_RETRIES times"
     assert_contains "${output}" "failed to fetch" \
         "persistent fetch failure logs error"
-    if [[ -f "${push_count_file}" ]]; then
+    if [[ -f "${state_dir}/push" ]]; then
         fail "persistent fetch failure must not attempt git push"
     fi
     if [[ -f "${gh_log}" ]]; then
@@ -506,49 +449,22 @@ EOF
 test_github_pr_transient_git_retries() {
     local work="${TMP_DIR}/pr-git-retry"
     local gh_log="${work}/gh.log"
-    local fetch_count_file="${work}/fetch-count"
-    local push_count_file="${work}/push-count"
+    local state_dir="${work}/git-state"
 
     setup_pr_repo "${work}"
     install_mock_gh "${work}/bin"
+    install_mock_git "${work}/bin" "${REAL_GIT}"
     printf 'EAPI=8\n# transient git retry\n' \
         > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
-
-    cat << EOF > "${work}/bin/git"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ "\${1:-}" == "fetch" ]]; then
-    count=0
-    if [[ -f "${fetch_count_file}" ]]; then
-        count="\$(cat "${fetch_count_file}")"
-    fi
-    count=\$(( count + 1 ))
-    printf '%s\n' "\${count}" > "${fetch_count_file}"
-    if (( count == 1 )); then
-        printf 'fatal: transient fetch failure\n' >&2
-        exit 128
-    fi
-elif [[ "\${1:-}" == "push" ]]; then
-    count=0
-    if [[ -f "${push_count_file}" ]]; then
-        count="\$(cat "${push_count_file}")"
-    fi
-    count=\$(( count + 1 ))
-    printf '%s\n' "\${count}" > "${push_count_file}"
-    if (( count == 1 )); then
-        printf 'fatal: transient push failure\n' >&2
-        exit 128
-    fi
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${work}/bin/git"
 
     (
         cd "${work}/repo"
         GH_LOG="${gh_log}" \
         GITHUB_REF_NAME="main" \
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GIT_FAIL_MSG="fatal: transient git failure" \
+        MOCK_GIT_FAIL_ONCE_SUBS="fetch,push" \
+        MOCK_GIT_STATE_DIR="${state_dir}" \
         NET_GIT_RETRIES=3 \
         NET_RETRY_DELAY=0 \
         PATH="${work}/bin:${PATH}" \
@@ -558,9 +474,9 @@ EOF
                 --target "net-vpn/windscribe-bin" >/dev/null 2>&1
     )
 
-    assert_eq "2" "$(cat "${fetch_count_file}")" \
+    assert_eq "2" "$(cat "${state_dir}/fetch")" \
         "transient fetch error retries and recovers"
-    assert_eq "2" "$(cat "${push_count_file}")" \
+    assert_eq "2" "$(cat "${state_dir}/push")" \
         "transient push error retries and recovers"
     if ! git -C "${work}/origin.git" rev-parse --quiet --verify \
         "refs/heads/auto-update/windscribe-bin" >/dev/null; then
@@ -576,72 +492,19 @@ test_github_pr_transient_gh_retries() {
     local state_dir="${work}/state"
 
     setup_pr_repo "${work}"
-    mkdir --parents "${work}/bin" "${state_dir}"
+    mkdir --parents "${state_dir}"
+    install_mock_gh "${work}/bin"
     printf 'EAPI=8\n# transient gh create\n' \
         > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
-
-    cat << EOF > "${work}/bin/gh"
-#!/usr/bin/env bash
-set -euo pipefail
-sub="\${1:-}_\${2:-}"
-printf '%s\n' "\${*}" >> "\${GH_LOG}"
-count_file="${state_dir}/\${sub}"
-count=0
-if [[ -f "\${count_file}" ]]; then
-    count="\$(cat "\${count_file}")"
-fi
-count=\$(( count + 1 ))
-printf '%s\n' "\${count}" > "\${count_file}"
-
-case "\${GH_MODE}" in
-    create_retry)
-        if [[ "\${sub}" == "pr_list" && \${count} -eq 1 ]]; then
-            printf 'HTTP 502 Bad Gateway\n' >&2
-            exit 1
-        fi
-        if [[ "\${sub}" == "pr_create" && \${count} -eq 1 ]]; then
-            printf 'HTTP 503 Service Unavailable\n' >&2
-            exit 1
-        fi
-        ;;
-    edit_retry)
-        if [[ "\${sub}" == "pr_list" ]]; then
-            printf '55\n'
-            exit 0
-        fi
-        if [[ "\${sub}" == "pr_edit" && \${count} -eq 1 ]]; then
-            printf 'HTTP 502 Bad Gateway\n' >&2
-            exit 1
-        fi
-        ;;
-    create_conflict)
-        if [[ "\${sub}" == "pr_list" ]]; then
-            if (( count == 1 )); then
-                exit 0
-            fi
-            printf '88\n'
-            exit 0
-        fi
-        if [[ "\${sub}" == "pr_create" ]]; then
-            if (( count == 1 )); then
-                printf 'Post error: connection reset by peer\n' >&2
-                exit 1
-            fi
-            printf 'a pull request for branch already exists\n' >&2
-            exit 1
-        fi
-        ;;
-esac
-exit 0
-EOF
-    chmod +x "${work}/bin/gh"
 
     (
         cd "${work}/repo"
         GH_LOG="${gh_log}" \
-        GH_MODE="create_retry" \
         GITHUB_REF_NAME="main" \
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_CREATE_FAIL_ONCE=1 \
+        MOCK_GH_PR_LIST_FAIL_ONCE=1 \
+        MOCK_GH_STATE_DIR="${state_dir}" \
         NET_GIT_RETRIES=3 \
         NET_RETRY_DELAY=0 \
         PATH="${work}/bin:${PATH}" \
@@ -661,9 +524,11 @@ EOF
     (
         cd "${work}/repo"
         GH_LOG="${gh_log}" \
-        GH_MODE="edit_retry" \
         GITHUB_REF_NAME="main" \
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_EDIT_FAIL_ONCE=1 \
+        MOCK_GH_PR_OUT="55" \
+        MOCK_GH_STATE_DIR="${state_dir}" \
         NET_GIT_RETRIES=3 \
         NET_RETRY_DELAY=0 \
         PATH="${work}/bin:${PATH}" \
@@ -681,9 +546,12 @@ EOF
     (
         cd "${work}/repo"
         GH_LOG="${gh_log}" \
-        GH_MODE="create_conflict" \
         GITHUB_REF_NAME="main" \
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_CREATE_CONFLICT=1 \
+        MOCK_GH_PR_CREATE_FAIL_ONCE=1 \
+        MOCK_GH_PR_OUT_AFTER_FIRST="88" \
+        MOCK_GH_STATE_DIR="${state_dir}" \
         NET_GIT_RETRIES=3 \
         NET_RETRY_DELAY=0 \
         PATH="${work}/bin:${PATH}" \
@@ -701,40 +569,21 @@ EOF
 test_github_pr_repo_view_retry() {
     local work="${TMP_DIR}/pr-repo-view-retry"
     local gh_log="${work}/gh.log"
-    local repo_count="${work}/repo-view-count"
+    local state_dir="${work}/state"
 
     setup_pr_repo "${work}"
-    mkdir --parents "${work}/bin"
+    install_mock_gh "${work}/bin"
     printf 'EAPI=8\n# repo view retry\n' \
         > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
-
-    cat << EOF > "${work}/bin/gh"
-#!/usr/bin/env bash
-set -euo pipefail
-printf '%s\n' "\${*}" >> "\${GH_LOG}"
-if [[ "\${1:-}" == "repo" && "\${2:-}" == "view" ]]; then
-    count=0
-    if [[ -f "${repo_count}" ]]; then
-        count="\$(cat "${repo_count}")"
-    fi
-    count=\$(( count + 1 ))
-    printf '%s\n' "\${count}" > "${repo_count}"
-    if (( count == 1 )); then
-        printf 'HTTP 502 Bad Gateway\n' >&2
-        exit 1
-    fi
-    printf 'compact-orb/automatic-journey\n'
-    exit 0
-fi
-exit 0
-EOF
-    chmod +x "${work}/bin/gh"
 
     (
         cd "${work}/repo"
         env --unset=GITHUB_REPOSITORY \
             GH_LOG="${gh_log}" \
             GITHUB_REF_NAME="main" \
+            MOCK_GH_REPO="compact-orb/automatic-journey" \
+            MOCK_GH_REPO_FAIL_ONCE=1 \
+            MOCK_GH_STATE_DIR="${state_dir}" \
             NET_GH_RETRIES=2 \
             NET_RETRY_DELAY=0 \
             PATH="${work}/bin:${PATH}" \
@@ -743,7 +592,7 @@ EOF
                 --message "net-vpn/windscribe-bin: update to 1.0.0" \
                 --target "net-vpn/windscribe-bin" >/dev/null 2>&1
     )
-    assert_eq "2" "$(cat "${repo_count}")" \
+    assert_eq "2" "$(cat "${state_dir}/repo_view")" \
         "gh repo view retries once before succeeding"
     assert_contains "$(cat "${gh_log}")" "pr create" \
         "gh repo view retry proceeds to gh pr create"
@@ -757,25 +606,17 @@ test_github_pr_fetch_warning_diagnostics() {
 
     setup_pr_repo "${work}"
     install_mock_gh "${work}/bin"
+    install_mock_git "${work}/bin" "${REAL_GIT}"
     printf 'EAPI=8\n# fetch warning\n' \
         > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
-
-    cat << EOF > "${work}/bin/git"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ "\${1:-}" == "fetch" ]]; then
-    printf 'fatal: authentication failed\n' >&2
-    exit 128
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${work}/bin/git"
 
     (
         cd "${work}/repo"
         GH_LOG="${gh_log}" \
         GITHUB_REF_NAME="main" \
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GIT_FAIL_MSG="fatal: authentication failed" \
+        MOCK_GIT_FAIL_SUBS="fetch" \
         NET_GIT_RETRIES=1 \
         NET_RETRY_DELAY=0 \
         PATH="${work}/bin:${PATH}" \
@@ -801,21 +642,16 @@ test_github_pr_missing_context_error() {
     local rc=0
 
     setup_pr_repo "${work}"
-    mkdir --parents "${work}/bin"
+    install_mock_gh "${work}/bin"
     printf 'EAPI=8\n# missing context\n' \
         > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
-
-    cat << 'EOF' > "${work}/bin/gh"
-#!/usr/bin/env bash
-printf 'gh: authentication required\n' >&2
-exit 1
-EOF
-    chmod +x "${work}/bin/gh"
 
     output="$(
         cd "${work}/repo"
         env --unset=GITHUB_REPOSITORY \
             GITHUB_REF_NAME="main" \
+            MOCK_GH_ERR_MSG="gh: authentication required" \
+            MOCK_GH_FAIL=1 \
             NET_GH_RETRIES=1 \
             NET_RETRY_DELAY=0 \
             PATH="${work}/bin:${PATH}" \
@@ -866,26 +702,7 @@ test_github_pr_body_sections() {
     git -C "${repo_dir}" commit --message="seed body tests" --quiet
     git -C "${repo_dir}" push --quiet origin main
 
-    cat << 'EOF' > "${bin_dir}/gh"
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
-    exit 0
-fi
-if [[ "${1:-}" == "pr" && "${2:-}" == "create" ]]; then
-    shift 2
-    while (( ${#} > 0 )); do
-        if [[ "${1}" == "--body" && ${#} -ge 2 ]]; then
-            printf '%s\n' "${2}" > "${PR_BODY_FILE}"
-            shift 2
-            continue
-        fi
-        shift
-    done
-fi
-exit 0
-EOF
-    chmod +x "${bin_dir}/gh"
+    install_mock_gh "${bin_dir}"
 
     # 1. Changed Manifest includes Manifest Checksums and checksum review line
     printf 'EAPI=8\n# updated with manifest\n' \
@@ -1000,47 +817,21 @@ test_github_pr_create_conflict_edit_failure() {
     local rc=0
 
     setup_pr_repo "${work}"
-    mkdir --parents "${work}/bin" "${state_dir}"
+    mkdir --parents "${state_dir}"
+    install_mock_gh "${work}/bin"
     printf 'EAPI=8\n# conflict edit fail\n' \
         > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
-
-    cat << EOF > "${work}/bin/gh"
-#!/usr/bin/env bash
-set -euo pipefail
-sub="\${1:-}_\${2:-}"
-printf '%s\n' "\${*}" >> "\${GH_LOG}"
-count_file="${state_dir}/\${sub}"
-count=0
-if [[ -f "\${count_file}" ]]; then
-    count="\$(cat "\${count_file}")"
-fi
-count=\$(( count + 1 ))
-printf '%s\n' "\${count}" > "\${count_file}"
-
-if [[ "\${sub}" == "pr_list" ]]; then
-    if (( count == 1 )); then
-        exit 0
-    fi
-    printf '88\n'
-    exit 0
-fi
-if [[ "\${sub}" == "pr_create" ]]; then
-    printf 'a pull request for branch already exists\n' >&2
-    exit 1
-fi
-if [[ "\${sub}" == "pr_edit" ]]; then
-    printf 'HTTP 500 Internal Server Error\n' >&2
-    exit 5
-fi
-exit 0
-EOF
-    chmod +x "${work}/bin/gh"
 
     (
         cd "${work}/repo"
         GH_LOG="${gh_log}" \
         GITHUB_REF_NAME="main" \
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_CREATE_CONFLICT=1 \
+        MOCK_GH_PR_EDIT_FAIL=1 \
+        MOCK_GH_PR_EDIT_RC=5 \
+        MOCK_GH_PR_OUT_AFTER_FIRST="88" \
+        MOCK_GH_STATE_DIR="${state_dir}" \
         NET_GH_RETRIES=2 \
         NET_RETRY_DELAY=0 \
         PATH="${work}/bin:${PATH}" \
@@ -1077,13 +868,8 @@ count=\$(( count + 1 ))
 printf '%s\n' "\${count}" > "${b64_count}"
 exit 42
 EOF
-    cat << EOF > "${bin_dir}/git"
-#!/usr/bin/env bash
-set -euo pipefail
-printf '%s\n' "\${*}" >> "${git_log}"
-exit 0
-EOF
-    chmod +x "${bin_dir}/base64" "${bin_dir}/git"
+    chmod +x "${bin_dir}/base64"
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
 
     (
         # shellcheck source=.scripts/lib-net.sh
@@ -1091,6 +877,8 @@ EOF
         # shellcheck source=.scripts/lib-pr-branch.sh
         source "${SCRIPT_DIR}/lib-pr-branch.sh"
         GH_TOKEN="ghs_test_token" \
+        MOCK_GIT_LOG="${git_log}" \
+        MOCK_GIT_NO_EXEC=1 \
         NET_RETRY_ATTEMPTS=2 \
         NET_RETRY_DELAY=0 \
         PATH="${bin_dir}:${PATH}" \
@@ -1125,28 +913,8 @@ test_github_pr_permission_error_fail_fast() {
     local idx=0
 
     setup_pr_repo "${work}"
-    mkdir --parents "${work}/bin" "${state_dir}"
-
-    cat << EOF > "${work}/bin/gh"
-#!/usr/bin/env bash
-set -euo pipefail
-sub="\${1:-}_\${2:-}"
-printf '%s\n' "\${*}" >> "\${GH_LOG}"
-count_file="${state_dir}/\${sub}"
-count=0
-if [[ -f "\${count_file}" ]]; then
-    count="\$(cat "\${count_file}")"
-fi
-count=\$(( count + 1 ))
-printf '%s\n' "\${count}" > "\${count_file}"
-
-if [[ "\${sub}" == "pr_create" ]]; then
-    printf '%s\n' "\${GH_ERR_MSG}" >&2
-    exit 1
-fi
-exit 0
-EOF
-    chmod +x "${work}/bin/gh"
+    mkdir --parents "${state_dir}"
+    install_mock_gh "${work}/bin"
 
     for err_msg in "${errors[@]}"; do
         idx=$(( idx + 1 ))
@@ -1160,6 +928,8 @@ EOF
             GH_LOG="${gh_log}" \
             GITHUB_REF_NAME="main" \
             GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+            MOCK_GH_PR_CREATE_FAIL=1 \
+            MOCK_GH_STATE_DIR="${state_dir}" \
             NET_GH_RETRIES=4 \
             NET_RETRY_DELAY=0 \
             PATH="${work}/bin:${PATH}" \
@@ -1200,28 +970,8 @@ test_github_pr_transient_errors_exhaust_retries() {
     local idx=0
 
     setup_pr_repo "${work}"
-    mkdir --parents "${work}/bin" "${state_dir}"
-
-    cat << EOF > "${work}/bin/gh"
-#!/usr/bin/env bash
-set -euo pipefail
-sub="\${1:-}_\${2:-}"
-printf '%s\n' "\${*}" >> "\${GH_LOG}"
-count_file="${state_dir}/\${sub}"
-count=0
-if [[ -f "\${count_file}" ]]; then
-    count="\$(cat "\${count_file}")"
-fi
-count=\$(( count + 1 ))
-printf '%s\n' "\${count}" > "\${count_file}"
-
-if [[ "\${sub}" == "pr_create" ]]; then
-    printf '%s\n' "\${GH_ERR_MSG}" >&2
-    exit 1
-fi
-exit 0
-EOF
-    chmod +x "${work}/bin/gh"
+    mkdir --parents "${state_dir}"
+    install_mock_gh "${work}/bin"
 
     for err_msg in "${errors[@]}"; do
         idx=$(( idx + 1 ))
@@ -1235,6 +985,8 @@ EOF
             GH_LOG="${gh_log}" \
             GITHUB_REF_NAME="main" \
             GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+            MOCK_GH_PR_CREATE_FAIL=1 \
+            MOCK_GH_STATE_DIR="${state_dir}" \
             NET_GH_RETRIES=3 \
             NET_RETRY_DELAY=0 \
             PATH="${work}/bin:${PATH}" \

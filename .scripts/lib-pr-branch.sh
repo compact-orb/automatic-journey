@@ -118,6 +118,62 @@ pr_branch_has_open_pr() {
     return 1
 }
 
+_pr_branch_parse_fetch_args() {
+    _PR_FETCH_CHECK_OPEN_PR=1
+    _PR_FETCH_STRICT=0
+    _PR_FETCH_USE_BLOB_FILTER=1
+
+    while (( ${#} > 0 )); do
+        case "${1}" in
+            --no-blob-filter)
+                _PR_FETCH_USE_BLOB_FILTER=0
+                shift
+                ;;
+            --no-open-pr-check)
+                _PR_FETCH_CHECK_OPEN_PR=0
+                shift
+                ;;
+            --strict)
+                _PR_FETCH_STRICT=1
+                shift
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
+
+    _PR_FETCH_REPO_ROOT="${1:-}"
+    _PR_FETCH_RAW_BRANCH="${2:-}"
+}
+
+_pr_branch_validate_origin() {
+    local repo_root="${1}"
+    local pr_branch="${2}"
+    local strict="${3}"
+    local -a git_dir_args=()
+
+    if [[ -n "${repo_root}" && "${repo_root}" != "." ]]; then
+        git_dir_args=(-C "${repo_root}")
+    fi
+
+    if git "${git_dir_args[@]}" rev-parse --is-inside-work-tree \
+        >/dev/null 2>&1 &&
+        git "${git_dir_args[@]}" remote get-url origin >/dev/null 2>&1; then
+        return 0
+    fi
+
+    if (( strict == 1 )); then
+        printf 'Error: origin remote unavailable for %s.\n' \
+            "${pr_branch}" >&2
+    else
+        printf 'Warning: origin remote unavailable for %s; ' \
+            "${pr_branch}" >&2
+        printf 'falling back to main-only check.\n' >&2
+    fi
+    return 1
+}
+
 _pr_branch_fetch_attempt() {
     local rc=0
 
@@ -141,74 +197,24 @@ _pr_branch_fetch_attempt() {
     return "${rc}"
 }
 
-pr_branch_fetch() {
-    local check_open_pr=1
-    local strict=0
-    local use_blob_filter=1
-
-    while (( ${#} > 0 )); do
-        case "${1}" in
-            --no-blob-filter)
-                use_blob_filter=0
-                shift
-                ;;
-            --no-open-pr-check)
-                check_open_pr=0
-                shift
-                ;;
-            --strict)
-                strict=1
-                shift
-                ;;
-            *)
-                break
-                ;;
-        esac
-    done
-
+_pr_branch_fetch_with_retry() {
     local repo_root="${1}"
-    local raw_branch="${2}"
-    local pr_branch
-    local remote_ref
+    local pr_branch="${2}"
+    local strict="${3}"
+    local use_blob_filter="${4}"
+    local remote_ref="refs/remotes/origin/${pr_branch}"
     local _PR_BRANCH_FETCH_ERR=""
     local rc=0
     local -a git_dir_args=()
     local -a fetch_args=(--depth=1 --no-tags --quiet)
 
-    # shellcheck disable=SC2034
-    PR_BRANCH_FETCH_STATUS="error"
-    pr_branch="$(_pr_branch_normalize "${raw_branch}")"
-    if [[ -z "${pr_branch}" ]]; then
-        return 1
-    fi
-
-    if (( check_open_pr == 1 )); then
-        pr_branch_has_open_pr "${repo_root}" "${pr_branch}" || return 1
-    fi
-
     if [[ -n "${repo_root}" && "${repo_root}" != "." ]]; then
         git_dir_args=(-C "${repo_root}")
     fi
-
-    if ! git "${git_dir_args[@]}" rev-parse --is-inside-work-tree \
-        >/dev/null 2>&1 ||
-        ! git "${git_dir_args[@]}" remote get-url origin >/dev/null 2>&1; then
-        if (( strict == 1 )); then
-            printf 'Error: origin remote unavailable for %s.\n' \
-                "${pr_branch}" >&2
-        else
-            printf 'Warning: origin remote unavailable for %s; ' \
-                "${pr_branch}" >&2
-            printf 'falling back to main-only check.\n' >&2
-        fi
-        return 1
-    fi
-
     if (( use_blob_filter == 1 )); then
         fetch_args=(--depth=1 --filter=blob:none --no-tags --quiet)
     fi
 
-    remote_ref="refs/remotes/origin/${pr_branch}"
     if NET_RETRY_ATTEMPTS="${NET_GIT_RETRIES:-4}" \
         NET_RETRY_LABEL="git fetch origin/${pr_branch}" \
         NET_RETRY_STOP_RC=75 \
@@ -232,7 +238,6 @@ pr_branch_fetch() {
     if [[ -n "${_PR_BRANCH_FETCH_ERR}" ]]; then
         printf '%s\n' "${_PR_BRANCH_FETCH_ERR}" >&2
     fi
-
     if (( strict == 1 )); then
         printf 'Error: failed to fetch origin/%s (exit %d).\n' \
             "${pr_branch}" "${rc}" >&2
@@ -243,6 +248,39 @@ pr_branch_fetch() {
         "${pr_branch}" "${rc}" >&2
     printf 'falling back to main-only check.\n' >&2
     return 1
+}
+
+pr_branch_fetch() {
+    local _PR_FETCH_CHECK_OPEN_PR
+    local _PR_FETCH_STRICT
+    local _PR_FETCH_USE_BLOB_FILTER
+    local _PR_FETCH_REPO_ROOT
+    local _PR_FETCH_RAW_BRANCH
+    local pr_branch
+
+    _pr_branch_parse_fetch_args "${@}"
+
+    # shellcheck disable=SC2034
+    PR_BRANCH_FETCH_STATUS="error"
+    pr_branch="$(_pr_branch_normalize "${_PR_FETCH_RAW_BRANCH}")"
+    if [[ -z "${pr_branch}" ]]; then
+        return 1
+    fi
+
+    if (( _PR_FETCH_CHECK_OPEN_PR == 1 )); then
+        pr_branch_has_open_pr "${_PR_FETCH_REPO_ROOT}" "${pr_branch}" ||
+            return 1
+    fi
+
+    _pr_branch_validate_origin \
+        "${_PR_FETCH_REPO_ROOT}" "${pr_branch}" "${_PR_FETCH_STRICT}" ||
+        return 1
+
+    _pr_branch_fetch_with_retry \
+        "${_PR_FETCH_REPO_ROOT}" \
+        "${pr_branch}" \
+        "${_PR_FETCH_STRICT}" \
+        "${_PR_FETCH_USE_BLOB_FILTER}"
 }
 
 pr_branch_list_ebuilds() {
