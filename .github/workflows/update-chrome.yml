@@ -103,26 +103,13 @@ jobs:
             echo "has-changes=false" >> "${GITHUB_OUTPUT}"
           fi
 
+      - name: Install Validation Tools
+        if: steps.check-changes.outputs.has-changes == 'true'
+        uses: ./.github/actions/install-validation-tools
+
       - name: Validate Changes
         if: steps.check-changes.outputs.has-changes == 'true'
-        run: |
-          if ! command -v shellcheck >/dev/null 2>&1 || \
-              ! python3 -c 'import yaml' 2>/dev/null; then
-            apt_opts=(
-              --option=Acquire::Retries=5
-              --option=Acquire::http::Timeout=30
-              --option=Acquire::https::Timeout=30
-              --option=DPkg::Lock::Timeout=60
-            )
-            sudo apt-get "${apt_opts[@]}" update
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install \
-              --no-install-recommends \
-              "${apt_opts[@]}" \
-              --yes \
-              python3-yaml \
-              shellcheck
-          fi
-          ./lint.sh
+        run: ./lint.sh
 
       - name: Upload Updated Package
         if: steps.check-changes.outputs.has-changes == 'true'

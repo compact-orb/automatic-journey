@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate GitHub Actions workflow YAML files."""
+"""Validate GitHub Actions workflow and composite action YAML files."""
 
 import sys
 from pathlib import Path
@@ -18,6 +18,20 @@ CI_GROUP = (
     "${{ github.event.pull_request.number || github.ref }}"
 )
 CI_CANCEL = "${{ github.event_name == 'pull_request' }}"
+
+
+def check_apt_steps(steps: object, label: str) -> None:
+    if not isinstance(steps, list):
+        sys.exit(f"ERROR: {label} steps must be a YAML list")
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        run_cmd = step.get("run")
+        if not isinstance(run_cmd, str) or "apt-get" not in run_cmd:
+            continue
+        for token in APT_TOKENS:
+            if token not in run_cmd:
+                sys.exit(f"ERROR: {label} apt-get step missing {token}")
 
 
 def main(argv: list[str]) -> int:
@@ -76,20 +90,31 @@ def main(argv: list[str]) -> int:
                 sys.exit(
                     f"ERROR: {path} job {job_id} must set timeout-minutes"
                 )
-            for step in job.get("steps", []):
-                if not isinstance(step, dict):
-                    continue
-                run_cmd = step.get("run")
-                if not isinstance(run_cmd, str) or "apt-get" not in run_cmd:
-                    continue
-                for token in APT_TOKENS:
-                    if token not in run_cmd:
-                        sys.exit(
-                            f"ERROR: {path} job {job_id} apt-get step "
-                            f"missing {token}"
-                        )
+            check_apt_steps(job.get("steps", []), f"{path} job {job_id}")
 
-    print(f"Validated {len(paths)} workflow YAML files.")
+    actions_dir = root / ".github" / "actions"
+    action_paths = sorted(actions_dir.glob("*/action.yml"))
+    if actions_dir.exists() and not action_paths:
+        sys.exit("ERROR: No composite action YAML files found")
+
+    for action_path in action_paths:
+        with action_path.open(encoding="utf-8") as handle:
+            data = yaml.safe_load(handle)
+        if not isinstance(data, dict):
+            sys.exit(f"ERROR: {action_path} did not parse to a YAML mapping")
+        runs = data.get("runs")
+        if not isinstance(runs, dict):
+            sys.exit(f"ERROR: {action_path} runs must be a YAML mapping")
+        if runs.get("using") == "composite":
+            check_apt_steps(runs.get("steps", []), str(action_path))
+
+    if action_paths:
+        print(
+            f"Validated {len(paths)} workflow and "
+            f"{len(action_paths)} action YAML files."
+        )
+    else:
+        print(f"Validated {len(paths)} workflow YAML files.")
     return 0
 
 
