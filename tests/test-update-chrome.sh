@@ -842,18 +842,9 @@ test_check_chrome_upstream_matching_and_updates() {
     assert_not_contains "$(cat "${gh_log}")" "pr list" \
         "prefix-only PR_BRANCH skips open PR lookup"
 
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
+
     # 17. Failing git show on PR branch replays stderr and avoids missing-entry
-    local fail_git_bin="${work}/bin-fail-git-show"
-    mkdir --parents "${fail_git_bin}"
-    cat << EOF > "${fail_git_bin}/git"
-#!/usr/bin/env bash
-if [[ "\${1:-}" == "show" ]]; then
-    printf 'fatal: unable to fetch blob for Manifest\n' >&2
-    exit 128
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${fail_git_bin}/git"
     : > "${gh_out}"
     output="$(
         cd "${repo_dir}"
@@ -864,9 +855,11 @@ EOF
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
         MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
         MOCK_GH_PR_OUT="42" \
+        MOCK_GIT_FAIL_MSG="fatal: unable to fetch blob for Manifest" \
+        MOCK_GIT_FAIL_SUBS="show" \
         NET_CURL_RETRIES=0 \
         NET_RETRY_DELAY=0 \
-        PATH="${fail_git_bin}:${bin_dir}:${PATH}" \
+        PATH="${bin_dir}:${PATH}" \
         WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
             "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
     )"
@@ -883,16 +876,6 @@ EOF
         "PR branch git show failure does not report missing Widevine entry"
 
     # 18. PR branch Manifest without Widevine entry still logs missing-entry
-    local empty_git_bin="${work}/bin-empty-manifest-show"
-    mkdir --parents "${empty_git_bin}"
-    cat << EOF > "${empty_git_bin}/git"
-#!/usr/bin/env bash
-if [[ "\${1:-}" == "show" ]]; then
-    exit 0
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${empty_git_bin}/git"
     : > "${gh_out}"
     output="$(
         cd "${repo_dir}"
@@ -903,9 +886,10 @@ EOF
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
         MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
         MOCK_GH_PR_OUT="42" \
+        MOCK_GIT_EMPTY_SUBS="show" \
         NET_CURL_RETRIES=0 \
         NET_RETRY_DELAY=0 \
-        PATH="${empty_git_bin}:${bin_dir}:${PATH}" \
+        PATH="${bin_dir}:${PATH}" \
         WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
             "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
     )"
@@ -1264,7 +1248,7 @@ dispatch = on_block["workflow_dispatch"]
 assert dispatch is None or "inputs" not in dispatch
 assert on_block["schedule"] == [{"cron": "0 20 * * *"}]
 assert data["concurrency"] == {
-    "group": "update-main-chrome",
+    "group": "auto-update/google-chrome",
     "cancel-in-progress": False,
 }
 assert data["permissions"] == {"contents": "read"}

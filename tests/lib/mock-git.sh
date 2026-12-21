@@ -192,6 +192,10 @@ elif _csv_has "${MOCK_GIT_FAIL_ONCE_SUBS:-}" "${sub}"; then
     fi
 fi
 
+if _csv_has "${MOCK_GIT_EMPTY_SUBS:-}" "${sub}"; then
+    exit 0
+fi
+
 if [[ "${MOCK_GIT_NO_EXEC:-0}" == "1" ]]; then
     exit 0
 fi
