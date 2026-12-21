@@ -876,18 +876,9 @@ test_check_chrome_upstream_matching_and_updates() {
     assert_not_contains "$(cat "${gh_log}")" "pr list" \
         "prefix-only PR_BRANCH skips open PR lookup"
 
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
+
     # 17. Failing git show on PR branch replays stderr and avoids missing-entry
-    local fail_git_bin="${work}/bin-fail-git-show"
-    mkdir --parents "${fail_git_bin}"
-    cat << EOF > "${fail_git_bin}/git"
-#!/usr/bin/env bash
-if [[ "\${1:-}" == "show" ]]; then
-    printf 'fatal: unable to fetch blob for Manifest\n' >&2
-    exit 128
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${fail_git_bin}/git"
     : > "${gh_out}"
     output="$(
         cd "${repo_dir}"
@@ -898,9 +889,11 @@ EOF
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
         MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
         MOCK_GH_PR_OUT="42" \
+        MOCK_GIT_FAIL_MSG="fatal: unable to fetch blob for Manifest" \
+        MOCK_GIT_FAIL_SUBS="show" \
         NET_CURL_RETRIES=0 \
         NET_RETRY_DELAY=0 \
-        PATH="${fail_git_bin}:${bin_dir}:${PATH}" \
+        PATH="${bin_dir}:${PATH}" \
         WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
             "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
     )"
@@ -917,16 +910,6 @@ EOF
         "PR branch git show failure does not report missing Widevine entry"
 
     # 18. PR branch Manifest without Widevine entry still logs missing-entry
-    local empty_git_bin="${work}/bin-empty-manifest-show"
-    mkdir --parents "${empty_git_bin}"
-    cat << EOF > "${empty_git_bin}/git"
-#!/usr/bin/env bash
-if [[ "\${1:-}" == "show" ]]; then
-    exit 0
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${empty_git_bin}/git"
     : > "${gh_out}"
     output="$(
         cd "${repo_dir}"
@@ -937,9 +920,10 @@ EOF
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
         MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
         MOCK_GH_PR_OUT="42" \
+        MOCK_GIT_EMPTY_SUBS="show" \
         NET_CURL_RETRIES=0 \
         NET_RETRY_DELAY=0 \
-        PATH="${empty_git_bin}:${bin_dir}:${PATH}" \
+        PATH="${bin_dir}:${PATH}" \
         WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
             "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
     )"
@@ -1298,7 +1282,7 @@ dispatch = on_block["workflow_dispatch"]
 assert dispatch is None or "inputs" not in dispatch
 assert on_block["schedule"] == [{"cron": "0 20 * * *"}]
 assert data["concurrency"] == {
-    "group": "update-main-chrome",
+    "group": "auto-update/google-chrome",
     "cancel-in-progress": False,
 }
 assert data["permissions"] == {"contents": "read"}
@@ -1862,6 +1846,84 @@ EOF
         "src_install reports /etc/default/google-chrome write failure"
 }
 
+test_check_chrome_upstream_git_show_retries() {
+    local work="${TMP_DIR}/check-chrome-show-retry"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local gh_out="${work}/github_output"
+    local state_dir="${work}/git-state"
+    local sub_tmp="${work}/tmp"
+    local output=""
+
+    setup_check_chrome_upstream_work "${work}"
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
+    mkdir --parents "${sub_tmp}"
+
+    # 1. Transient promisor git show failure retries and recovers
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        CURL_STATIC_BODY="widevine-binary-v1" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
+        MOCK_GH_PR_OUT="42" \
+        MOCK_GIT_FAIL_MSG="fatal: unable to access promisor remote" \
+        MOCK_GIT_FAIL_ONCE_SUBS="show" \
+        MOCK_GIT_STATE_DIR="${state_dir}" \
+        NET_CURL_RETRIES=0 \
+        NET_GIT_RETRIES=3 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+        TMPDIR="${sub_tmp}" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=false" "$(cat "${gh_out}")" \
+        "transient git show failure recovers to should_update=false"
+    assert_eq "2" "$(cat "${state_dir}/show")" \
+        "transient git show failure retries once before succeeding"
+    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
+        "check-chrome-upstream.sh leaves no temp files on recovery"
+
+    # 2. Persistent git show failure exhausts retries and falls back
+    rm --force --recursive "${state_dir}"
+    : > "${gh_out}"
+    output="$(
+        cd "${repo_dir}"
+        CURL_STATIC_BODY="widevine-binary-v1" \
+        GITHUB_EVENT_NAME="schedule" \
+        GITHUB_OUTPUT="${gh_out}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
+        MOCK_GH_PR_OUT="42" \
+        MOCK_GIT_FAIL_MSG="fatal: unable to access promisor remote" \
+        MOCK_GIT_FAIL_SUBS="show" \
+        MOCK_GIT_STATE_DIR="${state_dir}" \
+        NET_CURL_RETRIES=0 \
+        NET_GIT_RETRIES=3 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+        TMPDIR="${sub_tmp}" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "persistent git show failure falls back to should_update=true"
+    assert_eq "3" "$(cat "${state_dir}/show")" \
+        "persistent git show failure retries NET_GIT_RETRIES times"
+    assert_contains "${output}" "Warning: git show failed" \
+        "persistent git show failure uses git show retry label"
+    assert_contains "${output}" "fatal: unable to access promisor remote" \
+        "persistent git show failure replays git stderr"
+    assert_contains "${output}" \
+        "Warning: failed to read Manifest on origin/auto-update/google-chrome" \
+        "persistent git show failure logs Manifest warning"
+    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
+        "check-chrome-upstream.sh leaves no temp files on failure"
+}
+
 test_chrome_source_guard_and_deb_filename
 test_chrome_manifest_helpers
 test_chrome_stage_metadata_and_ebuild_units
@@ -1875,6 +1937,7 @@ test_chrome_prunes_obsolete_ebuilds
 test_check_chrome_upstream_manual_and_fallbacks
 test_chrome_helper_help_and_missing_mirror_dir
 test_check_chrome_upstream_matching_and_updates
+test_check_chrome_upstream_git_show_retries
 test_fetch_chrome_tree_verified_and_fail_closed
 test_fetch_chrome_tree_api_fallback
 test_fetch_chrome_tree_fetch_fallback

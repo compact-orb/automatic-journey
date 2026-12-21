@@ -452,7 +452,7 @@ test_github_pr_force_pushed_tracking_ref() {
     git -C "${work}/repo" add --all
     git -C "${work}/repo" commit --message="commit B" --quiet
     commit_b="$(git -C "${work}/repo" rev-parse HEAD)"
-    git -C "${work}/repo" push --quiet --force origin "${pr_branch}"
+    git -C "${work}/repo" push --force --quiet origin "${pr_branch}"
     git -C "${work}/repo" checkout --quiet main
     git -C "${work}/repo" branch -D "${pr_branch}" >/dev/null
 
@@ -1144,6 +1144,49 @@ test_github_pr_transient_errors_exhaust_retries() {
     done
 }
 
+test_github_pr_diff_failure_aborts() {
+    local work="${TMP_DIR}/pr-diff-fail"
+    local gh_log="${work}/gh.log"
+    local sub_tmp="${work}/tmp"
+    local output=""
+    local rc=0
+
+    setup_pr_repo "${work}"
+    mkdir --parents "${sub_tmp}"
+    install_mock_gh "${work}/bin"
+    install_mock_git "${work}/bin" "${REAL_GIT}"
+    printf 'EAPI=8\n# diff failure test\n' \
+        > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+
+    output="$(
+        cd "${work}/repo"
+        GH_LOG="${gh_log}" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GIT_FAIL_MSG="fatal: simulated diff error" \
+        MOCK_GIT_FAIL_SUBS="diff" \
+        NET_GIT_RETRIES=1 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+        TMPDIR="${sub_tmp}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/windscribe-bin" \
+                --message "net-vpn/windscribe-bin: update to 1.0.0" \
+                --target "net-vpn/windscribe-bin" 2>&1
+    )" || rc="${?}"
+
+    if (( rc == 0 )); then
+        fail "github-pr.sh should exit non-zero when git diff fails"
+    fi
+    assert_contains "${output}" "fatal: simulated diff error" \
+        "git diff failure preserves git stderr"
+    if [[ -f "${gh_log}" ]]; then
+        fail "git diff failure must abort before invoking gh"
+    fi
+    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
+        "github-pr.sh EXIT trap cleans tmp_index on git diff failure"
+}
+
 test_github_pr_option_validation
 test_github_pr_protected_branches
 test_github_pr_clean_tree_noop
@@ -1165,4 +1208,5 @@ test_github_pr_create_conflict_edit_failure
 test_github_pr_base64_failure_aborts_git
 test_github_pr_permission_error_fail_fast
 test_github_pr_transient_errors_exhaust_retries
+test_github_pr_diff_failure_aborts
 echo "All github-pr tests passed."

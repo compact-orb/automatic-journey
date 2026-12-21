@@ -17,7 +17,7 @@ usage() {
 Usage: check-chrome-upstream.sh [options]
 
 Check whether upstream Gentoo google-chrome ebuilds or Widevine checksums
-differ from the local overlay or the open PR_BRANCH branch, and emit
+differ from the local overlay or the configured open PR branch, and emit
 should_update=true|false to GITHUB_OUTPUT (or stdout if unset). Upstream
 API checks run only when GITHUB_EVENT_NAME=schedule.
 
@@ -97,7 +97,6 @@ local_ebuilds="$(
 
 widevine_is_up_to_date() {
     local recorded_line="${1}"
-    local tmp_dir=""
     local current_line=""
 
     if [[ -z "${recorded_line}" ]]; then
@@ -110,18 +109,17 @@ widevine_is_up_to_date() {
         return 3
     fi
 
-    tmp_dir="$(mktemp --directory)" || return 3
     if ! current_line="$(
+        tmp_dir="$(mktemp --directory)" || exit 3
+        trap 'rm --force --recursive "${tmp_dir}"' EXIT
         dist_manifest_entry "${WIDEVINE_URL}" \
             "${tmp_dir}/libwidevinecdm.so" \
             "libwidevinecdm.so"
     )"; then
-        rm --force --recursive "${tmp_dir}"
         printf 'Warning: Failed to fetch %s; ' "${WIDEVINE_URL}" >&2
         printf 'falling back to full sync.\n' >&2
         return 3
     fi
-    rm --force --recursive "${tmp_dir}"
 
     if [[ "${current_line}" == "${recorded_line}" ]]; then
         return 0
@@ -212,26 +210,20 @@ else
     if [[ -n "${pr_ebuilds}" && "${upstream_ebuilds}" == "${pr_ebuilds}" ]];
     then
         pr_ref="refs/remotes/origin/${pr_branch}"
-        show_err_file="$(mktemp)"
         show_rc=0
         pr_manifest="$(
-            pr_branch_git show \
-                "${pr_ref}:www-client/google-chrome/Manifest" \
-                2>"${show_err_file}"
+            NET_RETRY_LABEL="git show" \
+                pr_branch_run_capture_stderr \
+                    net_retry pr_branch_git show \
+                        "${pr_ref}:www-client/google-chrome/Manifest"
         )" || show_rc="${?}"
         if (( show_rc != 0 )); then
-            show_err="$(cat "${show_err_file}")"
-            rm --force "${show_err_file}"
-            if [[ -n "${show_err}" ]]; then
-                printf '%s\n' "${show_err}" >&2
-            fi
             printf 'Warning: failed to read Manifest on origin/%s ' \
                 "${pr_branch}" >&2
             printf '(exit %d); falling back to full sync.\n' \
                 "${show_rc}" >&2
             emit_should_update "true"
         else
-            rm --force "${show_err_file}"
             check_widevine_manifest "${pr_manifest}" "origin/${pr_branch}"
         fi
     else

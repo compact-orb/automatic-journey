@@ -783,46 +783,15 @@ test_pr_branch_gh_retries_and_timeout() {
     local rc=0
 
     init_test_repo "${repo_dir}"
-    mkdir --parents "${bin_dir}"
-
-    cat << EOF > "${bin_dir}/gh"
-#!/usr/bin/env bash
-set -euo pipefail
-count=0
-if [[ -f "${gh_count}" ]]; then
-    count="\$(cat "${gh_count}")"
-fi
-count=\$(( count + 1 ))
-printf '%s\n' "\${count}" > "${gh_count}"
-if [[ "\${MOCK_GH_MODE:-}" == "hang" ]]; then
-    sleep 5
-    exit 0
-fi
-if [[ "\${MOCK_GH_MODE:-}" == "always-fail" ]]; then
-    printf 'simulated gh failure\n' >&2
-    exit 1
-fi
-if [[ "\${MOCK_GH_MODE:-}" == "transient" && \${count} -lt 2 ]]; then
-    printf 'transient gh failure\n' >&2
-    exit 1
-fi
-if [[ "\${1:-}" == "repo" && "\${2:-}" == "view" ]]; then
-    printf 'compact-orb/automatic-journey\n'
-    exit 0
-fi
-if [[ "\${1:-}" == "pr" && "\${2:-}" == "list" ]]; then
-    printf '77\n'
-    exit 0
-fi
-exit 1
-EOF
-    chmod +x "${bin_dir}/gh"
+    install_mock_gh "${bin_dir}"
 
     # 1. _pr_branch_resolve_repo retries transient gh repo view failure
     rm --force "${gh_count}"
     out="$(
         env --unset=GITHUB_REPOSITORY \
-            MOCK_GH_MODE="transient" \
+            MOCK_GH_COUNT_FILE="${gh_count}" \
+            MOCK_GH_FAIL_BELOW=2 \
+            MOCK_GH_REPO="compact-orb/automatic-journey" \
             NET_GH_RETRIES=3 \
             NET_GH_TIMEOUT=5 \
             NET_RETRY_DELAY=0 \
@@ -842,7 +811,9 @@ EOF
     rc=0
     err_output="$(
         env --unset=GITHUB_REPOSITORY \
-            MOCK_GH_MODE="always-fail" \
+            MOCK_GH_COUNT_FILE="${gh_count}" \
+            MOCK_GH_ERR_MSG="simulated gh failure" \
+            MOCK_GH_FAIL=1 \
             NET_GH_RETRIES=2 \
             NET_GH_TIMEOUT=5 \
             NET_RETRY_DELAY=0 \
@@ -867,6 +838,7 @@ EOF
     rc=0
     err_output="$(
         env --unset=GITHUB_REPOSITORY \
+            MOCK_GH_COUNT_FILE="${gh_count}" \
             MOCK_GH_MODE="hang" \
             NET_GH_RETRIES=1 \
             NET_GH_TIMEOUT=1 \
@@ -890,7 +862,9 @@ EOF
     rc=0
     err_output="$(
         env --unset=GITHUB_REPOSITORY \
-            MOCK_GH_MODE="always-fail" \
+            MOCK_GH_COUNT_FILE="${gh_count}" \
+            MOCK_GH_ERR_MSG="simulated gh failure" \
+            MOCK_GH_FAIL=1 \
             NET_GH_RETRIES=1 \
             NET_GH_TIMEOUT=5 \
             NET_RETRY_DELAY=0 \
@@ -917,7 +891,9 @@ EOF
     # 4. pr_branch_has_open_pr retries transient gh pr list failure
     rm --force "${gh_count}"
     if ! GITHUB_REPOSITORY="compact-orb/automatic-journey" \
-        MOCK_GH_MODE="transient" \
+        MOCK_GH_COUNT_FILE="${gh_count}" \
+        MOCK_GH_FAIL_BELOW=2 \
+        MOCK_GH_PR_OUT="77" \
         NET_GH_RETRIES=3 \
         NET_GH_TIMEOUT=5 \
         NET_RETRY_DELAY=0 \
@@ -933,7 +909,9 @@ EOF
     rc=0
     err_output="$(
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
-        MOCK_GH_MODE="always-fail" \
+        MOCK_GH_COUNT_FILE="${gh_count}" \
+        MOCK_GH_ERR_MSG="simulated gh failure" \
+        MOCK_GH_FAIL=1 \
         NET_GH_RETRIES=2 \
         NET_GH_TIMEOUT=5 \
         NET_RETRY_DELAY=0 \
@@ -952,6 +930,7 @@ EOF
     rc=0
     err_output="$(
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_COUNT_FILE="${gh_count}" \
         MOCK_GH_MODE="hang" \
         NET_GH_RETRIES=1 \
         NET_GH_TIMEOUT=1 \
@@ -1295,12 +1274,20 @@ assert update_job.get("outputs", {}) == {
     "path": "${{ steps.target.outputs.path }}",
 }
 u_steps = {s["name"]: s for s in update_job["steps"]}
-assert "category/package" in u_steps["Validate Target"]["run"]
+assert u_steps["Validate Target"]["run"].strip() == (
+    "./.scripts/reusable-package-update.sh validate-target"
+)
 assert (
     u_steps["Checkout Repository"]["with"].get("persist-credentials") is False
 )
 assert u_steps["Run Update Script"]["env"].get("GH_TOKEN") == (
     "${{ secrets.GITHUB_TOKEN }}"
+)
+assert u_steps["Run Update Script"]["run"].strip() == (
+    "./.scripts/reusable-package-update.sh run-update"
+)
+assert u_steps["Check for Changes"]["run"].strip() == (
+    "./.scripts/reusable-package-update.sh check-changes"
 )
 install_step = u_steps["Install Validation Tools"]
 assert (
@@ -1340,17 +1327,15 @@ assert p_steps["Download Updated Package"]["with"]["path"].startswith(
 assert p_steps["Restore Updated Package"]["env"]["TARGET"] == (
     "${{ needs.update.outputs.path }}"
 )
-assert 'rm --force --recursive -- "${target}"' in (
-    p_steps["Restore Updated Package"]["run"]
+assert p_steps["Restore Updated Package"]["run"].strip() == (
+    "./.scripts/reusable-package-update.sh restore-artifact"
 )
 pr_step = p_steps["Open Pull Request"]
 assert pr_step["env"].get("GH_TOKEN") == "${{ secrets.GITHUB_TOKEN }}"
 assert pr_step["env"].get("TARGET") == "${{ needs.update.outputs.path }}"
-assert "source ./.scripts/ebuild-common.sh" in pr_step["run"]
-assert "select_latest_ebuild" in pr_step["run"]
-assert "ebuilds[0]" not in pr_step["run"]
-assert "extract_version" in pr_step["run"]
-assert "./.scripts/github-pr.sh" in pr_step["run"]
+assert pr_step["run"].strip() == (
+    "./.scripts/reusable-package-update.sh open-pr"
+)
 EOF
 }
 
@@ -1576,7 +1561,10 @@ assert action["runs"]["using"] == "composite"
 steps = action["runs"]["steps"]
 assert len(steps) == 1
 assert steps[0]["shell"] == "bash"
-run_cmd = steps[0]["run"]
+assert steps[0]["run"].strip() == "./.scripts/install-validation-tools.sh"
+script_text = (
+    root / ".scripts/install-validation-tools.sh"
+).read_text(encoding="utf-8")
 for token in (
     "Acquire::Retries=5",
     "Acquire::http::Timeout=30",
@@ -1586,7 +1574,7 @@ for token in (
     "python3-yaml",
     "shellcheck",
 ):
-    assert token in run_cmd, f"missing {token}"
+    assert token in script_text, f"missing {token}"
 
 ci_path = root / ".github/workflows/ci.yml"
 ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
@@ -1684,6 +1672,99 @@ test_updater_validation_error_hints() {
         "update-mcpelauncher.sh empty version suggests explicit argument"
 }
 
+test_pr_branch_ls_tree_failure_and_trap_preservation() {
+    local work="${TMP_DIR}/pr-branch-ls-tree-trap"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local sub_tmp="${work}/tmp"
+    local trap_marker="${work}/caller-trap.txt"
+    local output=""
+    local rc=0
+
+    install_mock_gh_pr_list "${bin_dir}"
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
+    init_test_repo_with_origin "${repo_dir}" "${work}/origin.git"
+    mkdir --parents "${repo_dir}/pkg" "${sub_tmp}"
+    printf 'EAPI=8\n' > "${repo_dir}/pkg/pkg-1.0.ebuild"
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="initial" --quiet
+    git -C "${repo_dir}" push --quiet origin main
+    push_pr_branch_ebuild "${repo_dir}" "auto-update/pkg" "pkg" \
+        "pkg-1.0.ebuild" "pkg-2.0.ebuild"
+
+    # shellcheck source=.scripts/lib-pr-branch.sh
+    source "${SCRIPT_DIR}/lib-pr-branch.sh"
+
+    # 1. git ls-tree failure propagates non-zero exit status
+    rc=0
+    output="$(
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_OUT="42" \
+        MOCK_GIT_FAIL_MSG="fatal: simulated ls-tree error" \
+        MOCK_GIT_FAIL_SUBS="ls-tree" \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_list_ebuilds "${repo_dir}" "auto-update/pkg" \
+                "pkg" "pkg" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "git ls-tree failure returns 1"
+    assert_contains "${output}" "fatal: simulated ls-tree error" \
+        "git ls-tree failure preserves git stderr"
+
+    # 2. Empty git ls-tree output succeeds with zero entries
+    rc=0
+    output="$(
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_OUT="42" \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_list_ebuilds "${repo_dir}" "auto-update/pkg" \
+                "missing-dir" "pkg" 2>&1
+    )" || rc="${?}"
+    assert_eq "0" "${rc}" "empty git ls-tree output returns 0"
+    assert_eq "" "${output}" "empty git ls-tree output emits zero entries"
+
+    # 3. Subshell-trapped helpers preserve caller EXIT trap and clean temp files
+    output="$(
+        env --unset=GITHUB_REPOSITORY \
+            MOCK_GH_PR_ERR="HTTP 500: simulated error" \
+            MOCK_GH_PR_FAIL=1 \
+            MOCK_GH_REPO_ERR="gh: auth required" \
+            MOCK_GH_REPO_FAIL=1 \
+            NET_GH_RETRIES=1 \
+            NET_RETRY_DELAY=0 \
+            PATH="${bin_dir}:${PATH}" \
+            TMPDIR="${sub_tmp}" \
+            bash -euo pipefail -c '
+                trap "printf caller-trap-ran > \"'"${trap_marker}"'\"" EXIT
+                source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
+                ok_out="$(
+                    pr_branch_run_capture_stderr bash -c \
+                        "printf ok-out; printf hidden-err >&2"
+                )"
+                printf "ok=%s\n" "${ok_out}"
+                fail_rc=0
+                pr_branch_run_capture_stderr bash -c \
+                    "printf visible-err >&2; exit 7" || fail_rc="${?}"
+                printf "fail_rc=%d\n" "${fail_rc}"
+                _pr_branch_resolve_repo "'"${repo_dir}"'" >/dev/null || true
+                GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+                    pr_branch_has_open_pr "'"${repo_dir}"'" \
+                        "auto-update/pkg" || true
+            ' 2>&1
+    )"
+    assert_contains "${output}" "ok=ok-out" \
+        "stderr helper preserves stdout on success"
+    assert_not_contains "${output}" "hidden-err" \
+        "stderr helper suppresses stderr on success"
+    assert_contains "${output}" "visible-err" \
+        "stderr helper replays stderr on failure"
+    assert_contains "${output}" "fail_rc=7" \
+        "stderr helper preserves non-zero exit code"
+    assert_eq "caller-trap-ran" "$(cat "${trap_marker}")" \
+        "library helpers preserve caller EXIT trap"
+    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
+        "library helpers leave no temporary files behind"
+}
+
 test_scripts_help_flag
 test_windscribe_preserves_revision_ebuild
 test_windscribe_download_failure_atomic
@@ -1708,4 +1789,5 @@ test_nightcap_missing_egit_commit_atomic
 test_pr_branch_refs_heads_normalization
 test_validation_tools_action_and_lint
 test_updater_validation_error_hints
+test_pr_branch_ls_tree_failure_and_trap_preservation
 echo "All updater tests passed."

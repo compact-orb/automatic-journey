@@ -163,8 +163,14 @@ else
 fi
 
 build_pr_body() {
+    local diff_out
     local change_type file_path
     local manifest_changed=0
+
+    diff_out="$(
+        git diff --name-status --no-renames \
+            "${BASE_OID}" "${TREE_OID}" -- "${TARGET_DIR}"
+    )" || return 1
 
     printf 'Automated package update for `%s` targeting `%s`.\n\n' \
         "${TARGET_DIR}" "${BASE_BRANCH}"
@@ -176,8 +182,7 @@ build_pr_body() {
             "${change_type}" != "D" ]]; then
             manifest_changed=1
         fi
-    done < <(git diff --name-status --no-renames \
-        "${BASE_OID}" "${TREE_OID}" -- "${TARGET_DIR}")
+    done <<< "${diff_out}"
 
     if (( manifest_changed == 1 )) && [[ -f "${TARGET_DIR}/Manifest" ]]; then
         printf '\n### Manifest Checksums\n\n```\n'
@@ -280,6 +285,8 @@ create_pr_attempt() {
         printf 'Error: PR creation failed due to repository permissions. ' >&2
         printf 'Enable "Allow GitHub Actions to create and approve pull ' >&2
         printf 'requests" in repository Actions settings.\n' >&2
+        # Exit directly instead of returning to abort the net_retry loop
+        # on permanent permission errors.
         exit "${rc}"
     fi
 

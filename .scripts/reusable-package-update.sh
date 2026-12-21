@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# Step handlers for .github/workflows/reusable-package-update.yml.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+usage() {
+    cat << 'EOF'
+Usage: reusable-package-update.sh <subcommand>
+
+Subcommands:
+  validate-target   Validate TARGET and emit artifact-name/path outputs
+  run-update        Run SCRIPT with optional SCRIPT_ARG and PR_BRANCH
+  check-changes     Detect git changes under TARGET and emit has-changes
+  restore-artifact  Safely restore ARTIFACT_DIR into TARGET
+  open-pr           Determine commit message and invoke github-pr.sh
+  --help, -h        Show this help message
+EOF
+}
+
+cmd_validate_target() {
+    local raw_target="${TARGET:-}"
+    local target="${raw_target%/}"
+    local pattern='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
+
+    if [[ ! "${target}" =~ ${pattern} ]]; then
+        printf 'Error: Invalid target directory: %s ' "${raw_target}" >&2
+        printf '(expected category/package).\n' >&2
+        exit 1
+    fi
+    if [[ ! -d "${target}" ]]; then
+        echo "Error: Target directory does not exist: ${target}" >&2
+        exit 1
+    fi
+    if [[ -z "${GITHUB_OUTPUT:-}" ]]; then
+        echo "Error: GITHUB_OUTPUT is required." >&2
+        exit 1
+    fi
+    echo "artifact-name=package-update-${target//\//-}" >> "${GITHUB_OUTPUT}"
+    echo "path=${target}" >> "${GITHUB_OUTPUT}"
+}
+
+cmd_run_update() {
+    local target="${TARGET:-}"
+    target="${target%/}"
+    local script="${SCRIPT:-}"
+    local script_arg="${SCRIPT_ARG:-}"
+    local pkg="${target##*/}"
+
+    if [[ -z "${target}" || -z "${script}" ]]; then
+        echo "Error: TARGET and SCRIPT are required." >&2
+        exit 1
+    fi
+    if [[ "${GITHUB_EVENT_NAME:-}" == "schedule" ]]; then
+        export PR_BRANCH="auto-update/${pkg}"
+    fi
+    if [[ -n "${script_arg}" ]]; then
+        "${script}" "${script_arg}"
+    else
+        "${script}"
+    fi
+}
+
+cmd_check_changes() {
+    local target="${TARGET:-}"
+    target="${target%/}"
+    local status_output
+
+    if [[ -z "${target}" || -z "${GITHUB_OUTPUT:-}" ]]; then
+        echo "Error: TARGET and GITHUB_OUTPUT are required." >&2
+        exit 1
+    fi
+    status_output="$(git status --porcelain -- "${target}")"
+    if [[ -n "${status_output}" ]]; then
+        echo "Changes detected in ${target}."
+        echo "has-changes=true" >> "${GITHUB_OUTPUT}"
+    else
+        echo "No changes in ${target}; skipping validation and PR."
+        echo "has-changes=false" >> "${GITHUB_OUTPUT}"
+    fi
+}
+
+cmd_restore_artifact() {
+    local artifact_dir="${ARTIFACT_DIR:-}"
+    local target="${TARGET:-}"
+    target="${target%/}"
+
+    if [[ -z "${target}" ]]; then
+        echo "Error: TARGET is required." >&2
+        exit 1
+    fi
+    if [[ -z "${artifact_dir}" || ! -d "${artifact_dir}" ]]; then
+        echo "Error: Artifact directory missing: ${artifact_dir}" >&2
+        exit 1
+    fi
+    if [[ -z "$(find "${artifact_dir}" -mindepth 1 -maxdepth 1 \
+        -print -quit)" ]]; then
+        echo "Error: Artifact directory is empty." >&2
+        exit 1
+    fi
+    if [[ -n "$(find "${artifact_dir}" -type l -print -quit)" ]]; then
+        echo "Error: Refusing symlink in package artifact." >&2
+        exit 1
+    fi
+    rm --force --recursive -- "${target}"
+    mkdir --parents -- "${target}"
+    cp --archive -- "${artifact_dir}/." "${target}/"
+}
+
+cmd_open_pr() {
+    local target="${TARGET:-}"
+    target="${target%/}"
+    local pkg="${target##*/}"
+    local commit_msg=""
+    local latest_ebuild=""
+    local version=""
+
+    if [[ -z "${target}" ]]; then
+        echo "Error: TARGET is required." >&2
+        exit 1
+    fi
+
+    # shellcheck source=.scripts/ebuild-common.sh
+    source "${SCRIPT_DIR}/ebuild-common.sh"
+
+    if [[ -n "${COMMIT_MESSAGE:-}" ]]; then
+        commit_msg="${COMMIT_MESSAGE}"
+    else
+        if ! latest_ebuild="$(
+            select_latest_ebuild "${target}" "${pkg}"
+        )"; then
+            echo "Error: No ebuild found in ${target}." >&2
+            exit 1
+        fi
+        version="$(extract_version "${target}" "${latest_ebuild}")"
+        commit_msg="${target}: update to ${version}"
+    fi
+    "${SCRIPT_DIR}/github-pr.sh" \
+        --branch "auto-update/${pkg}" \
+        --message "${commit_msg}" \
+        --target "${target}"
+}
+
+main() {
+    if (( $# != 1 )); then
+        echo "Error: Expected exactly one subcommand." >&2
+        usage >&2
+        exit 1
+    fi
+
+    case "${1}" in
+        validate-target)
+            cmd_validate_target
+            ;;
+        run-update)
+            cmd_run_update
+            ;;
+        check-changes)
+            cmd_check_changes
+            ;;
+        restore-artifact)
+            cmd_restore_artifact
+            ;;
+        open-pr)
+            cmd_open_pr
+            ;;
+        -h|--help)
+            usage
+            ;;
+        *)
+            printf 'Error: Unknown subcommand: %s\n' "${1}" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi

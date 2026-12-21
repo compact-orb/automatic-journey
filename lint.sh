@@ -39,6 +39,10 @@ check_shell_scripts() {
     for script in "${scripts[@]}"; do
         bash -n "${script}"
     done
+    if ! command -v shellcheck >/dev/null 2>&1; then
+        echo "ERROR: shellcheck is required" >&2
+        return 1
+    fi
     shellcheck --severity=warning "${scripts[@]}"
     check_line_length "${scripts[@]}"
     echo "Checked ${#scripts[@]} shell scripts."
@@ -52,14 +56,12 @@ check_python_scripts() {
         exit 1
     fi
 
-    local pycache_dir
-    pycache_dir="$(mktemp --directory)"
-    if ! PYTHONPYCACHEPREFIX="${pycache_dir}" \
-        python3 -m py_compile "${py_scripts[@]}"; then
-        rm --force --recursive "${pycache_dir}"
-        exit 1
-    fi
-    rm --force --recursive "${pycache_dir}"
+    (
+        pycache_dir="$(mktemp --directory)"
+        trap 'rm --force --recursive "${pycache_dir}"' EXIT
+        PYTHONPYCACHEPREFIX="${pycache_dir}" \
+            python3 -m py_compile "${py_scripts[@]}"
+    ) || exit 1
     check_line_length "${py_scripts[@]}"
     echo "Checked ${#py_scripts[@]} Python scripts."
 }

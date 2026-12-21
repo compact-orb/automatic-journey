@@ -16,6 +16,9 @@ _pr_branch_normalize() {
     printf '%s\n' "${branch}"
 }
 
+# Force LC_ALL=C so Git emits English diagnostics; _pr_branch_fetch_attempt
+# matches the English stderr substring "couldn't find remote ref" to detect
+# missing remote branches without retrying.
 pr_branch_git() {
     if [[ -n "${GH_TOKEN:-}" ]]; then
         local server_url="${GITHUB_SERVER_URL:-https://github.com}"
@@ -34,11 +37,31 @@ pr_branch_git() {
     fi
 }
 
+pr_branch_run_capture_stderr() {
+    if (( ${#} == 0 )); then
+        return 1
+    fi
+
+    (
+        local err_file
+        local rc=0
+
+        err_file="$(mktemp)" || exit 1
+        trap 'rm --force "${err_file}"' EXIT
+
+        "${@}" 2>"${err_file}" || rc="${?}"
+        if (( rc != 0 )); then
+            if [[ -s "${err_file}" ]]; then
+                cat "${err_file}" >&2
+            fi
+            exit "${rc}"
+        fi
+    )
+}
+
 _pr_branch_resolve_repo() {
     local repo_root="${1:-.}"
     local repo="${GITHUB_REPOSITORY:-}"
-    local err_file=""
-    local repo_err=""
     local rc=0
 
     if [[ -n "${repo}" ]]; then
@@ -46,25 +69,17 @@ _pr_branch_resolve_repo() {
         return 0
     fi
 
-    err_file="$(mktemp)"
     repo="$(
-        {
-            cd "${repo_root}" &&
+        cd "${repo_root}" &&
+            pr_branch_run_capture_stderr \
                 net_gh repo view --jq .nameWithOwner --json nameWithOwner
-        } 2>"${err_file}"
     )" || rc="${?}"
 
     if (( rc != 0 )); then
-        repo_err="$(cat "${err_file}")"
-        rm --force "${err_file}"
-        if [[ -n "${repo_err}" ]]; then
-            printf '%s\n' "${repo_err}" >&2
-        fi
         printf 'Warning: failed to resolve repository via gh ' >&2
         printf '(exit %d).\n' "${rc}" >&2
         return 1
     fi
-    rm --force "${err_file}"
     if [[ -n "${repo}" ]]; then
         printf '%s\n' "${repo}"
         return 0
@@ -103,8 +118,6 @@ pr_branch_has_open_pr() {
     local pr_branch
     local repo
     local pr_out
-    local err_file
-    local pr_err=""
     local rc=0
 
     pr_branch="$(_pr_branch_normalize "${raw_branch}")"
@@ -126,24 +139,17 @@ pr_branch_has_open_pr() {
         return 1
     fi
 
-    err_file="$(mktemp)"
     pr_out="$(
-        pr_branch_find_open_pr "${repo}" "${pr_branch}" "${base_branch}" \
-            2>"${err_file}"
+        pr_branch_run_capture_stderr \
+            pr_branch_find_open_pr "${repo}" "${pr_branch}" "${base_branch}"
     )" || rc="${?}"
 
     if (( rc != 0 )); then
-        pr_err="$(cat "${err_file}")"
-        rm --force "${err_file}"
-        if [[ -n "${pr_err}" ]]; then
-            printf '%s\n' "${pr_err}" >&2
-        fi
         printf 'Warning: failed to query open PR for %s (exit %d); ' \
             "${pr_branch}" "${rc}" >&2
         printf 'falling back to main-only check.\n' >&2
         return 1
     fi
-    rm --force "${err_file}"
 
     if [[ "${pr_out}" =~ ^[0-9]+$ ]]; then
         return 0
@@ -328,6 +334,7 @@ pr_branch_list_ebuilds() {
     local pkg_prefix="${4:-}"
     local pr_branch
     local remote_ref
+    local tree_out
     local path
     local name
 
@@ -340,6 +347,11 @@ pr_branch_list_ebuilds() {
     pr_branch_fetch "${repo_root}" "${pr_branch}" || return 1
 
     remote_ref="refs/remotes/origin/${pr_branch}"
+    tree_out="$(
+        git -C "${repo_root}" ls-tree --name-only \
+            "${remote_ref}" -- "${target_dir}/"
+    )" || return 1
+
     {
         while IFS= read -r path; do
             [[ -z "${path}" ]] && continue
@@ -350,10 +362,7 @@ pr_branch_list_ebuilds() {
                 continue
             fi
             printf '%s\n' "${name}"
-        done < <(
-            git -C "${repo_root}" ls-tree --name-only \
-                "${remote_ref}" -- "${target_dir}/"
-        )
+        done <<< "${tree_out}"
     } | LC_ALL=C sort
 }
 
