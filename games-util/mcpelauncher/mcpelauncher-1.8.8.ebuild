@@ -21,7 +21,9 @@ KEYWORDS="-* ~amd64"
 BDEPEND="
 	app-arch/unzip
 	llvm-core/clang:*
+	llvm-core/lld
 	llvm-core/llvm:*
+	virtual/pkgconfig
 "
 DEPEND="
 	dev-libs/libevdev
