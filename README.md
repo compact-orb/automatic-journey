@@ -194,6 +194,12 @@ manual `workflow_dispatch`. Both `reusable-package-update.yml` and
   opens or updates a pull request on `auto-update/<pkg>` via
   `.scripts/github-pr.sh`.
 
+Repository settings under **Settings -> Actions -> General -> Workflow
+permissions** must enable **Allow GitHub Actions to create and approve pull
+requests** so `open-pr` can create pull requests with `GITHUB_TOKEN`. Pull
+requests opened by `GITHUB_TOKEN` do not trigger `pull_request` workflows (such
+as `ci.yml`), which is why the `update` job runs `./lint.sh` before `open-pr`.
+
 Workflows:
 
 - **`update-amneziawg-modules.yml`**: Updates `net-vpn/amneziawg-modules` via

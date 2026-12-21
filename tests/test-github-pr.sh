@@ -1101,6 +1101,159 @@ EOF
     fi
 }
 
+test_github_pr_permission_error_fail_fast() {
+    local work="${TMP_DIR}/pr-perm-fail-fast"
+    local gh_log="${work}/gh.log"
+    local state_dir="${work}/state"
+    local stderr_log="${work}/stderr.log"
+    local graphql_err
+    graphql_err="GraphQL: GitHub Actions is not permitted to create or "
+    graphql_err+="approve pull requests (createPullRequest)"
+    local -a errors=(
+        "${graphql_err}"
+        "HTTP 403: Forbidden"
+        "Resource not accessible by integration"
+    )
+    local err_msg
+    local rc=0
+    local stderr_out=""
+    local idx=0
+
+    setup_pr_repo "${work}"
+    mkdir --parents "${work}/bin" "${state_dir}"
+
+    cat << EOF > "${work}/bin/gh"
+#!/usr/bin/env bash
+set -euo pipefail
+sub="\${1:-}_\${2:-}"
+printf '%s\n' "\${*}" >> "\${GH_LOG}"
+count_file="${state_dir}/\${sub}"
+count=0
+if [[ -f "\${count_file}" ]]; then
+    count="\$(cat "\${count_file}")"
+fi
+count=\$(( count + 1 ))
+printf '%s\n' "\${count}" > "\${count_file}"
+
+if [[ "\${sub}" == "pr_create" ]]; then
+    printf '%s\n' "\${GH_ERR_MSG}" >&2
+    exit 1
+fi
+exit 0
+EOF
+    chmod +x "${work}/bin/gh"
+
+    for err_msg in "${errors[@]}"; do
+        idx=$(( idx + 1 ))
+        rm --force "${state_dir}"/* "${gh_log}" "${stderr_log}"
+        printf 'EAPI=8\n# perm error %d\n' "${idx}" \
+            > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+        rc=0
+        (
+            cd "${work}/repo"
+            GH_ERR_MSG="${err_msg}" \
+            GH_LOG="${gh_log}" \
+            GITHUB_REF_NAME="main" \
+            GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+            NET_GH_RETRIES=4 \
+            NET_RETRY_DELAY=0 \
+            PATH="${work}/bin:${PATH}" \
+                "${SCRIPT_DIR}/github-pr.sh" \
+                    --branch "auto-update/windscribe-bin" \
+                    --message "net-vpn/windscribe-bin: update to 1.0.${idx}" \
+                    --target "net-vpn/windscribe-bin" \
+                    >/dev/null 2>"${stderr_log}"
+        ) || rc="${?}"
+
+        stderr_out="$(cat "${stderr_log}")"
+        assert_eq "1" "${rc}" \
+            "permission error ${idx} exits non-zero"
+        assert_eq "1" "$(cat "${state_dir}/pr_create")" \
+            "permission error ${idx} calls gh pr create once"
+        assert_contains "${stderr_out}" "${err_msg}" \
+            "permission error ${idx} preserves original stderr"
+        assert_contains "${stderr_out}" \
+            "Allow GitHub Actions to create and approve pull requests" \
+            "permission error ${idx} prints remediation hint"
+        assert_not_contains "${stderr_out}" "retrying in" \
+            "permission error ${idx} does not retry"
+    done
+}
+
+test_github_pr_transient_errors_exhaust_retries() {
+    local work="${TMP_DIR}/pr-transient-exhaust"
+    local gh_log="${work}/gh.log"
+    local state_dir="${work}/state"
+    local stderr_log="${work}/stderr.log"
+    local -a errors=(
+        "HTTP 502 Bad Gateway"
+        "HTTP 503 Service Unavailable"
+    )
+    local err_msg
+    local rc=0
+    local stderr_out=""
+    local idx=0
+
+    setup_pr_repo "${work}"
+    mkdir --parents "${work}/bin" "${state_dir}"
+
+    cat << EOF > "${work}/bin/gh"
+#!/usr/bin/env bash
+set -euo pipefail
+sub="\${1:-}_\${2:-}"
+printf '%s\n' "\${*}" >> "\${GH_LOG}"
+count_file="${state_dir}/\${sub}"
+count=0
+if [[ -f "\${count_file}" ]]; then
+    count="\$(cat "\${count_file}")"
+fi
+count=\$(( count + 1 ))
+printf '%s\n' "\${count}" > "\${count_file}"
+
+if [[ "\${sub}" == "pr_create" ]]; then
+    printf '%s\n' "\${GH_ERR_MSG}" >&2
+    exit 1
+fi
+exit 0
+EOF
+    chmod +x "${work}/bin/gh"
+
+    for err_msg in "${errors[@]}"; do
+        idx=$(( idx + 1 ))
+        rm --force "${state_dir}"/* "${gh_log}" "${stderr_log}"
+        printf 'EAPI=8\n# transient error %d\n' "${idx}" \
+            > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+        rc=0
+        (
+            cd "${work}/repo"
+            GH_ERR_MSG="${err_msg}" \
+            GH_LOG="${gh_log}" \
+            GITHUB_REF_NAME="main" \
+            GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+            NET_GH_RETRIES=3 \
+            NET_RETRY_DELAY=0 \
+            PATH="${work}/bin:${PATH}" \
+                "${SCRIPT_DIR}/github-pr.sh" \
+                    --branch "auto-update/windscribe-bin" \
+                    --message "net-vpn/windscribe-bin: update to 1.1.${idx}" \
+                    --target "net-vpn/windscribe-bin" \
+                    >/dev/null 2>"${stderr_log}"
+        ) || rc="${?}"
+
+        stderr_out="$(cat "${stderr_log}")"
+        assert_eq "1" "${rc}" \
+            "transient error ${idx} exits non-zero after exhausting retries"
+        assert_eq "3" "$(cat "${state_dir}/pr_create")" \
+            "transient error ${idx} retries up to NET_GH_RETRIES"
+        assert_contains "${stderr_out}" "${err_msg}" \
+            "transient error ${idx} preserves original stderr"
+        assert_contains "${stderr_out}" "retrying in" \
+            "transient error ${idx} logs retry attempts"
+        assert_not_contains "${stderr_out}" "repository Actions settings" \
+            "transient error ${idx} does not print permission hint"
+    done
+}
+
 test_github_pr_option_validation
 test_github_pr_protected_branches
 test_github_pr_clean_tree_noop
@@ -1119,4 +1272,6 @@ test_github_pr_missing_context_error
 test_github_pr_body_sections
 test_github_pr_create_conflict_edit_failure
 test_github_pr_base64_failure_aborts_git
+test_github_pr_permission_error_fail_fast
+test_github_pr_transient_errors_exhaust_retries
 echo "All github-pr tests passed."

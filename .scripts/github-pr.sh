@@ -222,6 +222,19 @@ find_open_pr() {
         --state open
 }
 
+is_pr_permission_error() {
+    case "${1}" in
+        *"not permitted to create or approve pull requests"* | \
+        *"HTTP 403"* | \
+        *"Resource not accessible by integration"*)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 create_pr_attempt() {
     local create_out=""
     local rc=0
@@ -254,6 +267,14 @@ create_pr_attempt() {
                 --title "${COMMIT_MSG}"
             return "${?}"
         fi
+    fi
+
+    if is_pr_permission_error "${create_out}"; then
+        printf '%s\n' "${create_out}" >&2
+        printf 'Error: PR creation failed due to repository permissions. ' >&2
+        printf 'Enable "Allow GitHub Actions to create and approve pull ' >&2
+        printf 'requests" in repository Actions settings.\n' >&2
+        exit "${rc}"
     fi
 
     if [[ -n "${create_out}" ]]; then
