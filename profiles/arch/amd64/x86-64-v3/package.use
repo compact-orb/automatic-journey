@@ -1,1 +1,4 @@
+# Override USE="cuda" from make.defaults: nvcc rejects the profile's
+# Clang/LLVM toolchain and -march=x86-64-v3/ThinLTO flags when building
+# Sunshine's CUDA encoder, while NVENC still works via nv-codec-headers.
 net-misc/sunshine -cuda

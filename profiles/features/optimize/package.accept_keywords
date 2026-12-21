@@ -45,6 +45,8 @@ sys-apps/apparmor ~amd64 ~arm64
 sys-apps/apparmor-utils ~amd64 ~arm64
 sys-apps/tuned ~amd64 ~arm64
 sys-apps/zram-generator ~amd64 ~arm64
+# Non-live ebuilds lack amd64/arm64 keywords in ::gentoo; remove once
+# upstream restores ~amd64/~arm64 keywords on a released version.
 <sys-auth/pam_ssh_agent_auth-9999 **
 sys-fs/compsize ~amd64 ~arm64
 sys-fs/exfatprogs ~amd64 ~arm64

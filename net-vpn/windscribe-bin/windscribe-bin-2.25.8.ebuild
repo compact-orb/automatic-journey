@@ -41,7 +41,6 @@ src_install() {
 	cd "${ED}" || die
 	unpacker
 
-	# Symlink CLI to PATH
 	dosym /opt/windscribe/windscribe-cli /usr/bin/windscribe-cli
 
 	# Create platform file required by windscribe-helper
@@ -57,7 +56,8 @@ src_install() {
 	fowners :windscribe /opt/windscribe/Windscribe
 	fperms 2755 /opt/windscribe/Windscribe
 
-	# Remove Debian package preset
+	# Drop Debian's systemd preset so Gentoo does not auto-enable the
+	# helper service on install (handled explicitly by the user).
 	rm --recursive "${ED}"/usr/lib/systemd/system-preset || die
 }
 

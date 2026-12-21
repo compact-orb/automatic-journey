@@ -47,6 +47,7 @@ LICENSE="GPL-2"
 SLOT="0"
 KEYWORDS="~amd64 ~arm64"
 IUSE="+tools"
+# Upstream tests require a live AppArmor kernel/parser and Debian-specific paths
 RESTRICT="test"
 
 RDEPEND="
@@ -84,14 +85,13 @@ src_prepare() {
 }
 
 src_compile() {
-	# Compile the profile generator
 	ego build -o bin/prebuild ./cmd/prebuild
 
-	# Render profiles for AppArmor 5.0 (ABI 5.0) and generate systemd drop-ins
+	# apparmor.d has no native Gentoo target; DISTRIBUTION=arch matches
+	# Gentoo's merged-usr systemd layout best for AppArmor 5.0 (ABI 5.0)
 	DISTRIBUTION=arch ./bin/prebuild --abi 5 --version 5.0 \
 		--buildir .build || die "prebuild failed"
 
-	# Build management tools if USE=tools is enabled
 	if use tools; then
 		ego build -o bin/aa-install ./cmd/aa-install
 		ego build -o bin/aa-log ./cmd/aa-log
@@ -134,7 +134,6 @@ src_install() {
 	insinto /usr/share/apparmor.d
 	doins -r .build/apparmor.d/{groups,mappings,namespaces,profiles-*}
 
-	# CLI tools, man pages, and shell completions
 	if use tools; then
 		dobin bin/aa-install bin/aa-log bin/aa-mode
 		doman share/man/man1/aa-install.1 \
@@ -171,8 +170,11 @@ pkg_postinst() {
 			ewarn "  DISTRIBUTION=arch aa-install --install"
 		}
 		if systemctl is-active --quiet apparmor.service 2>/dev/null; then
-			/usr/share/apparmor/apparmor_load.sh \
-				|| ewarn "AppArmor profile reload failed"
+			/usr/share/apparmor/apparmor_load.sh || {
+				ewarn "AppArmor profile reload failed; reload manually:"
+				ewarn "  /usr/share/apparmor/apparmor_load.sh"
+				ewarn "  or: systemctl reload apparmor.service"
+			}
 		fi
 	fi
 }
