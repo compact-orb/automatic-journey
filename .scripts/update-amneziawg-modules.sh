@@ -39,7 +39,6 @@ EOF
 
 parse_updater_args usage "${@}"
 
-# 1. Determine target tag and Gentoo version
 TARGET_TAG="${UPDATER_ARGS[0]:-}"
 
 if [[ -z "${TARGET_TAG}" ]]; then
@@ -68,7 +67,6 @@ fi
 
 echo "Target tag: v${TARGET_TAG} (version ${TARGET_VER})"
 
-# 2. Check existing ebuilds and find template
 template_ebuild="$(find_template_ebuild "${OVERLAY_DIR}" \
     "amneziawg-modules")" || exit 1
 
@@ -78,7 +76,6 @@ if package_is_up_to_date "${REPO_ROOT}" "net-vpn/amneziawg-modules" \
     exit 0
 fi
 
-# 3. Stage ebuild, download source tarball, and build Manifest in tmp_dir
 tmp_dir="$(mktemp --directory)"
 trap 'rm --force --recursive "${tmp_dir}"' EXIT
 
@@ -94,7 +91,6 @@ echo "Downloading ${tar_name} to compute checksums..."
 dist_manifest_entry "${tar_url}" "${tar_path}" "${tar_name}" \
     > "${staged_manifest}"
 
-# 4. Commit staged ebuild and Manifest into overlay directory
 commit_staged_ebuild "${OVERLAY_DIR}" "amneziawg-modules" \
     "${staged_ebuild}" "${TARGET_EBUILD}" "${template_ebuild}" \
     "${staged_manifest}"

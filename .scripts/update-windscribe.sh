@@ -38,7 +38,6 @@ EOF
 
 parse_updater_args usage "${@}"
 
-# 1. Determine target version
 TARGET_VER="${UPDATER_ARGS[0]:-}"
 
 if [[ -z "${TARGET_VER}" ]]; then
@@ -75,7 +74,6 @@ fi
 
 echo "Target version: ${TARGET_VER}"
 
-# 2. Check existing ebuilds and find template
 template_ebuild="$(find_template_ebuild "${OVERLAY_DIR}" \
     "windscribe-bin")" || exit 1
 
@@ -85,7 +83,6 @@ if package_is_up_to_date "${REPO_ROOT}" "net-vpn/windscribe-bin" \
     exit 0
 fi
 
-# 3. Stage ebuild, download release packages, and build Manifest in tmp_dir
 tmp_dir="$(mktemp --directory)"
 trap 'rm --force --recursive "${tmp_dir}"' EXIT
 
@@ -108,7 +105,6 @@ done
 
 sort --output="${staged_manifest}" --unique "${staged_manifest}"
 
-# 4. Commit staged ebuild and Manifest into overlay directory
 commit_staged_ebuild "${OVERLAY_DIR}" "windscribe-bin" \
     "${staged_ebuild}" "${TARGET_EBUILD}" "${template_ebuild}" \
     "${staged_manifest}"
