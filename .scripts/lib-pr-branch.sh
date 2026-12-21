@@ -45,8 +45,7 @@ _pr_branch_resolve_repo() {
 
     repo="$(
         cd "${repo_root}" 2>/dev/null &&
-            net_gh repo view --jq .nameWithOwner --json nameWithOwner \
-                2>/dev/null || true
+            net_gh repo view --jq .nameWithOwner --json nameWithOwner || true
     )"
     if [[ -n "${repo}" ]]; then
         printf '%s\n' "${repo}"
@@ -54,6 +53,29 @@ _pr_branch_resolve_repo() {
     fi
 
     return 1
+}
+
+pr_branch_find_open_pr() {
+    local repo="${1:-}"
+    local raw_branch="${2:-}"
+    local raw_base="${3:-${GITHUB_REF_NAME:-main}}"
+    local pr_branch
+    local base_branch
+
+    pr_branch="$(_pr_branch_normalize "${raw_branch}")"
+    base_branch="$(_pr_branch_normalize "${raw_base}")"
+    if [[ -z "${repo}" || -z "${pr_branch}" || -z "${base_branch}" ]]; then
+        return 1
+    fi
+
+    net_gh pr list \
+        --base "${base_branch}" \
+        --head "${pr_branch}" \
+        --jq '.[0].number // empty' \
+        --json number \
+        --limit 1 \
+        --repo "${repo}" \
+        --state open
 }
 
 pr_branch_has_open_pr() {
@@ -79,7 +101,7 @@ pr_branch_has_open_pr() {
         return 1
     fi
 
-    if ! repo="$(_pr_branch_resolve_repo "${repo_root}")"; then
+    if ! repo="$(_pr_branch_resolve_repo "${repo_root}" 2>/dev/null)"; then
         printf 'Warning: repository context unavailable for %s; ' \
             "${pr_branch}" >&2
         printf 'falling back to main-only check.\n' >&2
@@ -88,14 +110,8 @@ pr_branch_has_open_pr() {
 
     err_file="$(mktemp)"
     pr_out="$(
-        net_gh pr list \
-            --base "${base_branch}" \
-            --head "${pr_branch}" \
-            --jq '.[0].number // empty' \
-            --json number \
-            --limit 1 \
-            --repo "${repo}" \
-            --state open 2>"${err_file}"
+        pr_branch_find_open_pr "${repo}" "${pr_branch}" "${base_branch}" \
+            2>"${err_file}"
     )" || rc="${?}"
 
     if (( rc != 0 )); then

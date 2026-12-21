@@ -76,8 +76,17 @@ while (( ${#} > 0 )); do
     esac
 done
 
+PR_BRANCH="$(_pr_branch_normalize "${PR_BRANCH}")"
+BASE_BRANCH="$(_pr_branch_normalize "${BASE_BRANCH}")"
+
 if [[ -z "${PR_BRANCH}" || -z "${COMMIT_MSG}" || -z "${TARGET_DIR}" ]]; then
     printf 'Error: --branch, --message, and --target are required.\n' >&2
+    usage >&2
+    exit 1
+fi
+
+if [[ -z "${BASE_BRANCH}" ]]; then
+    printf 'Error: --base must specify a non-empty branch name.\n' >&2
     usage >&2
     exit 1
 fi
@@ -94,8 +103,7 @@ if [[ -z "${status_output}" ]]; then
     exit 0
 fi
 
-REPO="${GITHUB_REPOSITORY:-$(net_gh repo view --jq .nameWithOwner \
-    --json nameWithOwner || true)}"
+REPO="$(_pr_branch_resolve_repo "." || true)"
 BASE_OID="$(git rev-parse HEAD)"
 
 if [[ -z "${REPO}" || -z "${BASE_OID}" ]]; then
@@ -115,8 +123,7 @@ GIT_INDEX_FILE="${tmp_index}" git read-tree "${BASE_OID}"
 GIT_INDEX_FILE="${tmp_index}" git add --all -- "${TARGET_DIR}"
 TREE_OID="$(GIT_INDEX_FILE="${tmp_index}" git write-tree)"
 
-normalized_branch="$(_pr_branch_normalize "${PR_BRANCH}")"
-remote_ref="refs/remotes/origin/${normalized_branch}"
+remote_ref="refs/remotes/origin/${PR_BRANCH}"
 remote_branch_exists=0
 pr_branch_fetch --no-blob-filter --no-open-pr-check --strict "." "${PR_BRANCH}"
 if [[ "${PR_BRANCH_FETCH_STATUS:-}" == "fetched" ]]; then
@@ -212,16 +219,6 @@ build_pr_body() {
 
 PR_BODY="$(build_pr_body)"
 
-find_open_pr() {
-    net_gh pr list \
-        --base "${BASE_BRANCH}" \
-        --head "${PR_BRANCH}" \
-        --jq '.[0].number // empty' \
-        --json number \
-        --repo "${REPO}" \
-        --state open
-}
-
 is_pr_permission_error() {
     case "${1}" in
         *"not permitted to create or approve pull requests"* | \
@@ -257,7 +254,10 @@ create_pr_attempt() {
     fi
 
     if [[ "${create_out}" == *"already exists"* ]]; then
-        existing_pr="$(find_open_pr || true)"
+        existing_pr="$(
+            pr_branch_find_open_pr "${REPO}" "${PR_BRANCH}" "${BASE_BRANCH}" ||
+                true
+        )"
         if [[ -n "${existing_pr}" ]]; then
             printf 'Updating existing PR #%s on %s.\n' \
                 "${existing_pr}" "${REPO}"
@@ -283,7 +283,9 @@ create_pr_attempt() {
     return "${rc}"
 }
 
-EXISTING_PR="$(find_open_pr)"
+EXISTING_PR="$(
+    pr_branch_find_open_pr "${REPO}" "${PR_BRANCH}" "${BASE_BRANCH}"
+)"
 
 if [[ -n "${EXISTING_PR}" ]]; then
     if (( tree_unchanged == 1 )); then

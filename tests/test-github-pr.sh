@@ -56,6 +56,30 @@ test_github_pr_option_validation() {
         >/dev/null 2>&1 || rc="${?}"
     assert_eq "1" "${rc}" "github-pr.sh requires --message and --target"
 
+    local prefix
+    for prefix in "refs/heads/" "origin/"; do
+        rc=0
+        output="$("${SCRIPT_DIR}/github-pr.sh" \
+            --branch "${prefix}" \
+            --message "test update" \
+            --target net-vpn/windscribe-bin 2>&1)" || rc="${?}"
+        assert_eq "1" "${rc}" \
+            "github-pr.sh rejects prefix-only --branch ${prefix}"
+        assert_contains "${output}" "Usage:" \
+            "github-pr.sh prefix-only --branch ${prefix} prints usage"
+
+        rc=0
+        output="$("${SCRIPT_DIR}/github-pr.sh" \
+            --base "${prefix}" \
+            --branch auto-update/test \
+            --message "test update" \
+            --target net-vpn/windscribe-bin 2>&1)" || rc="${?}"
+        assert_eq "1" "${rc}" \
+            "github-pr.sh rejects prefix-only --base ${prefix}"
+        assert_contains "${output}" "Usage:" \
+            "github-pr.sh prefix-only --base ${prefix} prints usage"
+    done
+
     output="$("${SCRIPT_DIR}/github-pr.sh" --help)"
     assert_contains "${output}" "GITHUB_REF_NAME" \
         "github-pr.sh --help documents GITHUB_REF_NAME default"
@@ -63,25 +87,43 @@ test_github_pr_option_validation() {
 
 test_github_pr_protected_branches() {
     local output
+    local branch
     local rc=0
 
-    output="$("${SCRIPT_DIR}/github-pr.sh" \
-        --branch main \
-        --message "test update" \
-        --target net-vpn/windscribe-bin 2>&1)" || rc="${?}"
-    assert_eq "1" "${rc}" "github-pr.sh refuses main branch"
-    assert_contains "${output}" "protected branch" \
-        "github-pr.sh protected main message"
+    for branch in "main" "refs/heads/main" "origin/main"; do
+        rc=0
+        output="$("${SCRIPT_DIR}/github-pr.sh" \
+            --branch "${branch}" \
+            --message "test update" \
+            --target net-vpn/windscribe-bin 2>&1)" || rc="${?}"
+        assert_eq "1" "${rc}" "github-pr.sh refuses ${branch}"
+        assert_contains "${output}" "protected branch" \
+            "github-pr.sh protected ${branch} message"
+    done
+
+    for branch in "release" "refs/heads/release" "origin/release"; do
+        rc=0
+        output="$("${SCRIPT_DIR}/github-pr.sh" \
+            --base release \
+            --branch "${branch}" \
+            --message "test update" \
+            --target net-vpn/windscribe-bin 2>&1)" || rc="${?}"
+        assert_eq "1" "${rc}" \
+            "github-pr.sh refuses ${branch} matching base release"
+        assert_contains "${output}" "protected branch" \
+            "github-pr.sh protected ${branch} base message"
+    done
 
     rc=0
     output="$("${SCRIPT_DIR}/github-pr.sh" \
-        --base release \
-        --branch release \
+        --base origin/release \
+        --branch refs/heads/release \
         --message "test update" \
         --target net-vpn/windscribe-bin 2>&1)" || rc="${?}"
-    assert_eq "1" "${rc}" "github-pr.sh refuses branch matching base"
+    assert_eq "1" "${rc}" \
+        "github-pr.sh refuses prefixed branch matching prefixed base"
     assert_contains "${output}" "protected branch" \
-        "github-pr.sh protected base message"
+        "github-pr.sh protected prefixed base message"
 }
 
 test_github_pr_clean_tree_noop() {
@@ -131,6 +173,84 @@ test_github_pr_create_happy_path() {
     fi
     assert_contains "$(cat "${gh_log}")" "pr create" \
         "github-pr.sh invokes gh pr create"
+}
+
+test_github_pr_prefixed_branch_normalization() {
+    local work="${TMP_DIR}/pr-prefixed-branch"
+    local gh_log="${work}/gh.log"
+    local gh_calls=""
+    local canonical_branch="auto-update/windscribe-bin"
+    local expected_list=""
+
+    setup_pr_repo "${work}"
+    install_mock_gh "${work}/bin"
+    printf 'EAPI=8\n# prefixed refs/heads update\n' \
+        > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+
+    (
+        cd "${work}/repo"
+        GH_LOG="${gh_log}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        PATH="${work}/bin:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --base "origin/main" \
+                --branch "refs/heads/${canonical_branch}" \
+                --message "net-vpn/windscribe-bin: update to 1.0.0" \
+                --target "net-vpn/windscribe-bin" >/dev/null 2>&1
+    )
+
+    if ! git -C "${work}/origin.git" rev-parse --quiet --verify \
+        "refs/heads/${canonical_branch}" >/dev/null; then
+        fail "github-pr.sh did not push canonical refs/heads branch"
+    fi
+    if git -C "${work}/origin.git" rev-parse --quiet --verify \
+        "refs/heads/refs/heads/${canonical_branch}" >/dev/null 2>&1; then
+        fail "github-pr.sh pushed duplicate refs/heads/ prefix"
+    fi
+
+    gh_calls="$(cat "${gh_log}")"
+    expected_list="pr list --base main --head ${canonical_branch} "
+    expected_list+="--jq .[0].number // empty --json number --limit 1 "
+    expected_list+="--repo compact-orb/automatic-journey --state open"
+    assert_contains "${gh_calls}" "${expected_list}" \
+        "github-pr.sh queries open PR with canonical branches and --limit 1"
+    assert_contains "${gh_calls}" "--base main" \
+        "github-pr.sh passes canonical --base to gh"
+    assert_contains "${gh_calls}" "--head ${canonical_branch}" \
+        "github-pr.sh passes canonical --head to gh"
+    assert_not_contains "${gh_calls}" "refs/heads/" \
+        "github-pr.sh does not pass refs/heads/ prefix to gh"
+    assert_not_contains "${gh_calls}" "origin/" \
+        "github-pr.sh does not pass origin/ prefix to gh"
+
+    : > "${gh_log}"
+    printf 'EAPI=8\n# prefixed origin/ update\n' \
+        > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+    (
+        cd "${work}/repo"
+        GH_LOG="${gh_log}" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        PATH="${work}/bin:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --base "refs/heads/release" \
+                --branch "origin/${canonical_branch}" \
+                --message "net-vpn/windscribe-bin: update to 1.0.1" \
+                --target "net-vpn/windscribe-bin" >/dev/null 2>&1
+    )
+
+    if git -C "${work}/origin.git" rev-parse --quiet --verify \
+        "refs/heads/origin/${canonical_branch}" >/dev/null 2>&1; then
+        fail "github-pr.sh pushed origin/ prefix to refs/heads"
+    fi
+    gh_calls="$(cat "${gh_log}")"
+    assert_contains "${gh_calls}" "--base release" \
+        "github-pr.sh strips refs/heads/ from --base"
+    assert_contains "${gh_calls}" "--head ${canonical_branch}" \
+        "github-pr.sh strips origin/ from --branch"
+    assert_not_contains "${gh_calls}" "refs/heads/" \
+        "github-pr.sh strips refs/heads/ from all gh calls"
+    assert_not_contains "${gh_calls}" "origin/" \
+        "github-pr.sh strips origin/ from all gh calls"
 }
 
 test_github_pr_tree_unchanged_noop() {
@@ -1015,6 +1135,7 @@ test_github_pr_option_validation
 test_github_pr_protected_branches
 test_github_pr_clean_tree_noop
 test_github_pr_create_happy_path
+test_github_pr_prefixed_branch_normalization
 test_github_pr_tree_unchanged_noop
 test_github_pr_edit_existing
 test_github_pr_ephemeral_git_auth
