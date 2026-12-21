@@ -17,14 +17,16 @@ usage() {
 Usage: check-chrome-upstream.sh [options]
 
 Check whether upstream Gentoo google-chrome ebuilds or Widevine checksums
-differ from the local overlay or the open auto-update/google-chrome PR
-branch, and emit should_update=true|false to GITHUB_OUTPUT (or stdout if
-unset). Upstream API checks run only when GITHUB_EVENT_NAME=schedule.
+differ from the local overlay or the configured open PR branch, and emit
+should_update=true|false to GITHUB_OUTPUT (or stdout if unset). Upstream
+API checks run only when GITHUB_EVENT_NAME=schedule.
 
 Options:
   --help, -h  Show this help message
 
 Environment:
+  PR_BRANCH     Remote PR branch to compare against upstream
+                (default: auto-update/google-chrome)
   WIDEVINE_URL  Widevine binary URL to verify against Manifest
                 (default: DEFAULT_WV_URL in .scripts/ebuild-common.sh)
 EOF

@@ -177,6 +177,8 @@ script on pull requests and pushes to `main`, installing missing tools via
     tests.
   - `tests/test-ebuild-common.sh`: `ebuild-common.sh` and `lib-net.sh` helpers.
   - `tests/test-github-pr.sh`: `.scripts/github-pr.sh` PR helpers.
+  - `tests/test-glowing-computing-machine-ebuild.sh`:
+    `net-vpn/glowing-computing-machine` ebuild hook tests.
   - `tests/test-lint.sh`: lint validators, `find_yaml_python`, and `lint.sh`
     CLI flags.
   - `tests/test-profile-bashrc.sh`: `profiles/features/optimize/profile.bashrc`.
