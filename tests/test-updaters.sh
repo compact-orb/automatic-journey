@@ -642,7 +642,7 @@ test_pr_branch_open_pr_states() {
     assert_contains "${err_output}" "Warning:" \
         "missing repo context logs warning"
 
-    # 6. _pr_branch_resolve_repo preserves stderr; has_open_pr suppresses it
+    # 6. _pr_branch_resolve_repo and has_open_pr preserve gh repo view stderr
     rc=0
     err_output="$(
         env --unset=GITHUB_REPOSITORY \
@@ -676,8 +676,8 @@ test_pr_branch_open_pr_states() {
     assert_eq "1" "${rc}" "repo view failure in has_open_pr returns 1"
     assert_contains "${err_output}" "Warning:" \
         "repo view failure in has_open_pr logs warning"
-    assert_not_contains "${err_output}" "gh: authentication required" \
-        "pr_branch_has_open_pr suppresses gh repo view stderr"
+    assert_contains "${err_output}" "gh: authentication required" \
+        "pr_branch_has_open_pr preserves gh repo view stderr"
 }
 
 test_pr_branch_find_open_pr() {
