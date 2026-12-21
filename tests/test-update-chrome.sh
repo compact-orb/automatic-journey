@@ -432,22 +432,56 @@ test_check_chrome_upstream_manual_and_fallbacks() {
 test_chrome_helper_help_and_missing_mirror_dir() {
     local check_help
     local fetch_help
+    local sync_help
+    local flag
     local missing_dir="${TMP_DIR}/nonexistent-gentoo-mirror"
     local output
     local rc=0
 
-    check_help="$("${SCRIPT_DIR}/check-chrome-upstream.sh" --help)"
-    assert_contains "${check_help}" "GITHUB_EVENT_NAME=schedule" \
-        "check-chrome-upstream.sh --help documents schedule gate"
-    assert_contains "${check_help}" "Widevine" \
-        "check-chrome-upstream.sh --help documents Widevine check"
-    assert_contains "${check_help}" "WIDEVINE_URL" \
-        "check-chrome-upstream.sh --help documents WIDEVINE_URL"
+    for flag in --help -h; do
+        rc=0
+        check_help="$(
+            "${SCRIPT_DIR}/check-chrome-upstream.sh" "${flag}" 2>&1
+        )" || rc="${?}"
+        assert_eq "0" "${rc}" "check-chrome-upstream.sh ${flag} exits 0"
+        assert_contains "${check_help}" "GITHUB_EVENT_NAME=schedule" \
+            "check-chrome-upstream.sh ${flag} documents schedule gate"
+        assert_contains "${check_help}" "GITHUB_EVENT_NAME" \
+            "check-chrome-upstream.sh ${flag} documents GITHUB_EVENT_NAME"
+        assert_contains "${check_help}" "GITHUB_OUTPUT" \
+            "check-chrome-upstream.sh ${flag} documents GITHUB_OUTPUT"
+        assert_contains "${check_help}" "PR_BRANCH" \
+            "check-chrome-upstream.sh ${flag} documents PR_BRANCH"
+        assert_contains "${check_help}" "auto-update/google-chrome" \
+            "check-chrome-upstream.sh ${flag} documents default PR_BRANCH"
+        assert_contains "${check_help}" "Widevine" \
+            "check-chrome-upstream.sh ${flag} documents Widevine check"
+        assert_contains "${check_help}" "WIDEVINE_URL" \
+            "check-chrome-upstream.sh ${flag} documents WIDEVINE_URL"
+
+        rc=0
+        sync_help="$("${SCRIPT_DIR}/sync-chrome.sh" "${flag}" 2>&1)" ||
+            rc="${?}"
+        assert_eq "0" "${rc}" "sync-chrome.sh ${flag} exits 0"
+        assert_contains "${sync_help}" "CHROME_MIRROR_DIR" \
+            "sync-chrome.sh ${flag} documents CHROME_MIRROR_DIR"
+        assert_contains "${sync_help}" "GENTOO_MIRROR_URL" \
+            "sync-chrome.sh ${flag} documents GENTOO_MIRROR_URL"
+        assert_contains "${sync_help}" "GNUPGHOME" \
+            "sync-chrome.sh ${flag} documents GNUPGHOME"
+        assert_contains "${sync_help}" "GITHUB_EVENT_NAME" \
+            "sync-chrome.sh ${flag} documents GITHUB_EVENT_NAME"
+        assert_contains "${sync_help}" "PR_BRANCH" \
+            "sync-chrome.sh ${flag} documents PR_BRANCH"
+        assert_contains "${sync_help}" "WIDEVINE_URL" \
+            "sync-chrome.sh ${flag} documents WIDEVINE_URL"
+    done
 
     fetch_help="$("${SCRIPT_DIR}/fetch-chrome-tree.sh" --help)"
     assert_contains "${fetch_help}" "GENTOO_MIRROR_URL" \
         "fetch-chrome-tree.sh --help documents GENTOO_MIRROR_URL"
 
+    rc=0
     output="$("${SCRIPT_DIR}/fetch-chrome-tree.sh" "${missing_dir}" 2>&1)" ||
         rc="${?}"
     assert_eq "1" "${rc}" "fetch-chrome-tree.sh missing mirror_dir exits 1"

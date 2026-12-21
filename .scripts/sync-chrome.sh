@@ -30,6 +30,17 @@ and run update-chrome.sh.
 
 Options:
   --help, -h  Show this help message
+
+Environment:
+  CHROME_MIRROR_DIR  Local mirror clone directory
+                     (default: /tmp/gentoo-mirror)
+  GENTOO_MIRROR_URL  Gentoo mirror Git URL
+                     (default: https://github.com/gentoo-mirror/gentoo.git)
+  GNUPGHOME          GnuPG home directory for Gentoo key import
+                     (default: ${HOME}/.gnupg)
+  GITHUB_EVENT_NAME  Forwarded to check-chrome-upstream.sh
+  PR_BRANCH          Forwarded to check-chrome-upstream.sh
+  WIDEVINE_URL       Forwarded to check-chrome-upstream.sh
 EOF
 }
 

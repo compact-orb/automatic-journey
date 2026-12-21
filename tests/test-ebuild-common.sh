@@ -326,6 +326,10 @@ test_select_latest_ebuild() {
     local d_only_live="${TMP_DIR}/sel-only-live"
     local d_pfx="${TMP_DIR}/sel-pfx"
     local d_empty="${TMP_DIR}/sel-empty"
+    local flag
+    local help_out
+    local silent_out
+    local rc=0
 
     mkdir --parents "${d_num}" "${d_rev}" "${d_suf}" \
         "${d_live}" "${d_only_live}" "${d_pfx}" "${d_empty}"
@@ -385,6 +389,47 @@ test_select_latest_ebuild() {
     if select_latest_ebuild "${TMP_DIR}/missing" "foo" >/dev/null 2>&1; then
         fail "select_latest_ebuild should fail on missing directory"
     fi
+
+    for flag in --help -h; do
+        rc=0
+        help_out="$(
+            python3 "${SCRIPT_DIR}/select-latest-ebuild.py" "${flag}" 2>&1
+        )" || rc="${?}"
+        assert_eq "0" "${rc}" \
+            "select-latest-ebuild.py ${flag} exits 0"
+        assert_contains "${help_out}" "usage: select-latest-ebuild.py" \
+            "select-latest-ebuild.py ${flag} prints usage"
+        assert_contains "${help_out}" "target_dir" \
+            "select-latest-ebuild.py ${flag} documents target_dir"
+        assert_contains "${help_out}" "pkg_name" \
+            "select-latest-ebuild.py ${flag} documents pkg_name"
+    done
+
+    rc=0
+    silent_out="$(
+        python3 "${SCRIPT_DIR}/select-latest-ebuild.py" \
+            "${d_empty}" "foo" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "select-latest-ebuild.py empty dir exits 1"
+    assert_eq "" "${silent_out}" "select-latest-ebuild.py empty dir is silent"
+
+    rc=0
+    silent_out="$(
+        python3 "${SCRIPT_DIR}/select-latest-ebuild.py" \
+            "${TMP_DIR}/missing" "foo" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "select-latest-ebuild.py missing dir exits 1"
+    assert_eq "" "${silent_out}" \
+        "select-latest-ebuild.py missing dir is silent"
+
+    rc=0
+    silent_out="$(
+        python3 "${SCRIPT_DIR}/select-latest-ebuild.py" \
+            "${d_pfx}" "nonexistent" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "select-latest-ebuild.py non-matching dir exits 1"
+    assert_eq "" "${silent_out}" \
+        "select-latest-ebuild.py non-matching dir is silent"
 }
 
 test_net_retry() {
