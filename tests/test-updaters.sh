@@ -673,6 +673,7 @@ test_pr_branch_open_pr_states() {
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
         MOCK_GH_PR_ERR="HTTP 401: Bad credentials" \
         MOCK_GH_PR_FAIL=1 \
+        NET_RETRY_DELAY=0 \
         PATH="${bin_dir}:${PATH}" \
             pr_branch_has_open_pr "${repo_dir}" "auto-update/pkg" 2>&1
     )" || rc="${?}"
@@ -697,6 +698,7 @@ test_pr_branch_open_pr_states() {
     err_output="$(
         env --unset=GITHUB_REPOSITORY \
             MOCK_GH_REPO="" \
+            NET_RETRY_DELAY=0 \
             PATH="${bin_dir}:${PATH}" \
             bash -c '
                 source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
@@ -706,6 +708,162 @@ test_pr_branch_open_pr_states() {
     assert_eq "1" "${rc}" "missing repo context returns 1"
     assert_contains "${err_output}" "Warning:" \
         "missing repo context logs warning"
+}
+
+test_pr_branch_gh_retries_and_timeout() {
+    local work="${TMP_DIR}/pr-branch-gh-retry"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local gh_count="${work}/gh.count"
+    local out=""
+    local err_output=""
+    local rc=0
+
+    init_test_repo "${repo_dir}"
+    mkdir --parents "${bin_dir}"
+
+    cat << EOF > "${bin_dir}/gh"
+#!/usr/bin/env bash
+set -euo pipefail
+count=0
+if [[ -f "${gh_count}" ]]; then
+    count="\$(cat "${gh_count}")"
+fi
+count=\$(( count + 1 ))
+printf '%s\n' "\${count}" > "${gh_count}"
+if [[ "\${MOCK_GH_MODE:-}" == "hang" ]]; then
+    sleep 5
+    exit 0
+fi
+if [[ "\${MOCK_GH_MODE:-}" == "always-fail" ]]; then
+    printf 'simulated gh failure\n' >&2
+    exit 1
+fi
+if [[ "\${MOCK_GH_MODE:-}" == "transient" && \${count} -lt 2 ]]; then
+    printf 'transient gh failure\n' >&2
+    exit 1
+fi
+if [[ "\${1:-}" == "repo" && "\${2:-}" == "view" ]]; then
+    printf 'compact-orb/automatic-journey\n'
+    exit 0
+fi
+if [[ "\${1:-}" == "pr" && "\${2:-}" == "list" ]]; then
+    printf '77\n'
+    exit 0
+fi
+exit 1
+EOF
+    chmod +x "${bin_dir}/gh"
+
+    # 1. _pr_branch_resolve_repo retries transient gh repo view failure
+    rm --force "${gh_count}"
+    out="$(
+        env --unset=GITHUB_REPOSITORY \
+            MOCK_GH_MODE="transient" \
+            NET_GH_RETRIES=3 \
+            NET_GH_TIMEOUT=5 \
+            NET_RETRY_DELAY=0 \
+            PATH="${bin_dir}:${PATH}" \
+            bash -c '
+                source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
+                _pr_branch_resolve_repo "'"${repo_dir}"'"
+            ' 2>/dev/null
+    )"
+    assert_eq "compact-orb/automatic-journey" "${out}" \
+        "_pr_branch_resolve_repo recovers after transient gh failure"
+    assert_eq "2" "$(cat "${gh_count}")" \
+        "_pr_branch_resolve_repo retries transient gh failure once"
+
+    # 2. _pr_branch_resolve_repo respects NET_GH_RETRIES on persistent failure
+    rm --force "${gh_count}"
+    rc=0
+    env --unset=GITHUB_REPOSITORY \
+        MOCK_GH_MODE="always-fail" \
+        NET_GH_RETRIES=2 \
+        NET_GH_TIMEOUT=5 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+        bash -c '
+            source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
+            _pr_branch_resolve_repo "'"${repo_dir}"'"
+        ' >/dev/null 2>&1 || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "_pr_branch_resolve_repo returns 1 when retries exhausted"
+    assert_eq "2" "$(cat "${gh_count}")" \
+        "_pr_branch_resolve_repo stops after NET_GH_RETRIES attempts"
+
+    # 3. _pr_branch_resolve_repo enforces NET_GH_TIMEOUT on hanging gh
+    rm --force "${gh_count}"
+    rc=0
+    env --unset=GITHUB_REPOSITORY \
+        MOCK_GH_MODE="hang" \
+        NET_GH_RETRIES=1 \
+        NET_GH_TIMEOUT=1 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+        bash -c '
+            source "'"${SCRIPT_DIR}"'/lib-pr-branch.sh"
+            _pr_branch_resolve_repo "'"${repo_dir}"'"
+        ' >/dev/null 2>&1 || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "_pr_branch_resolve_repo fails when gh repo view times out"
+    assert_eq "1" "$(cat "${gh_count}")" \
+        "_pr_branch_resolve_repo invokes gh once before timeout exit"
+
+    # shellcheck source=.scripts/lib-pr-branch.sh
+    source "${SCRIPT_DIR}/lib-pr-branch.sh"
+
+    # 4. pr_branch_has_open_pr retries transient gh pr list failure
+    rm --force "${gh_count}"
+    if ! GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_MODE="transient" \
+        NET_GH_RETRIES=3 \
+        NET_GH_TIMEOUT=5 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+        pr_branch_has_open_pr "${repo_dir}" "auto-update/pkg" 2>/dev/null; then
+        fail "pr_branch_has_open_pr should recover after transient gh failure"
+    fi
+    assert_eq "2" "$(cat "${gh_count}")" \
+        "pr_branch_has_open_pr retries transient gh failure once"
+
+    # 5. pr_branch_has_open_pr respects NET_GH_RETRIES on persistent failure
+    rm --force "${gh_count}"
+    rc=0
+    err_output="$(
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_MODE="always-fail" \
+        NET_GH_RETRIES=2 \
+        NET_GH_TIMEOUT=5 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_has_open_pr "${repo_dir}" "auto-update/pkg" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "pr_branch_has_open_pr returns 1 when retries exhausted"
+    assert_eq "2" "$(cat "${gh_count}")" \
+        "pr_branch_has_open_pr stops after NET_GH_RETRIES attempts"
+    assert_contains "${err_output}" "Warning: failed to query open PR" \
+        "pr_branch_has_open_pr logs warning after retries exhausted"
+
+    # 6. pr_branch_has_open_pr enforces NET_GH_TIMEOUT on hanging gh
+    rm --force "${gh_count}"
+    rc=0
+    err_output="$(
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_MODE="hang" \
+        NET_GH_RETRIES=1 \
+        NET_GH_TIMEOUT=1 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+            pr_branch_has_open_pr "${repo_dir}" "auto-update/pkg" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "pr_branch_has_open_pr returns 1 when gh pr list times out"
+    assert_eq "1" "$(cat "${gh_count}")" \
+        "pr_branch_has_open_pr invokes gh once before timeout exit"
+    assert_contains "${err_output}" "(exit 124)" \
+        "pr_branch_has_open_pr reports timeout exit code 124"
 }
 
 setup_pr_skip_download_repo() {
@@ -1463,6 +1621,7 @@ test_pr_branch_list_and_match
 test_pr_branch_fetch_auth_and_fail_open
 test_pr_branch_fetch_retries_and_missing_ref
 test_pr_branch_open_pr_states
+test_pr_branch_gh_retries_and_timeout
 test_pr_branch_skip_download_updaters
 test_pr_branch_orphaned_and_api_fail_download_updaters
 test_pr_branch_newer_version_and_manual_run
