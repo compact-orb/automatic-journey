@@ -47,7 +47,8 @@ jobs:
           target="${TARGET%/}"
           pattern='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
           if [[ ! "${target}" =~ ${pattern} ]]; then
-            echo "Error: Invalid target directory: ${TARGET}" >&2
+            printf 'Error: Invalid target directory: %s ' "${TARGET}" >&2
+            printf '(expected category/package).\n' >&2
             exit 1
           fi
           if [[ ! -d "${target}" ]]; then

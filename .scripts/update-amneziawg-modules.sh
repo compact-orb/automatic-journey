@@ -47,12 +47,16 @@ TARGET_TAG="${TARGET_TAG//_p/-}"
 TARGET_VER="${TARGET_TAG//-/_p}"
 
 if [[ -z "${TARGET_VER}" ]]; then
-    echo "Error: Could not determine version." >&2
+    printf 'Error: Could not determine version. ' >&2
+    printf 'Pass an explicit tag or version ' >&2
+    printf '(e.g. v1.0.0 or v1.0.0-1).\n' >&2
     exit 1
 fi
 
 if [[ ! "${TARGET_VER}" =~ ^[0-9]+(\.[0-9]+)+(_p[0-9]+)?$ ]]; then
-    echo "Error: Invalid version format: ${TARGET_VER}" >&2
+    printf 'Error: Invalid version format: %s ' "${TARGET_VER}" >&2
+    printf '(expected N.N, N.N_pN, or vN.N-N; ' >&2
+    printf 'pass an explicit tag or version).\n' >&2
     exit 1
 fi
 

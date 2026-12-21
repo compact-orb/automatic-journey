@@ -24,6 +24,10 @@ Options:
 
 Arguments:
   mirror_dir  Path to cloned gentoo-mirror repo (default: /tmp/gentoo-mirror)
+
+Environment:
+  GENTOO_MIRROR_URL  Fallback clone URL
+                     (default: https://github.com/gentoo-mirror/gentoo.git)
 EOF
 }
 
@@ -52,6 +56,11 @@ while (( ${#} > 0 )); do
 done
 
 MIRROR_DIR="${POSITIONAL_ARGS[0]:-${DEFAULT_MIRROR_DIR}}"
+if [[ ! -d "${MIRROR_DIR}" ]]; then
+    printf 'Error: Mirror directory does not exist: %s\n' \
+        "${MIRROR_DIR}" >&2
+    exit 1
+fi
 MIRROR_DIR="$(cd "${MIRROR_DIR}" && pwd)"
 MIRROR_PARENT="$(dirname "${MIRROR_DIR}")"
 REPO_URL="${GENTOO_MIRROR_URL:-${DEFAULT_REPO_URL}}"

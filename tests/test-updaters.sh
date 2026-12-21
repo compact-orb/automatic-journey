@@ -996,6 +996,7 @@ assert update_job.get("outputs", {}) == {
     "path": "${{ steps.target.outputs.path }}",
 }
 u_steps = {s["name"]: s for s in update_job["steps"]}
+assert "category/package" in u_steps["Validate Target"]["run"]
 assert (
     u_steps["Checkout Repository"]["with"].get("persist-credentials") is False
 )
@@ -1336,6 +1337,71 @@ EOF
         "check-workflow-yaml.py reports missing apt token in composite action"
 }
 
+test_updater_validation_error_hints() {
+    local output
+    local rc
+    local script
+
+    rc=0
+    output="$("${SCRIPT_DIR}/update-mcpelauncher.sh" "bogus-target" 2>&1)" ||
+        rc="${?}"
+    assert_eq "1" "${rc}" "update-mcpelauncher.sh rejects invalid target"
+    assert_contains "${output}" "Error: Invalid target bogus-target" \
+        "invalid target error names rejected target"
+    assert_contains "${output}" "mcpelauncher-ui-qt" \
+        "invalid target error lists accepted targets"
+    assert_contains "${output}" "Usage:" \
+        "invalid target error prints usage"
+
+    for script in \
+        update-amneziawg-modules.sh \
+        update-nightcap.sh \
+        update-windscribe.sh
+    do
+        rc=0
+        output="$("${SCRIPT_DIR}/${script}" "badver" 2>&1)" || rc="${?}"
+        assert_eq "1" "${rc}" "${script} rejects invalid version"
+        assert_contains "${output}" "Error: Invalid version format:" \
+            "${script} invalid version error prefix"
+        assert_contains "${output}" "expected " \
+            "${script} invalid version states expected format"
+        assert_contains "${output}" "explicit tag or version" \
+            "${script} invalid version suggests explicit argument"
+
+        rc=0
+        output="$("${SCRIPT_DIR}/${script}" "v" 2>&1)" || rc="${?}"
+        assert_eq "1" "${rc}" "${script} rejects empty version"
+        assert_contains "${output}" "Error: Could not determine version." \
+            "${script} empty version error prefix"
+        assert_contains "${output}" "explicit tag or version" \
+            "${script} empty version suggests explicit argument"
+    done
+
+    rc=0
+    output="$(
+        "${SCRIPT_DIR}/update-mcpelauncher.sh" "mcpelauncher" "badver" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "update-mcpelauncher.sh rejects invalid version"
+    assert_contains "${output}" \
+        "Error: Invalid version format for mcpelauncher:" \
+        "update-mcpelauncher.sh invalid version error prefix"
+    assert_contains "${output}" "expected N.N or vN.N-qt6" \
+        "update-mcpelauncher.sh invalid version states expected format"
+    assert_contains "${output}" "explicit tag or version" \
+        "update-mcpelauncher.sh invalid version suggests explicit argument"
+
+    rc=0
+    output="$(
+        "${SCRIPT_DIR}/update-mcpelauncher.sh" "mcpelauncher" "v-qt6" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "update-mcpelauncher.sh rejects empty version"
+    assert_contains "${output}" \
+        "Error: Could not determine version for mcpelauncher." \
+        "update-mcpelauncher.sh empty version error prefix"
+    assert_contains "${output}" "explicit tag or version" \
+        "update-mcpelauncher.sh empty version suggests explicit argument"
+}
+
 test_scripts_help_flag
 test_windscribe_preserves_revision_ebuild
 test_windscribe_download_failure_atomic
@@ -1357,4 +1423,5 @@ test_mcpelauncher_all_mode_rollback
 test_nightcap_missing_egit_commit_atomic
 test_pr_branch_refs_heads_normalization
 test_validation_tools_action_and_lint
+test_updater_validation_error_hints
 echo "All updater tests passed."

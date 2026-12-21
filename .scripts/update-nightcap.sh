@@ -44,12 +44,15 @@ fi
 TARGET_VER="${TARGET_TAG#v}"
 
 if [[ -z "${TARGET_VER}" ]]; then
-    echo "Error: Could not determine version." >&2
+    printf 'Error: Could not determine version. ' >&2
+    printf 'Pass an explicit tag or version (e.g. v1.2.3).\n' >&2
     exit 1
 fi
 
 if [[ ! "${TARGET_VER}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
-    echo "Error: Invalid version format: ${TARGET_VER}" >&2
+    printf 'Error: Invalid version format: %s ' "${TARGET_VER}" >&2
+    printf '(expected N.N or vN.N; ' >&2
+    printf 'pass an explicit tag or version).\n' >&2
     exit 1
 fi
 

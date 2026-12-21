@@ -22,7 +22,7 @@ usage() {
 Usage: github-pr.sh --branch <branch> --message <msg> --target <dir> [options]
 
 Options:
-  --base <branch>    Base branch for the pull request (default: main)
+  --base <branch>    PR base branch (default: ${GITHUB_REF_NAME:-main})
   --branch <branch>  Head branch name for the pull request
   --help             Show this help message
   --message <msg>    Commit message and pull request title
@@ -99,7 +99,9 @@ REPO="${GITHUB_REPOSITORY:-$(net_gh repo view --jq .nameWithOwner \
 BASE_OID="$(git rev-parse HEAD)"
 
 if [[ -z "${REPO}" || -z "${BASE_OID}" ]]; then
-    printf 'Error: Missing repository or HEAD OID context.\n' >&2
+    printf 'Error: Missing repository or HEAD OID context. ' >&2
+    printf 'Set GITHUB_REPOSITORY, run gh auth login, ' >&2
+    printf 'or verify HEAD.\n' >&2
     exit 1
 fi
 

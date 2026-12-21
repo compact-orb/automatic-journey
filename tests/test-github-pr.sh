@@ -73,6 +73,10 @@ test_github_pr_option_validation() {
     "${SCRIPT_DIR}/github-pr.sh" --branch auto-update/test \
         >/dev/null 2>&1 || rc="${?}"
     assert_eq "1" "${rc}" "github-pr.sh requires --message and --target"
+
+    output="$("${SCRIPT_DIR}/github-pr.sh" --help)"
+    assert_contains "${output}" "GITHUB_REF_NAME" \
+        "github-pr.sh --help documents GITHUB_REF_NAME default"
 }
 
 test_github_pr_protected_branches() {
@@ -789,6 +793,45 @@ EOF
         "github-pr.sh preserves underlying git fetch stderr"
 }
 
+test_github_pr_missing_context_error() {
+    local work="${TMP_DIR}/pr-missing-context"
+    local output
+    local rc=0
+
+    setup_pr_repo "${work}"
+    mkdir --parents "${work}/bin"
+    printf 'EAPI=8\n# missing context\n' \
+        > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+
+    cat << 'EOF' > "${work}/bin/gh"
+#!/usr/bin/env bash
+exit 1
+EOF
+    chmod +x "${work}/bin/gh"
+
+    output="$(
+        cd "${work}/repo"
+        env --unset=GITHUB_REPOSITORY \
+            GITHUB_REF_NAME="main" \
+            NET_GH_RETRIES=1 \
+            NET_RETRY_DELAY=0 \
+            PATH="${work}/bin:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/windscribe-bin" \
+                --message "net-vpn/windscribe-bin: update to 1.0.0" \
+                --target "net-vpn/windscribe-bin" 2>&1
+    )" || rc="${?}"
+
+    assert_eq "1" "${rc}" "missing repo context exits 1"
+    assert_contains "${output}" \
+        "Error: Missing repository or HEAD OID context." \
+        "missing context reports base error"
+    assert_contains "${output}" "GITHUB_REPOSITORY" \
+        "missing context suggests GITHUB_REPOSITORY"
+    assert_contains "${output}" "gh auth login" \
+        "missing context suggests gh auth login"
+}
+
 test_github_pr_option_validation
 test_github_pr_protected_branches
 test_github_pr_clean_tree_noop
@@ -803,4 +846,5 @@ test_github_pr_transient_git_retries
 test_github_pr_transient_gh_retries
 test_github_pr_repo_view_retry
 test_github_pr_fetch_warning_diagnostics
+test_github_pr_missing_context_error
 echo "All github-pr tests passed."
