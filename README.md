@@ -156,9 +156,9 @@ The overlay maintains 13 packages across 7 categories:
 
 ## Validation and Testing
 
-Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`
-and `python3-yaml` (`PyYAML`). `.github/workflows/ci.yml` runs the same script
-on pull requests and pushes to `main`, installing missing tools via
+Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
+`python3-yaml` (`PyYAML`), and `jq`. `.github/workflows/ci.yml` runs the same
+script on pull requests and pushes to `main`, installing missing tools via
 `.github/actions/install-validation-tools`.
 
 `./lint.sh` performs these offline checks:

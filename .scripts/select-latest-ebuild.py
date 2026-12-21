@@ -41,6 +41,8 @@ def cmp_pms(a, b) -> int:
     if res:
         return res
     for na, nb in zip(a_nums[1:], b_nums[1:]):
+        # PMS version comparison: components with a leading zero compare as
+        # fractional strings with trailing zeros stripped (e.g. 1.02 < 1.1).
         if na.startswith("0") or nb.startswith("0"):
             res = cmp_val(na.rstrip("0"), nb.rstrip("0"))
         else:
@@ -63,6 +65,8 @@ def cmp_pms(a, b) -> int:
         if res:
             return res
     if len(a_sufs) != len(b_sufs):
+        # Rank 4 is "_p": patch suffixes sort after a bare version, while
+        # _alpha/_beta/_pre/_rc suffixes sort before it.
         if len(a_sufs) > len(b_sufs):
             return 1 if a_sufs[len(b_sufs)][0] == 4 else -1
         return -1 if b_sufs[len(a_sufs)][0] == 4 else 1
@@ -102,6 +106,8 @@ def main(argv: list[str]) -> int:
     if not candidates:
         return 1
 
+    # Prefer release ebuilds over *9999 live ebuilds unless only live
+    # ebuilds exist.
     non_live = [c for c in candidates if c[0][0][-1] != "9999"]
     pool = non_live if non_live else candidates
     best = max(pool, key=cmp_to_key(cmp_entry))
