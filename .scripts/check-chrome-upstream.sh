@@ -112,9 +112,8 @@ widevine_is_up_to_date() {
     if ! current_line="$(
         tmp_dir="$(mktemp --directory)" || exit 3
         trap 'rm --force --recursive "${tmp_dir}"' EXIT
-        dist_manifest_entry "${WIDEVINE_URL}" \
-            "${tmp_dir}/libwidevinecdm.so" \
-            "libwidevinecdm.so"
+        widevine_manifest_entry "${WIDEVINE_URL}" \
+            "${tmp_dir}/libwidevinecdm.so"
     )"; then
         printf 'Warning: Failed to fetch %s; ' "${WIDEVINE_URL}" >&2
         printf 'falling back to full sync.\n' >&2
@@ -136,7 +135,8 @@ check_widevine_manifest() {
     if [[ -n "${manifest_content}" ]]; then
         wv_line="$(
             printf '%s\n' "${manifest_content}" |
-                grep --extended-regexp '^DIST libwidevinecdm\.so ' |
+                grep --extended-regexp \
+                    '^DIST libwidevinecdm-[0-9a-f]{16}\.so ' |
                 head --lines=1 || true
         )"
     fi

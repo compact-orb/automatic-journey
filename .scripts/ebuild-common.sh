@@ -217,6 +217,28 @@ dist_manifest_entry() {
         "${dist_name}" "${size}" "${b2}" "${sha512}"
 }
 
+widevine_manifest_entry() {
+    local url="${1}"
+    local output_path="${2}"
+    local raw_line tag _ size b2_label b2 sha512_label sha512 dist_name
+
+    raw_line="$(
+        dist_manifest_entry "${url}" "${output_path}" "libwidevinecdm.so"
+    )" || return
+
+    read -r tag _ size b2_label b2 sha512_label sha512 <<< "${raw_line}"
+    if [[ "${tag}" != "DIST" || "${b2_label}" != "BLAKE2B" ||
+        "${sha512_label}" != "SHA512" || ! "${b2}" =~ ^[0-9a-f]{16,}$ ]]; then
+        echo "Error: Unexpected Widevine Manifest line: ${raw_line}" >&2
+        return 1
+    fi
+
+    dist_name="libwidevinecdm-${b2:0:16}.so"
+    printf 'DIST %s %s %s %s %s %s\n' \
+        "${dist_name}" "${size}" "${b2_label}" "${b2}" \
+        "${sha512_label}" "${sha512}"
+}
+
 extract_version() {
     local target="${1%/}"
     local ebuild_path="${2}"

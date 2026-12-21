@@ -149,6 +149,29 @@ test_dist_manifest_entry() {
     fi
 }
 
+test_widevine_manifest_entry() {
+    local bin_dir="${TMP_DIR}/bin-wv"
+    local sample_path="${TMP_DIR}/libwidevinecdm.so"
+    local actual_dist expected_dist b2 dist_name
+
+    install_mock_curl "${bin_dir}"
+
+    actual_dist="$(
+        CURL_STATIC_BODY="widevine-sample-payload" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+            widevine_manifest_entry \
+                "https://example.invalid/libwidevinecdm.so" \
+                "${sample_path}"
+    )"
+    b2="$(b2sum "${sample_path}" | awk '{print $1}')"
+    dist_name="libwidevinecdm-${b2:0:16}.so"
+    expected_dist="$(expected_dist_line "${sample_path}" "${dist_name}")"
+    assert_eq "${expected_dist}" "${actual_dist}" \
+        "widevine_manifest_entry derives 16-char BLAKE2B distfile name"
+}
+
 test_extract_version() {
     local p1="net-vpn/windscribe-bin/windscribe-bin-2.25.8-r1.ebuild"
     local p2="games-util/mcpelauncher-ui-qt/"
@@ -704,6 +727,7 @@ test_commit_staged_ebuild
 test_resolve_tag_commit
 test_pin_egit_commit
 test_dist_manifest_entry
+test_widevine_manifest_entry
 test_extract_version
 test_select_latest_ebuild
 test_net_curl_flags_and_http_rejection

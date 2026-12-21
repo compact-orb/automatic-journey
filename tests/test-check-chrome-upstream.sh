@@ -34,8 +34,10 @@ setup_check_chrome_upstream_work() {
     init_test_repo_with_origin "${repo_dir}" "${origin_dir}"
 
     printf '%s\n' "widevine-binary-v1" > "${work}/wv.so"
-    local wv_line
-    wv_line="$(expected_dist_line "${work}/wv.so" "libwidevinecdm.so")"
+    local wv_b2 wv_dist wv_line
+    wv_b2="$(b2sum "${work}/wv.so" | awk '{print $1}')"
+    wv_dist="libwidevinecdm-${wv_b2:0:16}.so"
+    wv_line="$(expected_dist_line "${work}/wv.so" "${wv_dist}")"
 
     mkdir --parents "${chrome_dir}"
     printf 'EAPI=8\n' > "${chrome_dir}/google-chrome-130.0.0.1.ebuild"
@@ -409,6 +411,24 @@ test_check_chrome_upstream_widevine_errors_and_missing_manifest() {
         "missing Widevine Manifest entry logs missing-entry message"
     assert_not_contains "${output}" "Widevine checksum changed" \
         "missing Widevine Manifest entry does not claim checksum changed"
+
+    # 5. Legacy bare libwidevinecdm.so entry triggers full sync as missing
+    local legacy_wv_line
+    legacy_wv_line="$(expected_dist_line "${work}/wv.so" "libwidevinecdm.so")"
+    printf '%s\n' "${legacy_wv_line}" \
+        > "${repo_dir}/www-client/google-chrome/Manifest"
+    output="$(
+        run_check_chrome_upstream "${repo_dir}" "${bin_dir}" \
+            "${gh_log}" "${gh_out}" \
+            CURL_STATIC_BODY="widevine-binary-v1" \
+            MOCK_GH_OUT="google-chrome-130.0.0.1.ebuild" \
+            WIDEVINE_URL="${wv_url}"
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "legacy bare Widevine Manifest entry emits should_update=true"
+    assert_contains "${output}" \
+        "Widevine Manifest entry missing; proceeding with full sync." \
+        "legacy bare Widevine Manifest entry logs missing-entry message"
 }
 
 test_check_chrome_upstream_custom_pr_branch_normalization() {
