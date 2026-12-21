@@ -103,9 +103,12 @@ and build hooks across all profiles:
   packages and accepts the `**` keyword for `<sys-auth/pam_ssh_agent_auth-9999`
   (bypassing standard keyword stability checks for non-live versions).
 - **`profile.bashrc`**: Runs custom hooks during Portage phases:
-  - `_source_profile_package_env`: Matches atoms in `package.env` and sources
-    per-package overrides from `env/*.conf` (for example `gcc.conf`,
-    `no-polly.conf`, `full-lto.conf`, `j1.conf`).
+  - `_source_profile_package_env`: Sources
+    `profiles/features/optimize/lib-package-env.sh` to parse `package.env` and
+    load per-package overrides from `env/*.conf` (for example `gcc.conf`,
+    `no-polly.conf`, `full-lto.conf`, `j1.conf`). Accepts `cp`, `cp:slot`,
+    `=cpv`, and `=cpf` atoms; rejects `>=`, `<=`, `~`, `<`, `>` operators and
+    malformed atoms.
   - `sanitize_flags`: Runs at source time and in `pre_src_prepare`,
     `pre_src_configure`, and `pre_src_compile`. When a package builds with GCC,
     it strips Clang/Polly flags (`-Xclang=-mllvm`, `-Xclang=-polly*`,
@@ -164,11 +167,11 @@ script on pull requests and pushes to `main`, installing missing tools via
 `./lint.sh` performs these offline checks:
 
 - Shell syntax (`bash -n`), `shellcheck --severity=warning`, and 80-column
-  limits across `lint.sh`, `.scripts/*.sh`, profile env/bashrc files, and
-  `tests/`.
+  limits across `lint.sh`, `.scripts/*.sh`, `env/*.conf`, `lib-package-env.sh`,
+  `profile.bashrc`, and `tests/`.
 - Python syntax (`py_compile`) and 80-column limits across `.scripts/*.py`.
-- Profile `env/*.conf` syntax and `package.env` target resolution under
-  `profiles/features/optimize/`.
+- Profile `package.env` atom syntax and target resolution under
+  `profiles/features/optimize/` via `lib-package-env.sh` (`check_profile_env`).
 - Workflow YAML hardening via `.scripts/check-workflow-yaml.py`.
 - Ebuild syntax (`bash -n`) across all `*.ebuild` files.
 - Manifest integrity via `.scripts/check-manifests.py`.
@@ -181,16 +184,19 @@ script on pull requests and pushes to `main`, installing missing tools via
   - `tests/test-fetch-chrome-tree.sh`: `.scripts/fetch-chrome-tree.sh`.
   - `tests/test-github-pr.sh`: `.scripts/github-pr.sh` PR helpers.
   - `tests/test-glowing-computing-machine-ebuild.sh`:
-    `net-vpn/glowing-computing-machine` ebuild tests.
+    `net-vpn/glowing-computing-machine` ebuild hook tests.
   - `tests/test-lint.sh`: lint validators, `find_yaml_python`, and `lint.sh`
     CLI flags.
   - `tests/test-pr-branch.sh`: `.scripts/lib-pr-branch.sh` helpers.
-  - `tests/test-profile-bashrc.sh`: `profiles/features/optimize/profile.bashrc`.
+  - `tests/test-profile-bashrc.sh`: `profiles/features/optimize/profile.bashrc`
+    and `lib-package-env.sh`.
   - `tests/test-sync-chrome.sh`: `.scripts/sync-chrome.sh`.
   - `tests/test-update-chrome.sh`: `.scripts/update-chrome.sh`.
   - `tests/test-updaters.sh`: package updater scripts (`update-windscribe.sh`,
     `update-amneziawg-modules.sh`, `update-mcpelauncher.sh`, and
     `update-nightcap.sh`).
+  - `tests/test-workflow-scripts.sh`: `.scripts/reusable-package-update.sh` and
+    `.scripts/install-validation-tools.sh`.
   - `tests/test-workflows.sh`: GitHub Actions workflows and composite actions.
 
 ## Automated Update Workflows

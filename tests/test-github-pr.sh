@@ -439,7 +439,7 @@ test_github_pr_force_pushed_tracking_ref() {
     git -C "${work}/repo" add --all
     git -C "${work}/repo" commit --message="commit B" --quiet
     commit_b="$(git -C "${work}/repo" rev-parse HEAD)"
-    git -C "${work}/repo" push --quiet --force origin "${pr_branch}"
+    git -C "${work}/repo" push --force --quiet origin "${pr_branch}"
     git -C "${work}/repo" checkout --quiet main
     git -C "${work}/repo" branch -D "${pr_branch}" >/dev/null
 

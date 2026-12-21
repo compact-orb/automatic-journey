@@ -95,6 +95,10 @@ verify_git="$(mktemp --directory)"
 trap 'rm --force --recursive "${verify_git}"' EXIT
 git init --bare --quiet "${verify_git}"
 
+# Exit 2 on transient GitHub API errors so callers can fall back to
+# fallback_sparse_clone (which re-verifies HEAD via git verify-commit).
+# Exit 1 fails closed on truncated/malformed JSON, git mktree hash
+# mismatches, or missing child trees so integrity errors never fall back.
 resolve_verified_child_tree() {
     local parent_oid="${1}"
     local child_name="${2}"
@@ -172,6 +176,10 @@ elif (( rc != 0 )); then
     exit "${rc}"
 fi
 
+# Fetch the verified tree OID directly into the partial mirror clone:
+# GIT_NO_LAZY_FETCH=1 disables implicit promisor fetches,
+# fetch.negotiationAlgorithm=noop skips ref negotiation for a raw OID,
+# and --no-filter ensures all tree objects and blobs are downloaded.
 _fetch_chrome_tree_oid() {
     printf '%s\n' "${chrome_tree}" |
         GIT_NO_LAZY_FETCH=1 net_git \

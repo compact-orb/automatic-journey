@@ -16,6 +16,8 @@ source "${TESTS_DIR}/lib/git-helpers.sh"
 source "${TESTS_DIR}/lib/mock-curl.sh"
 # shellcheck source=tests/lib/mock-gh.sh
 source "${TESTS_DIR}/lib/mock-gh.sh"
+# shellcheck source=tests/lib/mock-git.sh
+source "${TESTS_DIR}/lib/mock-git.sh"
 
 TMP_DIR="$(mktemp --directory)"
 trap 'rm --force --recursive "${TMP_DIR}"' EXIT
@@ -101,6 +103,10 @@ test_check_chrome_upstream_help() {
         "check-chrome-upstream.sh --help documents Widevine check"
     assert_contains "${check_help}" "WIDEVINE_URL" \
         "check-chrome-upstream.sh --help documents WIDEVINE_URL"
+    assert_contains "${check_help}" "PR_BRANCH" \
+        "check-chrome-upstream.sh --help documents PR_BRANCH"
+    assert_contains "${check_help}" "auto-update/google-chrome" \
+        "check-chrome-upstream.sh --help documents default PR_BRANCH"
 }
 
 test_check_chrome_upstream_manual_and_fallbacks() {
@@ -511,20 +517,9 @@ test_check_chrome_upstream_pr_branch_manifest_read_errors() {
     local output
 
     setup_check_chrome_upstream_work "${work}"
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
 
     # 1. Failing git show on PR branch replays stderr and avoids missing-entry
-    local fail_git_bin="${work}/bin-fail-git-show"
-    mkdir --parents "${fail_git_bin}"
-    cat << EOF > "${fail_git_bin}/git"
-#!/usr/bin/env bash
-if [[ "\${1:-}" == "show" ]]; then
-    printf 'fatal: unable to fetch blob for Manifest\n' >&2
-    exit 128
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${fail_git_bin}/git"
-
     output="$(
         run_check_chrome_upstream "${repo_dir}" "${bin_dir}" \
             "${gh_log}" "${gh_out}" \
@@ -532,7 +527,8 @@ EOF
             GITHUB_REPOSITORY="${repo_slug}" \
             MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
             MOCK_GH_PR_OUT="42" \
-            PATH="${fail_git_bin}:${bin_dir}:${PATH}" \
+            MOCK_GIT_FAIL_MSG="fatal: unable to fetch blob for Manifest" \
+            MOCK_GIT_FAIL_SUBS="show" \
             WIDEVINE_URL="${wv_url}"
     )"
     assert_eq "should_update=true" "$(cat "${gh_out}")" \
@@ -548,17 +544,6 @@ EOF
         "PR branch git show failure does not report missing Widevine entry"
 
     # 2. PR branch Manifest without Widevine entry still logs missing-entry
-    local empty_git_bin="${work}/bin-empty-manifest-show"
-    mkdir --parents "${empty_git_bin}"
-    cat << EOF > "${empty_git_bin}/git"
-#!/usr/bin/env bash
-if [[ "\${1:-}" == "show" ]]; then
-    exit 0
-fi
-exec "${REAL_GIT}" "\${@}"
-EOF
-    chmod +x "${empty_git_bin}/git"
-
     output="$(
         run_check_chrome_upstream "${repo_dir}" "${bin_dir}" \
             "${gh_log}" "${gh_out}" \
@@ -566,7 +551,7 @@ EOF
             GITHUB_REPOSITORY="${repo_slug}" \
             MOCK_GH_OUT="google-chrome-131.0.0.1.ebuild" \
             MOCK_GH_PR_OUT="42" \
-            PATH="${empty_git_bin}:${bin_dir}:${PATH}" \
+            MOCK_GIT_EMPTY_SUBS="show" \
             WIDEVINE_URL="${wv_url}"
     )"
     assert_eq "should_update=true" "$(cat "${gh_out}")" \

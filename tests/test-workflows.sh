@@ -39,7 +39,7 @@ dispatch = on_block["workflow_dispatch"]
 assert dispatch is None or "inputs" not in dispatch
 assert on_block["schedule"] == [{"cron": "0 20 * * *"}]
 assert data["concurrency"] == {
-    "group": "update-main-chrome",
+    "group": "auto-update/google-chrome",
     "cancel-in-progress": False,
 }
 assert data["permissions"] == {"contents": "read"}
@@ -136,12 +136,20 @@ assert update_job.get("outputs", {}) == {
     "path": "${{ steps.target.outputs.path }}",
 }
 u_steps = {s["name"]: s for s in update_job["steps"]}
-assert "category/package" in u_steps["Validate Target"]["run"]
+assert u_steps["Validate Target"]["run"].strip() == (
+    "./.scripts/reusable-package-update.sh validate-target"
+)
 assert (
     u_steps["Checkout Repository"]["with"].get("persist-credentials") is False
 )
 assert u_steps["Run Update Script"]["env"].get("GH_TOKEN") == (
     "${{ secrets.GITHUB_TOKEN }}"
+)
+assert u_steps["Run Update Script"]["run"].strip() == (
+    "./.scripts/reusable-package-update.sh run-update"
+)
+assert u_steps["Check for Changes"]["run"].strip() == (
+    "./.scripts/reusable-package-update.sh check-changes"
 )
 install_step = u_steps["Install Validation Tools"]
 assert (
@@ -181,17 +189,15 @@ assert p_steps["Download Updated Package"]["with"]["path"].startswith(
 assert p_steps["Restore Updated Package"]["env"]["TARGET"] == (
     "${{ needs.update.outputs.path }}"
 )
-assert 'rm --force --recursive -- "${target}"' in (
-    p_steps["Restore Updated Package"]["run"]
+assert p_steps["Restore Updated Package"]["run"].strip() == (
+    "./.scripts/reusable-package-update.sh restore-artifact"
 )
 pr_step = p_steps["Open Pull Request"]
 assert pr_step["env"].get("GH_TOKEN") == "${{ secrets.GITHUB_TOKEN }}"
 assert pr_step["env"].get("TARGET") == "${{ needs.update.outputs.path }}"
-assert "source ./.scripts/ebuild-common.sh" in pr_step["run"]
-assert "select_latest_ebuild" in pr_step["run"]
-assert "ebuilds[0]" not in pr_step["run"]
-assert "extract_version" in pr_step["run"]
-assert "./.scripts/github-pr.sh" in pr_step["run"]
+assert pr_step["run"].strip() == (
+    "./.scripts/reusable-package-update.sh open-pr"
+)
 EOF
 }
 
@@ -221,7 +227,10 @@ assert action["runs"]["using"] == "composite"
 steps = action["runs"]["steps"]
 assert len(steps) == 1
 assert steps[0]["shell"] == "bash"
-run_cmd = steps[0]["run"]
+assert steps[0]["run"].strip() == "./.scripts/install-validation-tools.sh"
+script_text = (
+    root / ".scripts/install-validation-tools.sh"
+).read_text(encoding="utf-8")
 for token in (
     "Acquire::Retries=5",
     "Acquire::http::Timeout=30",
@@ -231,7 +240,7 @@ for token in (
     "python3-yaml",
     "shellcheck",
 ):
-    assert token in run_cmd, f"missing {token}"
+    assert token in script_text, f"missing {token}"
 
 ci_path = root / ".github/workflows/ci.yml"
 ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))

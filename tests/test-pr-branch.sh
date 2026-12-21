@@ -20,45 +20,6 @@ source "${TESTS_DIR}/lib/mock-git.sh"
 TMP_DIR="$(mktemp --directory)"
 trap 'rm --force --recursive "${TMP_DIR}"' EXIT
 
-install_mock_gh_retry_stub() {
-    local bin_dir="${1}"
-    local gh_count="${2}"
-
-    mkdir --parents "${bin_dir}"
-    cat << EOF > "${bin_dir}/gh"
-#!/usr/bin/env bash
-set -euo pipefail
-count=0
-if [[ -f "${gh_count}" ]]; then
-    count="\$(cat "${gh_count}")"
-fi
-count=\$(( count + 1 ))
-printf '%s\n' "\${count}" > "${gh_count}"
-if [[ "\${MOCK_GH_MODE:-}" == "hang" ]]; then
-    sleep 5
-    exit 0
-fi
-if [[ "\${MOCK_GH_MODE:-}" == "always-fail" ]]; then
-    printf 'simulated gh failure\n' >&2
-    exit 1
-fi
-if [[ "\${MOCK_GH_MODE:-}" == "transient" && \${count} -lt 2 ]]; then
-    printf 'transient gh failure\n' >&2
-    exit 1
-fi
-if [[ "\${1:-}" == "repo" && "\${2:-}" == "view" ]]; then
-    printf 'compact-orb/automatic-journey\n'
-    exit 0
-fi
-if [[ "\${1:-}" == "pr" && "\${2:-}" == "list" ]]; then
-    printf '77\n'
-    exit 0
-fi
-exit 1
-EOF
-    chmod +x "${bin_dir}/gh"
-}
-
 test_pr_branch_git_auth() {
     local work="${TMP_DIR}/pr-branch-git-auth"
     local repo_dir="${work}/repo"
@@ -622,13 +583,15 @@ test_pr_branch_resolve_repo_retries_and_timeout() {
     local rc=0
 
     init_test_repo "${repo_dir}"
-    install_mock_gh_retry_stub "${bin_dir}" "${gh_count}"
+    install_mock_gh "${bin_dir}"
 
     # 1. _pr_branch_resolve_repo retries transient gh repo view failure
     rm --force "${gh_count}"
     out="$(
         env --unset=GITHUB_REPOSITORY \
-            MOCK_GH_MODE="transient" \
+            MOCK_GH_COUNT_FILE="${gh_count}" \
+            MOCK_GH_FAIL_BELOW=2 \
+            MOCK_GH_REPO="compact-orb/automatic-journey" \
             NET_GH_RETRIES=3 \
             NET_GH_TIMEOUT=5 \
             NET_RETRY_DELAY=0 \
@@ -648,7 +611,9 @@ test_pr_branch_resolve_repo_retries_and_timeout() {
     rc=0
     err_output="$(
         env --unset=GITHUB_REPOSITORY \
-            MOCK_GH_MODE="always-fail" \
+            MOCK_GH_COUNT_FILE="${gh_count}" \
+            MOCK_GH_ERR_MSG="simulated gh failure" \
+            MOCK_GH_FAIL=1 \
             NET_GH_RETRIES=2 \
             NET_GH_TIMEOUT=5 \
             NET_RETRY_DELAY=0 \
@@ -673,6 +638,7 @@ test_pr_branch_resolve_repo_retries_and_timeout() {
     rc=0
     err_output="$(
         env --unset=GITHUB_REPOSITORY \
+            MOCK_GH_COUNT_FILE="${gh_count}" \
             MOCK_GH_MODE="hang" \
             NET_GH_RETRIES=1 \
             NET_GH_TIMEOUT=1 \
@@ -696,7 +662,9 @@ test_pr_branch_resolve_repo_retries_and_timeout() {
     rc=0
     err_output="$(
         env --unset=GITHUB_REPOSITORY \
-            MOCK_GH_MODE="always-fail" \
+            MOCK_GH_COUNT_FILE="${gh_count}" \
+            MOCK_GH_ERR_MSG="simulated gh failure" \
+            MOCK_GH_FAIL=1 \
             NET_GH_RETRIES=1 \
             NET_GH_TIMEOUT=5 \
             NET_RETRY_DELAY=0 \
@@ -727,7 +695,7 @@ test_pr_branch_has_open_pr_retries_and_timeout() {
     local rc=0
 
     init_test_repo "${repo_dir}"
-    install_mock_gh_retry_stub "${bin_dir}" "${gh_count}"
+    install_mock_gh "${bin_dir}"
 
     # shellcheck source=.scripts/lib-pr-branch.sh
     source "${SCRIPT_DIR}/lib-pr-branch.sh"
@@ -735,7 +703,9 @@ test_pr_branch_has_open_pr_retries_and_timeout() {
     # 1. pr_branch_has_open_pr retries transient gh pr list failure
     rm --force "${gh_count}"
     if ! GITHUB_REPOSITORY="compact-orb/automatic-journey" \
-        MOCK_GH_MODE="transient" \
+        MOCK_GH_COUNT_FILE="${gh_count}" \
+        MOCK_GH_FAIL_BELOW=2 \
+        MOCK_GH_PR_OUT="77" \
         NET_GH_RETRIES=3 \
         NET_GH_TIMEOUT=5 \
         NET_RETRY_DELAY=0 \
@@ -751,7 +721,9 @@ test_pr_branch_has_open_pr_retries_and_timeout() {
     rc=0
     err_output="$(
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
-        MOCK_GH_MODE="always-fail" \
+        MOCK_GH_COUNT_FILE="${gh_count}" \
+        MOCK_GH_ERR_MSG="simulated gh failure" \
+        MOCK_GH_FAIL=1 \
         NET_GH_RETRIES=2 \
         NET_GH_TIMEOUT=5 \
         NET_RETRY_DELAY=0 \
@@ -770,6 +742,7 @@ test_pr_branch_has_open_pr_retries_and_timeout() {
     rc=0
     err_output="$(
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_COUNT_FILE="${gh_count}" \
         MOCK_GH_MODE="hang" \
         NET_GH_RETRIES=1 \
         NET_GH_TIMEOUT=1 \

@@ -48,21 +48,7 @@ jobs:
         id: target
         env:
           TARGET: ${{ inputs.target }}
-        run: |
-          target="${TARGET%/}"
-          pattern='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
-          if [[ ! "${target}" =~ ${pattern} ]]; then
-            printf 'Error: Invalid target directory: %s ' "${TARGET}" >&2
-            printf '(expected category/package).\n' >&2
-            exit 1
-          fi
-          if [[ ! -d "${target}" ]]; then
-            echo "Error: Target directory does not exist: ${target}" >&2
-            exit 1
-          fi
-          echo "artifact-name=package-update-${target//\//-}" \
-            >> "${GITHUB_OUTPUT}"
-          echo "path=${target}" >> "${GITHUB_OUTPUT}"
+        run: ./.scripts/reusable-package-update.sh validate-target
 
       - name: Run Update Script
         env:
@@ -70,32 +56,13 @@ jobs:
           SCRIPT: ${{ inputs.script }}
           SCRIPT_ARG: ${{ inputs.script-arg }}
           TARGET: ${{ steps.target.outputs.path }}
-        run: |
-          target="${TARGET%/}"
-          pkg="${target##*/}"
-          if [[ "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
-            export PR_BRANCH="auto-update/${pkg}"
-          fi
-          if [[ -n "${SCRIPT_ARG}" ]]; then
-            "${SCRIPT}" "${SCRIPT_ARG}"
-          else
-            "${SCRIPT}"
-          fi
+        run: ./.scripts/reusable-package-update.sh run-update
 
       - name: Check for Changes
         id: check-changes
         env:
           TARGET: ${{ steps.target.outputs.path }}
-        run: |
-          target="${TARGET%/}"
-          status_output="$(git status --porcelain -- "${target}")"
-          if [[ -n "${status_output}" ]]; then
-            echo "Changes detected in ${target}."
-            echo "has-changes=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "No changes in ${target}; skipping validation and PR."
-            echo "has-changes=false" >> "${GITHUB_OUTPUT}"
-          fi
+        run: ./.scripts/reusable-package-update.sh check-changes
 
       - name: Install Validation Tools
         if: steps.check-changes.outputs.has-changes == 'true'
@@ -140,47 +107,11 @@ jobs:
         env:
           ARTIFACT_DIR: ${{ runner.temp }}/package-artifact
           TARGET: ${{ needs.update.outputs.path }}
-        run: |
-          target="${TARGET%/}"
-          if [[ ! -d "${ARTIFACT_DIR}" ]]; then
-            echo "Error: Artifact directory missing: ${ARTIFACT_DIR}" >&2
-            exit 1
-          fi
-          if [[ -z "$(find "${ARTIFACT_DIR}" -mindepth 1 -maxdepth 1 \
-              -print -quit)" ]]; then
-            echo "Error: Artifact directory is empty." >&2
-            exit 1
-          fi
-          if find "${ARTIFACT_DIR}" -type l | grep --quiet .; then
-            echo "Error: Refusing symlink in package artifact." >&2
-            exit 1
-          fi
-          rm --force --recursive -- "${target}"
-          mkdir --parents -- "${target}"
-          cp --archive -- "${ARTIFACT_DIR}/." "${target}/"
+        run: ./.scripts/reusable-package-update.sh restore-artifact
 
       - name: Open Pull Request
         env:
           COMMIT_MESSAGE: ${{ inputs.commit-message }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET: ${{ needs.update.outputs.path }}
-        run: |
-          source ./.scripts/ebuild-common.sh
-          target="${TARGET%/}"
-          pkg="${target##*/}"
-          if [[ -n "${COMMIT_MESSAGE}" ]]; then
-            commit_msg="${COMMIT_MESSAGE}"
-          else
-            if ! latest_ebuild="$(
-              select_latest_ebuild "${target}" "${pkg}"
-            )"; then
-              echo "Error: No ebuild found in ${target}." >&2
-              exit 1
-            fi
-            version="$(extract_version "${target}" "${latest_ebuild}")"
-            commit_msg="${target}: update to ${version}"
-          fi
-          ./.scripts/github-pr.sh \
-            --branch "auto-update/${pkg}" \
-            --message "${commit_msg}" \
-            --target "${target}"
+        run: ./.scripts/reusable-package-update.sh open-pr

@@ -39,6 +39,10 @@ check_shell_scripts() {
     for script in "${scripts[@]}"; do
         bash -n "${script}"
     done
+    if ! command -v shellcheck >/dev/null 2>&1; then
+        echo "ERROR: shellcheck is required" >&2
+        return 1
+    fi
     shellcheck --severity=warning "${scripts[@]}"
     check_line_length "${scripts[@]}"
     echo "Checked ${#scripts[@]} shell scripts."

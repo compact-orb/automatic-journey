@@ -36,13 +36,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
-      - run: |
-          DEBIAN_FRONTEND=noninteractive apt-get \
-            --option=Acquire::Retries=5 \
-            --option=Acquire::http::Timeout=30 \
-            --option=Acquire::https::Timeout=30 \
-            --option=DPkg::Lock::Timeout=60 \
-            install --yes shellcheck
+      - run: ./lint.sh
 EOF
 }
 
@@ -260,6 +254,31 @@ EOF
         "job with boolean timeout-minutes fails"
 
     root="${TMP_DIR}/wf-apt-missing-opt"
+    mkdir --parents "${root}/.github/workflows" "${root}/.scripts"
+    cat > "${root}/.github/workflows/reusable.yml" <<'EOF'
+name: Reusable
+on:
+  workflow_call:
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - run: ./.scripts/install-validation-tools.sh
+EOF
+    cat > "${root}/.scripts/install-validation-tools.sh" <<'EOF'
+#!/usr/bin/env bash
+DEBIAN_FRONTEND=noninteractive apt-get \
+  --option=Acquire::Retries=5 \
+  --option=Acquire::http::Timeout=30 \
+  --option=Acquire::https::Timeout=30 \
+  install --yes shellcheck
+EOF
+    assert_workflow_check_fails "${py_bin}" "${root}" \
+        "missing DPkg::Lock::Timeout=60" \
+        "apt-get script missing lock timeout fails"
+
+    root="${TMP_DIR}/wf-multiline-run"
     mkdir --parents "${root}/.github/workflows"
     cat > "${root}/.github/workflows/reusable.yml" <<'EOF'
 name: Reusable
@@ -271,15 +290,30 @@ jobs:
     timeout-minutes: 10
     steps:
       - run: |
-          DEBIAN_FRONTEND=noninteractive apt-get \
-            --option=Acquire::Retries=5 \
-            --option=Acquire::http::Timeout=30 \
-            --option=Acquire::https::Timeout=30 \
-            install --yes shellcheck
+          echo line1
+          echo line2
 EOF
     assert_workflow_check_fails "${py_bin}" "${root}" \
-        "missing DPkg::Lock::Timeout=60" \
-        "apt-get step missing lock timeout fails"
+        "move shell logic into .scripts/" \
+        "workflow with multi-line run block fails"
+
+    root="${TMP_DIR}/wf-action-multiline-run"
+    mkdir --parents "${root}/.github/workflows" \
+        "${root}/.github/actions/install-validation-tools"
+    write_valid_reusable_workflow "${root}/.github/workflows/reusable.yml"
+    cat > "${root}/.github/actions/install-validation-tools/action.yml" <<'EOF'
+name: Install Tools
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        echo line1
+        echo line2
+EOF
+    assert_workflow_check_fails "${py_bin}" "${root}" \
+        "move shell logic into .scripts/" \
+        "composite action with multi-line run block fails"
 }
 
 test_manifest_validator() {
@@ -577,6 +611,29 @@ test_lint_cli_flags() {
         "lint.sh -h --bad" -h --bad
 }
 
+test_lint_missing_shellcheck() {
+    local bin_dir="${TMP_DIR}/no-shellcheck-bin"
+    local stdout_file="${TMP_DIR}/lint-no-sc.out"
+    local stderr_file="${TMP_DIR}/lint-no-sc.err"
+    local rc=0
+
+    mkdir --parents "${bin_dir}"
+    ln --symbolic "$(command -v bash)" "${bin_dir}/bash"
+    ln --symbolic "$(command -v dirname)" "${bin_dir}/dirname"
+
+    PATH="${bin_dir}" "${LINT_SCRIPT}" \
+        >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" "lint.sh without shellcheck exits 1"
+    assert_eq "" "$(cat "${stdout_file}")" \
+        "lint.sh without shellcheck writes nothing to stdout"
+    local err_out
+    err_out="$(cat "${stderr_file}")"
+    assert_contains "${err_out}" "ERROR:" \
+        "lint.sh without shellcheck prints ERROR message"
+    assert_not_contains "${err_out}" "command not found" \
+        "lint.sh without shellcheck omits raw command not found"
+}
+
 test_workflow_validator_valid_and_empty
 test_workflow_validator_concurrency_rules
 test_workflow_validator_timeout_and_apt_rules
@@ -586,4 +643,5 @@ test_find_yaml_python
 test_check_profile_env_valid_and_ifs
 test_check_profile_env_errors
 test_lint_cli_flags
+test_lint_missing_shellcheck
 echo "All lint tests passed."

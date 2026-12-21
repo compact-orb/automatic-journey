@@ -2,6 +2,7 @@
 """Validate GitHub Actions workflow and composite action YAML files."""
 
 import argparse
+import shlex
 import sys
 from pathlib import Path
 
@@ -19,18 +20,47 @@ CI_GROUP = (
 CI_CANCEL = "${{ github.event_name == 'pull_request' }}"
 
 
-def check_apt_steps(steps: object, label: str) -> None:
+def check_apt_text(text: str, label: str) -> None:
+    if "apt-get" not in text:
+        return
+    for token in APT_TOKENS:
+        if token not in text:
+            sys.exit(f"ERROR: {label} apt-get step missing {token}")
+
+
+def check_run_steps(steps: object, label: str, root: Path) -> None:
     if not isinstance(steps, list):
         sys.exit(f"ERROR: {label} steps must be a YAML list")
     for step in steps:
         if not isinstance(step, dict):
             continue
         run_cmd = step.get("run")
-        if not isinstance(run_cmd, str) or "apt-get" not in run_cmd:
+        if not isinstance(run_cmd, str):
             continue
-        for token in APT_TOKENS:
-            if token not in run_cmd:
-                sys.exit(f"ERROR: {label} apt-get step missing {token}")
+        stripped = run_cmd.strip()
+        if len(stripped.splitlines()) > 1:
+            sys.exit(
+                f"ERROR: {label} contains multi-line inline run block; "
+                "move shell logic into .scripts/"
+            )
+        check_apt_text(stripped, label)
+        try:
+            tokens = shlex.split(stripped)
+        except ValueError:
+            sys.exit(f"ERROR: {label} has invalid shell quoting in run step")
+        if not tokens:
+            continue
+        cmd = tokens[0]
+        if cmd.startswith("./.scripts/") or cmd.startswith(".scripts/"):
+            rel = cmd[2:] if cmd.startswith("./") else cmd
+            script_path = root / rel
+            if script_path.is_file():
+                script_text = script_path.read_text(encoding="utf-8")
+                check_apt_text(script_text, f"{label} ({rel})")
+            elif (root / ".scripts").is_dir():
+                sys.exit(
+                    f"ERROR: {label} references missing script: {rel}"
+                )
 
 
 def main(argv: list[str]) -> int:
@@ -119,7 +149,7 @@ def main(argv: list[str]) -> int:
                 sys.exit(
                     f"ERROR: {path} job {job_id} must set timeout-minutes"
                 )
-            check_apt_steps(job.get("steps", []), f"{path} job {job_id}")
+            check_run_steps(job.get("steps", []), f"{path} job {job_id}", root)
 
     actions_dir = root / ".github" / "actions"
     action_paths = sorted(actions_dir.glob("*/action.yml"))
@@ -135,7 +165,7 @@ def main(argv: list[str]) -> int:
         if not isinstance(runs, dict):
             sys.exit(f"ERROR: {action_path} runs must be a YAML mapping")
         if runs.get("using") == "composite":
-            check_apt_steps(runs.get("steps", []), str(action_path))
+            check_run_steps(runs.get("steps", []), str(action_path), root)
 
     if action_paths:
         print(
