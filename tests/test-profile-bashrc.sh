@@ -389,9 +389,204 @@ test_gnu_objcopy_exports_objcopy_to_children() {
         "gnu-objcopy.conf exports OBJCOPY to child processes"
 }
 
+test_opt_translate_flag_glob_safe() {
+    local work="${TMP_DIR}/glob-safe"
+    local result
+
+    stage_profile_dir "${work}"
+    mkdir --parents "${work}/cwd"
+    : > "${work}/cwd/alpha.txt"
+    : > "${work}/cwd/beta.txt"
+
+    result="$(
+        cd "${work}/cwd"
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0" SLOT="0"
+        CC="clang" CXX="clang++"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        FLAGS="-O2 *.txt -DGLOB=* -flto=thin -Wl,--version-script=*.txt"
+        _opt_translate_flag FLAGS "-flto=thin" "-flto=full"
+        _opt_strip_flag FLAGS "-O2"
+        unset EMPTY_VAR
+        _opt_translate_flag EMPTY_VAR "-flto=thin" "-flto=full"
+        printf 'FLAGS=%s\nEMPTY_VAR=%s\n' "${FLAGS}" "${EMPTY_VAR}"
+    )"
+
+    assert_contains "${result}" \
+        "FLAGS=*.txt -DGLOB=* -flto=full -Wl,--version-script=*.txt" \
+        "_opt_translate_flag preserves wildcards without glob expansion"
+    assert_not_contains "${result}" "alpha.txt" \
+        "_opt_translate_flag does not expand *.txt to alpha.txt"
+    assert_contains "${result}" "EMPTY_VAR=" \
+        "_opt_translate_flag handles unset variables cleanly"
+}
+
+test_opt_strip_polly_flags() {
+    local work="${TMP_DIR}/strip-polly"
+    local result
+
+    stage_profile_dir "${work}"
+    mkdir --parents "${work}/cwd"
+    : > "${work}/cwd/match.txt"
+
+    result="$(
+        cd "${work}/cwd"
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0" SLOT="0"
+        CC="clang" CXX="clang++"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        FLAGS="-O3 -mllvm -inline-threshold=500"
+        FLAGS+=" -Xclang=-mllvm -Xclang=-polly"
+        FLAGS+=" -Xclang=-mllvm -Xclang=-polly-vectorizer=stripmine"
+        FLAGS+=" -Xclang=-mllvm -Xclang=-unroll-threshold=300"
+        FLAGS+=" -mllvm -polly -polly-parallel -Xclang=-polly-ast"
+        FLAGS+=" *.txt -mllvm"
+        _opt_strip_polly_flags FLAGS
+        printf '%s\n' "${FLAGS}"
+    )"
+
+    local expected="-O3 -mllvm -inline-threshold=500"
+    expected+=" -Xclang=-mllvm -Xclang=-unroll-threshold=300 *.txt -mllvm"
+    assert_eq "${expected}" "${result}" \
+        "_opt_strip_polly_flags removes Polly flags and keeps other -mllvm"
+}
+
+test_sanitize_flags_gcc_cgo_and_mllvm() {
+    local work="${TMP_DIR}/sanitize-gcc-cgo"
+    local result
+
+    stage_profile_dir "${work}"
+    result="$(
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0" SLOT="0"
+        CC="gcc" CXX="g++"
+        CFLAGS="-O3 -mllvm -inline-threshold=500 -mllvm -polly -flto=thin"
+        CXXFLAGS="-O3 -Xclang=-mllvm -Xclang=-polly -flto=thin"
+        FFLAGS="-O3 -polly-parallel -flto=thin"
+        FCFLAGS="-O3 -Xclang=-polly-ast -flto=thin"
+        CGO_CFLAGS="-O3 -Xclang=-mllvm -Xclang=-polly -flto=thin"
+        CGO_CXXFLAGS="-O3 -mllvm -inline-threshold=200 -mllvm -polly"
+        unset CGO_FFLAGS
+        LDFLAGS="-Wl,--lto-O3 -Wl,--undefined-version -fuse-ld=lld -flto=thin"
+        CGO_LDFLAGS="-Wl,--lto-O3 -fuse-ld=lld -flto=thin"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        printf 'CFLAGS=%s\nCXXFLAGS=%s\nFFLAGS=%s\nFCFLAGS=%s\n' \
+            "${CFLAGS}" "${CXXFLAGS}" "${FFLAGS}" "${FCFLAGS}"
+        printf 'CGO_CFLAGS=%s\nCGO_CXXFLAGS=%s\nCGO_FFLAGS=%s\n' \
+            "${CGO_CFLAGS}" "${CGO_CXXFLAGS}" "${CGO_FFLAGS-unset}"
+        printf 'LDFLAGS=%s\nCGO_LDFLAGS=%s\n' "${LDFLAGS}" "${CGO_LDFLAGS}"
+    )"
+
+    assert_contains "${result}" \
+        "CFLAGS=-O3 -mllvm -inline-threshold=500 -flto=auto" \
+        "sanitize_flags keeps non-Polly -mllvm in GCC CFLAGS"
+    assert_contains "${result}" "CXXFLAGS=-O3 -flto=auto" \
+        "sanitize_flags strips Polly in GCC CXXFLAGS"
+    assert_contains "${result}" "FFLAGS=-O3 -flto=auto" \
+        "sanitize_flags strips Polly in GCC FFLAGS"
+    assert_contains "${result}" "FCFLAGS=-O3 -flto=auto" \
+        "sanitize_flags strips Polly in GCC FCFLAGS"
+    assert_contains "${result}" "CGO_CFLAGS=-O3 -flto=auto" \
+        "sanitize_flags rewrites GCC CGO_CFLAGS"
+    assert_contains "${result}" \
+        "CGO_CXXFLAGS=-O3 -mllvm -inline-threshold=200" \
+        "sanitize_flags preserves non-Polly -mllvm in GCC CGO_CXXFLAGS"
+    assert_contains "${result}" "CGO_FFLAGS=unset" \
+        "sanitize_flags leaves unset CGO_FFLAGS unset"
+    assert_contains "${result}" "CGO_LDFLAGS=-fuse-ld=bfd -flto=auto" \
+        "sanitize_flags rewrites GCC CGO_LDFLAGS"
+}
+
+test_sanitize_flags_clang_cgo_noop() {
+    local work="${TMP_DIR}/sanitize-clang-cgo"
+    local result
+
+    stage_profile_dir "${work}"
+    result="$(
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0" SLOT="0"
+        CC="clang" CXX="clang++"
+        CGO_CFLAGS="-O3 -Xclang=-mllvm -Xclang=-polly -flto=thin"
+        CGO_LDFLAGS="-Wl,--lto-O3 -fuse-ld=lld -flto=thin"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        printf 'CGO_CFLAGS=%s\nCGO_LDFLAGS=%s\n' \
+            "${CGO_CFLAGS}" "${CGO_LDFLAGS}"
+    )"
+
+    assert_contains "${result}" \
+        "CGO_CFLAGS=-O3 -Xclang=-mllvm -Xclang=-polly -flto=thin" \
+        "sanitize_flags preserves Clang CGO_CFLAGS"
+    assert_contains "${result}" \
+        "CGO_LDFLAGS=-Wl,--lto-O3 -fuse-ld=lld -flto=thin" \
+        "sanitize_flags preserves Clang CGO_LDFLAGS"
+}
+
+test_env_snippets_cgo_and_polly() {
+    local work="${TMP_DIR}/env-snippets"
+    local env_src="${REPO_ROOT}/profiles/features/optimize/env"
+    local result
+
+    stage_profile_dir "${work}"
+    mkdir --parents "${work}/env"
+    cp "${env_src}/no-polly.conf" "${env_src}/full-lto.conf" \
+        "${env_src}/unwind-tables.conf" "${work}/env/"
+    cat << 'EOF' > "${work}/package.env"
+app-misc/demo no-polly.conf full-lto.conf unwind-tables.conf
+EOF
+
+    result="$(
+        CATEGORY="app-misc" PN="demo" P="demo-1.0" PF="demo-1.0" SLOT="0"
+        CC="clang" CXX="clang++"
+        CFLAGS="-O3 -mllvm -inline-threshold=500"
+        CFLAGS+=" -Xclang=-mllvm -Xclang=-polly"
+        CFLAGS+=" -flto=thin -fno-asynchronous-unwind-tables"
+        CXXFLAGS="${CFLAGS}"
+        FFLAGS="-O3 -mllvm -polly -flto=thin -fno-asynchronous-unwind-tables"
+        FCFLAGS="${FFLAGS}"
+        LDFLAGS="-Wl,--gc-sections -flto=thin"
+        CGO_CFLAGS="${CFLAGS}"
+        CGO_CXXFLAGS="${CXXFLAGS}"
+        unset CGO_FFLAGS
+        CGO_LDFLAGS="${LDFLAGS}"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        printf 'CFLAGS=%s\nCXXFLAGS=%s\nFFLAGS=%s\nFCFLAGS=%s\n' \
+            "${CFLAGS}" "${CXXFLAGS}" "${FFLAGS}" "${FCFLAGS}"
+        printf 'LDFLAGS=%s\nCGO_CFLAGS=%s\nCGO_CXXFLAGS=%s\n' \
+            "${LDFLAGS}" "${CGO_CFLAGS}" "${CGO_CXXFLAGS}"
+        printf 'CGO_FFLAGS=%s\nCGO_LDFLAGS=%s\n' \
+            "${CGO_FFLAGS-unset}" "${CGO_LDFLAGS}"
+    )"
+
+    local expected_c="-O3 -mllvm -inline-threshold=500 -flto=full"
+    assert_contains "${result}" "CFLAGS=${expected_c}" \
+        "env snippets update CFLAGS and preserve non-Polly -mllvm"
+    assert_contains "${result}" "CXXFLAGS=${expected_c}" \
+        "env snippets update CXXFLAGS and preserve non-Polly -mllvm"
+    assert_contains "${result}" "FFLAGS=-O3 -flto=full" \
+        "env snippets update FFLAGS"
+    assert_contains "${result}" "FCFLAGS=-O3 -flto=full" \
+        "env snippets update FCFLAGS"
+    assert_contains "${result}" "LDFLAGS=-Wl,--gc-sections -flto=full" \
+        "full-lto.conf updates LDFLAGS"
+    assert_contains "${result}" "CGO_CFLAGS=${expected_c}" \
+        "env snippets update CGO_CFLAGS"
+    assert_contains "${result}" "CGO_CXXFLAGS=${expected_c}" \
+        "env snippets update CGO_CXXFLAGS"
+    assert_contains "${result}" "CGO_FFLAGS=unset" \
+        "env snippets skip unset CGO_FFLAGS"
+    assert_contains "${result}" "CGO_LDFLAGS=-Wl,--gc-sections -flto=full" \
+        "full-lto.conf updates CGO_LDFLAGS"
+}
+
 test_opt_is_gcc
+test_opt_translate_flag_glob_safe
+test_opt_strip_polly_flags
 test_sanitize_flags_gcc
+test_sanitize_flags_gcc_cgo_and_mllvm
 test_sanitize_flags_clang_noop
+test_sanitize_flags_clang_cgo_noop
+test_env_snippets_cgo_and_polly
 test_source_profile_package_env_file
 test_source_profile_package_env_dir
 test_source_profile_package_env_missing_target_fails

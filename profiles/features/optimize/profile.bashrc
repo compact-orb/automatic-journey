@@ -2,7 +2,9 @@
 # Word-level flag rewriting helpers for Portage compiler/linker variables.
 _opt_translate_flag() {
     local var="$1" from="$2" to="${3-}" new_val="" word
-    for word in ${!var}; do
+    local -a words=()
+    IFS=$' \t\n' read -r -d '' -a words <<< "${!var-}" || true
+    for word in "${words[@]}"; do
         # shellcheck disable=SC2254
         case "$word" in
             $from) new_val="${new_val:+$new_val${to:+ }}$to" ;;
@@ -14,6 +16,36 @@ _opt_translate_flag() {
 
 _opt_strip_flag() {
     _opt_translate_flag "$1" "$2" ""
+}
+
+# Remove paired -Xclang=-mllvm/-Xclang=-polly*, paired -mllvm/-polly*, and
+# standalone Polly flags without dropping unrelated -mllvm arguments.
+_opt_strip_polly_flags() {
+    local var="$1" new_val="" i=0
+    local -a words=()
+    IFS=$' \t\n' read -r -d '' -a words <<< "${!var-}" || true
+    while (( i < ${#words[@]} )); do
+        local word="${words[i]}"
+        local next="${words[i + 1]-}"
+        if [[ "${word}" == "-Xclang=-mllvm" && \
+              "${next}" == -Xclang=-polly* ]]; then
+            i=$(( i + 2 ))
+            continue
+        fi
+        if [[ "${word}" == "-mllvm" && "${next}" == -polly* ]]; then
+            i=$(( i + 2 ))
+            continue
+        fi
+        case "${word}" in
+            -Xclang=-polly*|-polly*)
+                i=$(( i + 1 ))
+                continue
+                ;;
+        esac
+        new_val="${new_val:+${new_val} }${word}"
+        i=$(( i + 1 ))
+    done
+    printf -v "${var}" "%s" "${new_val}"
 }
 
 # Detect GCC/G++ (via tc-is-gcc or CC/CXX basename) because make.defaults sets
@@ -39,10 +71,7 @@ sanitize_flags() {
         for v in CFLAGS CXXFLAGS FFLAGS FCFLAGS \
             CGO_CFLAGS CGO_CXXFLAGS CGO_FFLAGS; do
             [[ -n "${!v-}" ]] || continue
-            _opt_strip_flag "$v" "-Xclang=-mllvm"
-            _opt_strip_flag "$v" "-Xclang=-polly*"
-            _opt_strip_flag "$v" "-mllvm"
-            _opt_strip_flag "$v" "-polly*"
+            _opt_strip_polly_flags "$v"
             _opt_translate_flag "$v" "-flto=thin" "-flto=auto"
         done
 
@@ -151,8 +180,10 @@ _source_profile_package_env() {
                   "${cps}" == ${atom} || \
                   "${cpv}" == ${atom_stripped} || \
                   "${cpf}" == ${atom_stripped} ]]; then
+                local -a env_list=()
+                IFS=$' \t\n' read -r -a env_list <<< "${env_names}"
                 local env_name
-                for env_name in ${env_names}; do
+                for env_name in "${env_list[@]}"; do
                     local env_path="${env_dir}/${env_name}"
                     if [[ ! -f "${env_path}" ]]; then
                         _opt_profile_env_error \
