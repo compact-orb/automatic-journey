@@ -1,6 +1,11 @@
 # shellcheck shell=bash
 # Shared helpers for remote PR branch checks and ephemeral GH_TOKEN Git auth.
 
+if ! declare -F net_gh >/dev/null 2>&1; then
+    # shellcheck source=.scripts/lib-net.sh
+    source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-net.sh"
+fi
+
 _pr_branch_normalize() {
     local branch="${1}"
 
@@ -48,7 +53,7 @@ _pr_branch_resolve_repo() {
 
     repo="$(
         cd "${repo_root}" 2>/dev/null &&
-            gh repo view --jq .nameWithOwner --json nameWithOwner \
+            net_gh repo view --jq .nameWithOwner --json nameWithOwner \
                 2>/dev/null || true
     )"
     if [[ -n "${repo}" ]]; then
@@ -91,7 +96,7 @@ pr_branch_has_open_pr() {
 
     err_file="$(mktemp)"
     pr_out="$(
-        gh pr list \
+        net_gh pr list \
             --base "${base_branch}" \
             --head "${pr_branch}" \
             --jq '.[0].number // empty' \
