@@ -43,3 +43,6 @@ net-libs/gnutls pkcs11 tools
 
 # required by gnome-base/gnome
 media-libs/glycin vala
+
+# required by media-video/obs-studio-33.0.3::gentoo
+media-video/ffmpeg opus
