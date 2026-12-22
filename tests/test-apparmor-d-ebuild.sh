@@ -5,10 +5,20 @@ set -euo pipefail
 
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${TESTS_DIR}/.." && pwd)"
-EBUILD="${REPO_ROOT}/sec-policy/apparmor-d/apparmor-d-0.4918.0.ebuild"
+EBUILD_DIR="${REPO_ROOT}/sec-policy/apparmor-d"
 
 # shellcheck source=tests/lib/assert.sh
 source "${TESTS_DIR}/lib/assert.sh"
+# shellcheck source=.scripts/ebuild-common.sh
+source "${REPO_ROOT}/.scripts/ebuild-common.sh"
+
+if ! EBUILD="$(select_latest_ebuild "${EBUILD_DIR}" "apparmor-d")" ||
+    [[ -z "${EBUILD}" ]]; then
+    fail "could not resolve apparmor-d ebuild in ${EBUILD_DIR}"
+fi
+EBUILD_VERSION="$(extract_version "${EBUILD_DIR}" "${EBUILD}")"
+EBUILD_PV="${EBUILD_VERSION%-r[0-9]*}"
+EBUILD_P="apparmor-d-${EBUILD_PV}"
 
 TMP_DIR="$(mktemp --directory)"
 trap 'rm --force --recursive "${TMP_DIR}"' EXIT
@@ -48,7 +58,7 @@ run_src_prepare() {
     (
         set +e
         cd "${work}" || exit 1
-        export PV="0.4918.0" P="apparmor-d-0.4918.0"
+        export PV="${EBUILD_PV}" P="${EBUILD_P}"
         export WORKDIR="${work}" FILESDIR="${work}/files"
         export EGO_SUM_SRC_URI=""
         inherit() { :; }
@@ -184,7 +194,7 @@ run_pkg_postinst() {
     (
         set +e
         export PATH="${work}/bin:${PATH}"
-        export PV="0.4918.0" P="apparmor-d-0.4918.0"
+        export PV="${EBUILD_PV}" P="${EBUILD_P}"
         export WORKDIR="${work}" FILESDIR="${work}/files"
         export EGO_SUM_SRC_URI=""
         export ROOT="${root_val}"

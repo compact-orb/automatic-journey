@@ -6,10 +6,20 @@ set -euo pipefail
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${TESTS_DIR}/.." && pwd)"
 EBUILD_DIR="${REPO_ROOT}/net-vpn/glowing-computing-machine"
-EBUILD="${EBUILD_DIR}/glowing-computing-machine-0.2.0.ebuild"
 
 # shellcheck source=tests/lib/assert.sh
 source "${TESTS_DIR}/lib/assert.sh"
+# shellcheck source=.scripts/ebuild-common.sh
+source "${REPO_ROOT}/.scripts/ebuild-common.sh"
+
+if ! EBUILD="$(
+    select_latest_ebuild "${EBUILD_DIR}" "glowing-computing-machine"
+)" || [[ -z "${EBUILD}" ]]; then
+    fail "could not resolve glowing-computing-machine ebuild in ${EBUILD_DIR}"
+fi
+EBUILD_VERSION="$(extract_version "${EBUILD_DIR}" "${EBUILD}")"
+EBUILD_PV="${EBUILD_VERSION%-r[0-9]*}"
+EBUILD_P="glowing-computing-machine-${EBUILD_PV}"
 
 TMP_DIR="$(mktemp --directory)"
 trap 'rm --force --recursive "${TMP_DIR}"' EXIT
@@ -79,7 +89,7 @@ run_pkg_postinst() {
     (
         set +e
         export PATH="${work}/bin"
-        export PV="0.2.0" P="glowing-computing-machine-0.2.0"
+        export PV="${EBUILD_PV}" P="${EBUILD_P}"
         export PYTHON_DEPS=""
         export ROOT="${root_val}"
         export EROOT="${eroot_val}"
@@ -269,7 +279,7 @@ run_pkg_setup() {
 
     (
         set +e
-        export PV="0.2.0" P="glowing-computing-machine-0.2.0"
+        export PV="${EBUILD_PV}" P="${EBUILD_P}"
         export PYTHON_DEPS=""
         inherit() { :; }
         use() { [[ "${1}" == "test" && "${use_test}" == "1" ]]; }
@@ -287,7 +297,7 @@ test_python_any_r1_metadata_and_bdepend() {
 
     out="$(
         set +e
-        export PV="0.2.0" P="glowing-computing-machine-0.2.0"
+        export PV="${EBUILD_PV}" P="${EBUILD_P}"
         export PYTHON_DEPS="|| ( dev-lang/python:3.13[sqlite] )"
         inherit() {
             printf 'INHERIT:%s\n' "${*}"
@@ -378,7 +388,7 @@ EOF
         set +e
         cd "${work}" || exit 1
         export PATH="${work}/bin"
-        export PV="0.2.0" P="glowing-computing-machine-0.2.0"
+        export PV="${EBUILD_PV}" P="${EBUILD_P}"
         export PYTHON_DEPS="" EPYTHON="python3.13"
         inherit() { :; }
         tc-getCXX() { printf 'c++\n'; }
