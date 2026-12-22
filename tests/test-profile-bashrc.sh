@@ -150,6 +150,70 @@ EOF
         "_source_profile_package_env matches cp, slot, cpv, cpf"
 }
 
+test_webkit_gtk_r600_gcc_fallback() {
+    local result
+    local base_cflags="-O3 -Xclang=-mllvm -Xclang=-polly -flto=thin -pipe"
+    local base_cxxflags="-O3 -mllvm -polly -flto=thin -pipe"
+    local base_ldflags="-Wl,-O1 -Wl,--lto-O3 -Wl,--undefined-version"
+    base_ldflags+=" -fuse-ld=lld -flto=thin"
+
+    result="$(
+        CATEGORY="net-libs" PN="webkit-gtk" P="webkit-gtk-2.54.3"
+        PF="webkit-gtk-2.54.3-r600" SLOT="6"
+        CHOST="x86_64-pc-linux-gnu"
+        CC="clang" CXX="clang++" LD="ld.lld"
+        CFLAGS="${base_cflags}"
+        CXXFLAGS="${base_cxxflags}"
+        LDFLAGS="${base_ldflags}"
+        # shellcheck disable=SC1090,SC1091
+        source "${PROFILE_BASHRC}"
+        printf 'CC=%s\nCXX=%s\nLD=%s\n' "${CC}" "${CXX}" "${LD}"
+        printf 'CFLAGS=%s\nCXXFLAGS=%s\nLDFLAGS=%s\n' \
+            "${CFLAGS}" "${CXXFLAGS}" "${LDFLAGS}"
+    )"
+
+    assert_contains "${result}" "CC=x86_64-pc-linux-gnu-gcc" \
+        "webkit-gtk-2.54.3-r600 selects GCC"
+    assert_contains "${result}" "CXX=x86_64-pc-linux-gnu-g++" \
+        "webkit-gtk-2.54.3-r600 selects G++"
+    assert_contains "${result}" "LD=x86_64-pc-linux-gnu-ld.bfd" \
+        "webkit-gtk-2.54.3-r600 selects ld.bfd"
+    assert_contains "${result}" "CFLAGS=-O3 -flto=auto -pipe" \
+        "webkit-gtk-2.54.3-r600 sanitizes CFLAGS for GCC"
+    assert_contains "${result}" "CXXFLAGS=-O3 -flto=auto -pipe" \
+        "webkit-gtk-2.54.3-r600 sanitizes CXXFLAGS for GCC"
+    assert_contains "${result}" "LDFLAGS=-Wl,-O1 -fuse-ld=bfd -flto=auto" \
+        "webkit-gtk-2.54.3-r600 sanitizes LDFLAGS for GCC"
+
+    result="$(
+        CATEGORY="net-libs" PN="webkit-gtk" P="webkit-gtk-2.54.3"
+        PF="webkit-gtk-2.54.3-r410" SLOT="4.1"
+        CHOST="x86_64-pc-linux-gnu"
+        CC="clang" CXX="clang++" LD="ld.lld"
+        CFLAGS="${base_cflags}"
+        CXXFLAGS="${base_cxxflags}"
+        LDFLAGS="${base_ldflags}"
+        # shellcheck disable=SC1090,SC1091
+        source "${PROFILE_BASHRC}"
+        printf 'CC=%s\nCXX=%s\nLD=%s\n' "${CC}" "${CXX}" "${LD}"
+        printf 'CFLAGS=%s\nCXXFLAGS=%s\nLDFLAGS=%s\n' \
+            "${CFLAGS}" "${CXXFLAGS}" "${LDFLAGS}"
+    )"
+
+    assert_contains "${result}" "CC=clang" \
+        "webkit-gtk-2.54.3-r410 stays on Clang"
+    assert_contains "${result}" "CXX=clang++" \
+        "webkit-gtk-2.54.3-r410 stays on Clang++"
+    assert_contains "${result}" "LD=ld.lld" \
+        "webkit-gtk-2.54.3-r410 stays on ld.lld"
+    assert_contains "${result}" "CFLAGS=${base_cflags}" \
+        "webkit-gtk-2.54.3-r410 preserves Polly and ThinLTO in CFLAGS"
+    assert_contains "${result}" "CXXFLAGS=${base_cxxflags}" \
+        "webkit-gtk-2.54.3-r410 preserves Polly and ThinLTO in CXXFLAGS"
+    assert_contains "${result}" "LDFLAGS=${base_ldflags}" \
+        "webkit-gtk-2.54.3-r410 preserves LLD and ThinLTO in LDFLAGS"
+}
+
 test_source_profile_package_env_dir() {
     local work="${TMP_DIR}/penv-dir"
     local result
@@ -704,6 +768,7 @@ test_sanitize_flags_clang_noop
 test_sanitize_flags_clang_cgo_noop
 test_env_snippets_cgo_and_polly
 test_source_profile_package_env_file
+test_webkit_gtk_r600_gcc_fallback
 test_source_profile_package_env_dir
 test_source_profile_package_env_empty_dir_and_nullglob
 test_source_profile_package_env_malformed_lines_fail
