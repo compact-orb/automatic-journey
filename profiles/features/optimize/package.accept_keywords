@@ -79,3 +79,5 @@ media-libs/portsmf ~amd64 ~arm64
 media-libs/suil ~amd64 ~arm64
 # dependency required by "net-p2p/qbittorrent-5.3.1::gentoo" [ebuild]
 net-libs/libtorrent-rasterbar ~amd64 ~arm64
+# dependency required by "games-util/chiaki-ng-1.10.1::guru" [ebuild]
+dev-libs/nanopb ~amd64
