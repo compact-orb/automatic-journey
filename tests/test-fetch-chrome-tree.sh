@@ -17,6 +17,10 @@ source "${TESTS_DIR}/lib/mock-gh.sh"
 # shellcheck source=tests/lib/mock-git.sh
 source "${TESTS_DIR}/lib/mock-git.sh"
 
+MOCK_GENTOO_FPR="EF9538C9E8E64311A52CDEDFA13D0EF1914E7A72"
+MOCK_GENTOO_VALIDSIG="[GNUPG:] VALIDSIG ${MOCK_GENTOO_FPR} 2026-01-01"
+MOCK_GENTOO_VALIDSIG+=" 1767225600 0 4 0 1 8 00 ${MOCK_GENTOO_FPR}\n"
+
 TMP_DIR="$(mktemp --directory)"
 trap 'rm --force --recursive "${TMP_DIR}"' EXIT
 
@@ -244,6 +248,7 @@ test_fetch_chrome_tree_api_fallback() {
         MOCK_GH_FAIL=1 \
         MOCK_GIT_SUB_LOG="${git_log}" \
         MOCK_GIT_VERIFY_COMMIT_OK=1 \
+        MOCK_GIT_VERIFY_COMMIT_OUT="${MOCK_GENTOO_VALIDSIG}" \
         NET_GH_RETRIES=2 \
         NET_RETRY_DELAY=0 \
         PATH="${bin_dir}:${PATH}" \
@@ -253,7 +258,7 @@ test_fetch_chrome_tree_api_fallback() {
         "API failure logs fallback warning"
     assert_contains "$(cat "${git_log}")" "--sparse" \
         "API failure runs sparse clone"
-    assert_contains "$(cat "${git_log}")" "verify-commit HEAD" \
+    assert_contains "$(cat "${git_log}")" "verify-commit --raw HEAD" \
         "fallback clone verifies commit signature"
     if [[ ! -f "${extracted}/google-chrome-130.0.0.1.ebuild" ]]; then
         fail "fallback_sparse_clone did not check out chrome ebuild"
@@ -280,6 +285,7 @@ test_fetch_chrome_tree_fetch_fallback() {
         MOCK_GIT_FAIL_SUBS="fetch_stdin" \
         MOCK_GIT_SUB_LOG="${git_log}" \
         MOCK_GIT_VERIFY_COMMIT_OK=1 \
+        MOCK_GIT_VERIFY_COMMIT_OUT="${MOCK_GENTOO_VALIDSIG}" \
         NET_GIT_RETRIES=2 \
         NET_RETRY_DELAY=0 \
         PATH="${bin_dir}:${PATH}" \
@@ -291,7 +297,7 @@ test_fetch_chrome_tree_fetch_fallback() {
         "tree OID fetch retries before falling back"
     assert_contains "$(cat "${git_log}")" "--sparse" \
         "failed tree OID fetch falls back to sparse clone"
-    assert_contains "$(cat "${git_log}")" "verify-commit HEAD" \
+    assert_contains "$(cat "${git_log}")" "verify-commit --raw HEAD" \
         "sparse fallback verifies commit signature"
     if [[ ! -f "${extracted}/google-chrome-130.0.0.1.ebuild" ]]; then
         fail "fetch fallback did not check out chrome ebuild"
@@ -345,6 +351,7 @@ test_fetch_chrome_tree_retries_and_cleanup() {
     MOCK_GIT_FAIL_ONCE_SUBS="clone" \
     MOCK_GIT_STATE_DIR="${state_dir}" \
     MOCK_GIT_VERIFY_COMMIT_OK=1 \
+    MOCK_GIT_VERIFY_COMMIT_OUT="${MOCK_GENTOO_VALIDSIG}" \
     NET_GH_RETRIES=1 \
     NET_GIT_RETRIES=2 \
     NET_RETRY_DELAY=0 \
@@ -383,6 +390,7 @@ test_fetch_chrome_tree_sparse_checkout_retry() {
     MOCK_GIT_FAIL_ONCE_SUBS="sparse-checkout" \
     MOCK_GIT_STATE_DIR="${state_dir}" \
     MOCK_GIT_VERIFY_COMMIT_OK=1 \
+    MOCK_GIT_VERIFY_COMMIT_OUT="${MOCK_GENTOO_VALIDSIG}" \
     NET_GH_RETRIES=1 \
     NET_GIT_RETRIES=2 \
     NET_RETRY_DELAY=0 \
@@ -420,10 +428,137 @@ test_fetch_chrome_tree_sparse_checkout_retry() {
     fi
 }
 
+test_fetch_chrome_tree_fallback_gpg_pinning() {
+    local work="${TMP_DIR}/fetch-chrome-gpg-pin"
+    local repo_dir="${work}/repo"
+    local origin_dir="${work}/origin.git"
+    local seed_dir="${work}/seed"
+    local mirror_dir="${work}/gentoo-mirror"
+    local bin_dir="${work}/bin"
+    local user_gnupg="${work}/user-gnupg"
+    local pinned_gnupg="${work}/pinned-gnupg"
+    local tmp_out_dir="${work}/tmp"
+    local extracted="${mirror_dir}/www-client/google-chrome"
+    local user_keys_before user_keys_after
+    local rc
+
+    mkdir --parents \
+        "${repo_dir}/.github/keys" \
+        "${repo_dir}/.scripts" \
+        "${bin_dir}" \
+        "${user_gnupg}" \
+        "${pinned_gnupg}" \
+        "${tmp_out_dir}"
+    chmod 0700 "${user_gnupg}" "${pinned_gnupg}"
+
+    cp "${SCRIPT_DIR}/fetch-chrome-tree.sh" \
+        "${SCRIPT_DIR}/lib-gpg.sh" \
+        "${SCRIPT_DIR}/lib-net.sh" \
+        "${repo_dir}/.scripts/"
+    install_mock_gh "${bin_dir}"
+
+    gpg --batch --homedir "${pinned_gnupg}" --passphrase "" \
+        --quick-generate-key \
+        "Pinned Gentoo Test <pinned@example.invalid>" default default never \
+        >/dev/null 2>&1
+    gpg --armor --batch --export --homedir "${pinned_gnupg}" \
+        > "${repo_dir}/.github/keys/gentoo-release.asc"
+
+    gpg --batch --homedir "${user_gnupg}" --passphrase "" \
+        --quick-generate-key \
+        "Unpinned Caller Key <unpinned@example.invalid>" default default never \
+        >/dev/null 2>&1
+
+    init_test_repo_with_origin "${seed_dir}" "${origin_dir}"
+    git -C "${origin_dir}" config uploadpack.allowFilter true
+    git -C "${origin_dir}" config uploadpack.allowAnySHA1InWant true
+
+    mkdir --parents "${seed_dir}/www-client/google-chrome"
+    printf 'EAPI=8\n# unpinned\n' \
+        > "${seed_dir}/www-client/google-chrome/google-chrome-130.0.0.1.ebuild"
+    git -C "${seed_dir}" add --all
+
+    # 1. Fallback clone rejects commit signed by unpinned key in GNUPGHOME
+    GNUPGHOME="${user_gnupg}" \
+        git -C "${seed_dir}" commit \
+            --gpg-sign="unpinned@example.invalid" \
+            --message="unpinned chrome" --quiet
+    git -C "${seed_dir}" push --quiet origin main
+    clone_partial_chrome_mirror "${origin_dir}" "${mirror_dir}"
+    user_keys_before="$(
+        gpg --batch --homedir "${user_gnupg}" --list-keys \
+            --no-auto-check-trustdb --with-colons
+    )"
+
+    rc=0
+    GENTOO_MIRROR_URL="file://${origin_dir}" \
+    GNUPGHOME="${user_gnupg}" \
+    MOCK_GH_FAIL=1 \
+    NET_GH_RETRIES=1 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+    TMPDIR="${tmp_out_dir}" \
+        "${repo_dir}/.scripts/fetch-chrome-tree.sh" "${mirror_dir}" \
+        >/dev/null 2>&1 || rc="${?}"
+    if (( rc == 0 )); then
+        fail "fallback_sparse_clone accepted unpinned commit from GNUPGHOME"
+    fi
+    if [[ -e "${extracted}" ]]; then
+        fail "fallback_sparse_clone left extracted tree after failed verify"
+    fi
+    user_keys_after="$(
+        gpg --batch --homedir "${user_gnupg}" --list-keys \
+            --no-auto-check-trustdb --with-colons
+    )"
+    assert_eq "${user_keys_before}" "${user_keys_after}" \
+        "fetch-chrome-tree.sh must not mutate caller GNUPGHOME on failure"
+    assert_eq "" "$(ls -A "${tmp_out_dir}")" \
+        "fetch-chrome-tree.sh cleans temp dirs on verification failure"
+
+    # 2. Fallback clone accepts commit signed by pinned key without GNUPGHOME
+    printf 'EAPI=8\n# pinned\n' \
+        > "${seed_dir}/www-client/google-chrome/google-chrome-130.0.0.1.ebuild"
+    git -C "${seed_dir}" add --all
+    GNUPGHOME="${pinned_gnupg}" \
+        git -C "${seed_dir}" commit \
+            --gpg-sign="pinned@example.invalid" \
+            --message="pinned chrome" --quiet
+    git -C "${seed_dir}" push --quiet origin main
+    clone_partial_chrome_mirror "${origin_dir}" "${mirror_dir}"
+
+    rc=0
+    GENTOO_MIRROR_URL="file://${origin_dir}" \
+    GNUPGHOME="${user_gnupg}" \
+    MOCK_GH_FAIL=1 \
+    NET_GH_RETRIES=1 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+    TMPDIR="${tmp_out_dir}" \
+        "${repo_dir}/.scripts/fetch-chrome-tree.sh" "${mirror_dir}" \
+        >/dev/null 2>&1 || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "fallback_sparse_clone accepts commit signed by pinned key"
+    if [[ ! -f "${extracted}/google-chrome-130.0.0.1.ebuild" ]]; then
+        fail "fallback_sparse_clone did not extract pinned chrome ebuild"
+    fi
+    user_keys_after="$(
+        gpg --batch --homedir "${user_gnupg}" --list-keys \
+            --no-auto-check-trustdb --with-colons
+    )"
+    assert_eq "${user_keys_before}" "${user_keys_after}" \
+        "fetch-chrome-tree.sh must not mutate caller GNUPGHOME on success"
+    assert_eq "" "$(ls -A "${tmp_out_dir}")" \
+        "fetch-chrome-tree.sh cleans temp dirs on verification success"
+
+    gpgconf --homedir "${user_gnupg}" --kill all 2>/dev/null || true
+    gpgconf --homedir "${pinned_gnupg}" --kill all 2>/dev/null || true
+}
+
 test_fetch_chrome_tree_help_and_missing_mirror_dir
 test_fetch_chrome_tree_verified_and_fail_closed
 test_fetch_chrome_tree_api_fallback
 test_fetch_chrome_tree_fetch_fallback
 test_fetch_chrome_tree_retries_and_cleanup
 test_fetch_chrome_tree_sparse_checkout_retry
+test_fetch_chrome_tree_fallback_gpg_pinning
 echo "All fetch-chrome-tree tests passed."
