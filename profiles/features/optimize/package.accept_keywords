@@ -13,6 +13,7 @@ dev-libs/mimalloc ~amd64 ~arm64
 dev-util/antigravity-cli ~amd64 ~arm64
 dev-util/nvidia-cuda-toolkit ~amd64
 games-util/bottles ~amd64
+games-util/chiaki-ng ~amd64
 games-util/game-device-udev-rules ~amd64
 games-util/gamemode ~amd64 ~arm64
 games-util/mcpelauncher ~amd64
@@ -28,6 +29,7 @@ media-gfx/inkscape ~amd64 ~arm64
 media-libs/nvidia-vaapi-driver ~amd64
 media-sound/audacity ~amd64 ~arm64
 media-sound/helvum ~amd64 ~arm64
+media-video/obs-studio ~amd64 ~arm64
 media-video/shotcut ~amd64 ~arm64
 net-mail/mail-mcp ~amd64
 net-misc/moonlight ~amd64 ~arm64
