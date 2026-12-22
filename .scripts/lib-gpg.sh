@@ -8,10 +8,13 @@ gpg_cleanup_homedir() {
         return 0
     fi
 
+    # Stop gpg-agent and keyboxd so sockets/locks do not linger during rm.
     gpgconf --homedir "${gpg_dir}" --kill all 2>/dev/null || true
     rm --force --recursive -- "${gpg_dir}"
 }
 
+# Extract only primary ("pub") fingerprints and skip "sub" records so
+# verification survives upstream subkey rotations.
 gpg_extract_primary_fingerprints() {
     local gpg_dir="${1}"
     local key_file="${2}"
@@ -43,6 +46,8 @@ gpg_check_validsig_fingerprint() {
             }
             matched = 0
         }
+        # VALIDSIG field $12 is the primary key fingerprint (present for
+        # subkey signatures); fall back to $3 (signing key) when $12 is empty.
         $1 == "[GNUPG:]" && $2 == "VALIDSIG" {
             fpr = ($12 != "" ? $12 : $3)
             if (fpr in allowed) {
@@ -62,9 +67,15 @@ gpg_verify_pinned_commit() {
     local key_file="${3:-}"
     local _gpg_track_name="${4:-}"
 
-    if [[ -z "${repo_dir}" || -z "${key_file}" || ! -f "${key_file}" ]]; then
+    if [[ -z "${repo_dir}" || -z "${key_file}" ]]; then
         printf 'Error: gpg_verify_pinned_commit requires ' >&2
-        printf '<repo_dir> <commit> <existing_key_file>.\n' >&2
+        printf '<repo_dir> <commit> <key_file>.\n' >&2
+        return 1
+    fi
+
+    if [[ ! -f "${key_file}" ]]; then
+        printf 'Error: pinned PGP key file not found: %s\n' \
+            "${key_file}" >&2
         return 1
     fi
 
@@ -123,8 +134,10 @@ gpg_verify_pinned_commit() {
     fi
 
     if ! gpg_check_validsig_fingerprint "${raw_status}" "${expected_fprs}"; then
-        printf 'Error: git commit %s in %s did not match %s.\n' \
+        printf 'Error: commit %s in %s signing fingerprint is not in %s.\n' \
             "${commit}" "${repo_dir}" "${key_file}" >&2
+        printf 'Verify the upstream signing key or update %s.\n' \
+            "${key_file}" >&2
         if [[ -n "${raw_status}" ]]; then
             printf '%s\n' "${raw_status}" >&2
         fi

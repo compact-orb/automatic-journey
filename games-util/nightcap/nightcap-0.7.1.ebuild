@@ -14,6 +14,7 @@ LICENSE="Apache-2.0"
 SLOT="0"
 KEYWORDS="-* ~amd64"
 
+# dev-libs/libxml2 provides xmllint invoked during the build.
 BDEPEND="
 	dev-libs/libxml2
 	virtual/pkgconfig
@@ -67,6 +68,7 @@ src_prepare() {
 src_configure() {
 	local mycmakeargs=(
 		-DBUILD_TESTING=OFF
+		# Skip the FreeBSD socket helper on Linux builds.
 		-DMOCKTAIL_BUILD_FREEBSD_SOCKET_HELPER=OFF
 	)
 	cmake_src_configure

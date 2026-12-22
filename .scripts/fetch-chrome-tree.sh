@@ -119,7 +119,8 @@ trap _cleanup_fetch_chrome_tmp EXIT
 git init --bare --quiet "${verify_git}"
 
 # Exit 2 on transient GitHub API errors so callers can fall back to
-# fallback_sparse_clone (which re-verifies HEAD via git verify-commit).
+# fallback_sparse_clone (which re-verifies HEAD via gpg_verify_pinned_commit
+# with an isolated GNUPGHOME and pinned key file).
 # Exit 1 fails closed on truncated/malformed JSON, git mktree hash
 # mismatches, or missing child trees so integrity errors never fall back.
 resolve_verified_child_tree() {
