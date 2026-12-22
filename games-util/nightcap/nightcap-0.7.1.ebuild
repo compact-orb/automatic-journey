@@ -15,7 +15,7 @@ SLOT="0"
 KEYWORDS="-* ~amd64"
 
 BDEPEND="
-	llvm-core/lld
+	dev-libs/libxml2
 	virtual/pkgconfig
 "
 COMMON_DEPEND="
@@ -26,11 +26,12 @@ COMMON_DEPEND="
 	dev-libs/libyaml
 	dev-libs/openssl:=
 	gui-libs/gtk:4
-	gui-libs/libadwaita:1
+	>=gui-libs/libadwaita-1.6:1
 	media-libs/fontconfig
 	media-libs/libglvnd
 	media-libs/libplacebo
-	media-libs/libsdl3
+	media-libs/libpng:0=
+	>=media-libs/libsdl3-3.4
 	media-libs/sdl3-ttf
 	media-libs/vulkan-loader
 	media-video/ffmpeg:=
@@ -66,6 +67,7 @@ src_prepare() {
 src_configure() {
 	local mycmakeargs=(
 		-DBUILD_TESTING=OFF
+		-DMOCKTAIL_BUILD_FREEBSD_SOCKET_HELPER=OFF
 	)
 	cmake_src_configure
 }
