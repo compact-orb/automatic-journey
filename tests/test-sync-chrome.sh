@@ -291,6 +291,79 @@ EOF
         "sync-chrome.sh omits third arg when WIDEVINE_URL is empty"
     assert_eq "" "$(ls -A "${tmp_out_dir}")" \
         "sync-chrome.sh cleans temp file with empty WIDEVINE_URL"
+
+    # 8. Unpinned VALIDSIG fingerprint reports mismatch and remediation hint
+    local unpinned_fpr="BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+    local unpinned_validsig
+    unpinned_validsig="[GNUPG:] VALIDSIG ${unpinned_fpr} 2026-01-01"
+    unpinned_validsig+=" 1767225600 0 4 0 1 8 00 ${unpinned_fpr}\n"
+    local key_path="${repo_dir}/.github/keys/gentoo-release.asc"
+    : > "${log_file}"
+    rc=0
+    CHROME_MIRROR_DIR="${mirror_dir}" \
+    GNUPGHOME="${gpg_home}" \
+    MOCK_GIT_LOG="${log_file}" \
+    MOCK_GIT_NO_EXEC=1 \
+    MOCK_GIT_VERIFY_COMMIT_OK=1 \
+    MOCK_GIT_VERIFY_COMMIT_OUT="${unpinned_validsig}" \
+    MOCK_SHOULD_UPDATE="true" \
+    PATH="${bin_dir}:${PATH}" \
+    TMPDIR="${tmp_out_dir}" \
+        "${repo_dir}/.scripts/sync-chrome.sh" 2>"${err_file}" || rc="${?}"
+    if (( rc == 0 )); then
+        fail "sync-chrome.sh accepted unpinned VALIDSIG fingerprint"
+    fi
+    local err_text
+    err_text="$(cat "${err_file}")"
+    assert_contains "${err_text}" \
+        "signing fingerprint is not in ${key_path}." \
+        "unpinned VALIDSIG reports fingerprint not in key file"
+    assert_contains "${err_text}" \
+        "Verify the upstream signing key or update ${key_path}." \
+        "unpinned VALIDSIG prints remediation hint"
+    assert_contains "${err_text}" "${unpinned_fpr}" \
+        "unpinned VALIDSIG preserves raw git verify-commit output"
+    assert_eq "" "$(ls -A "${tmp_out_dir}")" \
+        "sync-chrome.sh cleans temp file on fingerprint mismatch"
+
+    # 9. Missing pinned key file names the missing path directly
+    rm --force "${key_path}"
+    : > "${log_file}"
+    rc=0
+    CHROME_MIRROR_DIR="${mirror_dir}" \
+    GNUPGHOME="${gpg_home}" \
+    MOCK_GIT_LOG="${log_file}" \
+    MOCK_GIT_NO_EXEC=1 \
+    MOCK_SHOULD_UPDATE="true" \
+    PATH="${bin_dir}:${PATH}" \
+    TMPDIR="${tmp_out_dir}" \
+        "${repo_dir}/.scripts/sync-chrome.sh" 2>"${err_file}" || rc="${?}"
+    if (( rc == 0 )); then
+        fail "sync-chrome.sh succeeded with missing pinned key file"
+    fi
+    err_text="$(cat "${err_file}")"
+    assert_contains "${err_text}" \
+        "pinned PGP key file not found: ${key_path}" \
+        "missing key file reports the missing path directly"
+    assert_not_contains "${err_text}" \
+        "gpg_verify_pinned_commit requires" \
+        "missing key file does not print internal usage text"
+    assert_eq "" "$(ls -A "${tmp_out_dir}")" \
+        "sync-chrome.sh cleans temp file when key file is missing"
+
+    # 10. Empty arguments to gpg_verify_pinned_commit print usage text
+    rc=0
+    (
+        # shellcheck source=.scripts/lib-gpg.sh
+        source "${SCRIPT_DIR}/lib-gpg.sh"
+        gpg_verify_pinned_commit "" "HEAD" ""
+    ) 2>"${err_file}" || rc="${?}"
+    if (( rc == 0 )); then
+        fail "gpg_verify_pinned_commit succeeded with empty arguments"
+    fi
+    assert_contains "$(cat "${err_file}")" \
+        "gpg_verify_pinned_commit requires <repo_dir> <commit> <key_file>." \
+        "empty arguments print gpg_verify_pinned_commit usage text"
 }
 
 test_sync_chrome_gpg_isolation_and_pinning() {
@@ -382,6 +455,9 @@ EOF
     if (( rc == 0 )); then
         fail "sync-chrome.sh accepted commit signed by unpinned caller key"
     fi
+    assert_contains "$(cat "${err_file}")" \
+        "git commit verification failed for ${mirror_dir} (HEAD)." \
+        "unpinned caller key reports commit verification failure"
     assert_eq "original-ebuild" "$(cat "${target_dir}/sentinel.txt")" \
         "unpinned commit must leave www-client/google-chrome unchanged"
     user_keys_after="$(
