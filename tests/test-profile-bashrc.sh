@@ -214,6 +214,70 @@ test_webkit_gtk_r600_gcc_fallback() {
         "webkit-gtk-2.54.3-r410 preserves LLD and ThinLTO in LDFLAGS"
 }
 
+test_openal_1_25_2_gcc_fallback() {
+    local result
+    local base_cflags="-O3 -Xclang=-mllvm -Xclang=-polly -flto=thin -pipe"
+    local base_cxxflags="-O3 -mllvm -polly -flto=thin -pipe"
+    local base_ldflags="-Wl,-O1 -Wl,--lto-O3 -Wl,--undefined-version"
+    base_ldflags+=" -fuse-ld=lld -flto=thin"
+
+    result="$(
+        CATEGORY="media-libs" PN="openal" P="openal-1.25.2"
+        PF="openal-1.25.2" SLOT="0"
+        CHOST="x86_64-pc-linux-gnu"
+        CC="clang" CXX="clang++" LD="ld.lld"
+        CFLAGS="${base_cflags}"
+        CXXFLAGS="${base_cxxflags}"
+        LDFLAGS="${base_ldflags}"
+        # shellcheck disable=SC1090,SC1091
+        source "${PROFILE_BASHRC}"
+        printf 'CC=%s\nCXX=%s\nLD=%s\n' "${CC}" "${CXX}" "${LD}"
+        printf 'CFLAGS=%s\nCXXFLAGS=%s\nLDFLAGS=%s\n' \
+            "${CFLAGS}" "${CXXFLAGS}" "${LDFLAGS}"
+    )"
+
+    assert_contains "${result}" "CC=x86_64-pc-linux-gnu-gcc" \
+        "openal-1.25.2 selects GCC"
+    assert_contains "${result}" "CXX=x86_64-pc-linux-gnu-g++" \
+        "openal-1.25.2 selects G++"
+    assert_contains "${result}" "LD=x86_64-pc-linux-gnu-ld.bfd" \
+        "openal-1.25.2 selects ld.bfd"
+    assert_contains "${result}" "CFLAGS=-O3 -flto=auto -pipe" \
+        "openal-1.25.2 sanitizes CFLAGS for GCC"
+    assert_contains "${result}" "CXXFLAGS=-O3 -flto=auto -pipe" \
+        "openal-1.25.2 sanitizes CXXFLAGS for GCC"
+    assert_contains "${result}" "LDFLAGS=-Wl,-O1 -fuse-ld=bfd -flto=auto" \
+        "openal-1.25.2 sanitizes LDFLAGS for GCC"
+
+    result="$(
+        CATEGORY="media-libs" PN="openal" P="openal-1.25.3"
+        PF="openal-1.25.3" SLOT="0"
+        CHOST="x86_64-pc-linux-gnu"
+        CC="clang" CXX="clang++" LD="ld.lld"
+        CFLAGS="${base_cflags}"
+        CXXFLAGS="${base_cxxflags}"
+        LDFLAGS="${base_ldflags}"
+        # shellcheck disable=SC1090,SC1091
+        source "${PROFILE_BASHRC}"
+        printf 'CC=%s\nCXX=%s\nLD=%s\n' "${CC}" "${CXX}" "${LD}"
+        printf 'CFLAGS=%s\nCXXFLAGS=%s\nLDFLAGS=%s\n' \
+            "${CFLAGS}" "${CXXFLAGS}" "${LDFLAGS}"
+    )"
+
+    assert_contains "${result}" "CC=clang" \
+        "openal-1.25.3 stays on Clang"
+    assert_contains "${result}" "CXX=clang++" \
+        "openal-1.25.3 stays on Clang++"
+    assert_contains "${result}" "LD=ld.lld" \
+        "openal-1.25.3 stays on ld.lld"
+    assert_contains "${result}" "CFLAGS=${base_cflags}" \
+        "openal-1.25.3 preserves Polly and ThinLTO in CFLAGS"
+    assert_contains "${result}" "CXXFLAGS=${base_cxxflags}" \
+        "openal-1.25.3 preserves Polly and ThinLTO in CXXFLAGS"
+    assert_contains "${result}" "LDFLAGS=${base_ldflags}" \
+        "openal-1.25.3 preserves LLD and ThinLTO in LDFLAGS"
+}
+
 test_source_profile_package_env_dir() {
     local work="${TMP_DIR}/penv-dir"
     local result
@@ -769,6 +833,7 @@ test_sanitize_flags_clang_cgo_noop
 test_env_snippets_cgo_and_polly
 test_source_profile_package_env_file
 test_webkit_gtk_r600_gcc_fallback
+test_openal_1_25_2_gcc_fallback
 test_source_profile_package_env_dir
 test_source_profile_package_env_empty_dir_and_nullglob
 test_source_profile_package_env_malformed_lines_fail
