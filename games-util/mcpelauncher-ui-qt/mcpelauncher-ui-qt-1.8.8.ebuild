@@ -14,13 +14,18 @@ LICENSE="MIT GPL-3"
 SLOT="0"
 KEYWORDS="-* ~amd64"
 
+BDEPEND="virtual/pkgconfig"
 DEPEND="
+	dev-cpp/abseil-cpp:=
 	dev-libs/libzip
+	dev-libs/openssl:=
 	dev-libs/protobuf:=
-	dev-qt/qtbase:6
+	dev-qt/qtbase:6[concurrent,gui,widgets]
 	dev-qt/qtdeclarative:6
 	dev-qt/qtsvg:6
-	dev-qt/qtwebengine:6
+	dev-qt/qtwebengine:6[widgets]
+	net-misc/curl
+	virtual/zlib:=
 "
 RDEPEND="
 	${DEPEND}

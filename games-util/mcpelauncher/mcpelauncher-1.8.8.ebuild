@@ -28,9 +28,9 @@ BDEPEND="
 DEPEND="
 	dev-libs/libevdev
 	dev-libs/libuv
-	dev-qt/qtbase:6
+	dev-qt/qtbase:6[gui,widgets]
 	dev-qt/qtdeclarative:6
-	dev-qt/qtwebengine:6
+	dev-qt/qtwebengine:6[widgets]
 	media-libs/libpng
 	media-libs/libsdl3
 	net-misc/curl
