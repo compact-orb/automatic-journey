@@ -8,6 +8,7 @@ inherit cmake flag-o-matic git-r3 xdg-utils
 DESCRIPTION="Minecraft Bedrock Launcher for Linux (UI)"
 HOMEPAGE="https://github.com/minecraft-linux/mcpelauncher-ui-manifest"
 EGIT_REPO_URI="https://github.com/minecraft-linux/mcpelauncher-ui-manifest.git"
+EGIT_BRANCH="qt6"
 EGIT_COMMIT="91a5436e42ceab23210393df91bd80c5d4fcba74"
 
 LICENSE="MIT GPL-3"

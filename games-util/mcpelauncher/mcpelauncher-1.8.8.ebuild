@@ -8,6 +8,7 @@ inherit cmake flag-o-matic git-r3 toolchain-funcs
 DESCRIPTION="Minecraft Bedrock Launcher for Linux"
 HOMEPAGE="https://github.com/minecraft-linux/mcpelauncher-manifest"
 EGIT_REPO_URI="https://github.com/minecraft-linux/mcpelauncher-manifest.git"
+EGIT_BRANCH="qt6"
 EGIT_COMMIT="d79e1368df09c1461e163ccaafa432c9c19a5f85"
 SRC_URI="
 	https://github.com/nlohmann/json/releases/download/v3.7.3/include.zip

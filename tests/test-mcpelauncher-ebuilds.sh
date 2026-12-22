@@ -131,6 +131,19 @@ test_mcpelauncher_deps() {
         "mcpelauncher DEPEND atoms are sorted"
 }
 
+test_mcpelauncher_git_branch() {
+    local ui_branch launcher_branch
+
+    ui_branch="$(read_ebuild_var "${UI_EBUILD}" "EGIT_BRANCH")"
+    launcher_branch="$(read_ebuild_var "${LAUNCHER_EBUILD}" "EGIT_BRANCH")"
+
+    assert_eq "qt6" "${ui_branch}" \
+        "mcpelauncher-ui-qt sets EGIT_BRANCH=qt6"
+    assert_eq "qt6" "${launcher_branch}" \
+        "mcpelauncher sets EGIT_BRANCH=qt6"
+}
+
 test_mcpelauncher_ui_qt_deps
 test_mcpelauncher_deps
+test_mcpelauncher_git_branch
 echo "All mcpelauncher ebuild tests passed."
