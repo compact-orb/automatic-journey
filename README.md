@@ -183,6 +183,7 @@ script on pull requests and pushes to `main`, installing missing tools via
   - `tests/test-apparmor-d-ebuild.sh`: `sec-policy/apparmor-d` ebuild hook
     tests.
   - `tests/test-check-chrome-upstream.sh`: `.scripts/check-chrome-upstream.sh`.
+  - `tests/test-doc-consistency.sh`: `README.md` test inventory parity check.
   - `tests/test-ebuild-common.sh`: `ebuild-common.sh` and `lib-net.sh` helpers.
   - `tests/test-fetch-chrome-tree.sh`: `.scripts/fetch-chrome-tree.sh`.
   - `tests/test-github-pr.sh`: `.scripts/github-pr.sh` PR helpers.
@@ -190,6 +191,10 @@ script on pull requests and pushes to `main`, installing missing tools via
     `net-vpn/glowing-computing-machine` ebuild hook tests.
   - `tests/test-lint.sh`: lint validators, `find_yaml_python`, and `lint.sh`
     CLI flags.
+  - `tests/test-mcpelauncher-ebuilds.sh`: `games-util/mcpelauncher` and
+    `games-util/mcpelauncher-ui-qt` ebuild dependency tests.
+  - `tests/test-nightcap-ebuild.sh`: `games-util/nightcap` ebuild metadata and
+    hook tests.
   - `tests/test-pr-branch.sh`: `.scripts/lib-pr-branch.sh` helpers.
   - `tests/test-profile-bashrc.sh`: `profiles/features/optimize/profile.bashrc`
     and `lib-package-env.sh`.
@@ -198,6 +203,8 @@ script on pull requests and pushes to `main`, installing missing tools via
   - `tests/test-updaters.sh`: package updater scripts (`update-windscribe.sh`,
     `update-amneziawg-modules.sh`, `update-mcpelauncher.sh`, and
     `update-nightcap.sh`).
+  - `tests/test-windscribe-bin-ebuild.sh`: `net-vpn/windscribe-bin` ebuild
+    metadata tests.
   - `tests/test-workflow-scripts.sh`: `.scripts/reusable-package-update.sh` and
     `.scripts/install-validation-tools.sh`.
   - `tests/test-workflows.sh`: GitHub Actions workflows and composite actions.
