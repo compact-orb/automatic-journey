@@ -29,6 +29,7 @@ RDEPEND="
 	x11-libs/libxcb
 	x11-libs/libxkbcommon[X]
 "
+BDEPEND="acct-group/windscribe"
 
 QA_PREBUILT="opt/windscribe/*"
 
