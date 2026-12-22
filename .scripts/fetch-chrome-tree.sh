@@ -4,9 +4,13 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+KEY_FILE="${REPO_ROOT}/.github/keys/gentoo-release.asc"
 
 # shellcheck source=.scripts/lib-net.sh
 source "${SCRIPT_DIR}/lib-net.sh"
+# shellcheck source=.scripts/lib-gpg.sh
+source "${SCRIPT_DIR}/lib-gpg.sh"
 
 DEFAULT_MIRROR_DIR="/tmp/gentoo-mirror"
 DEFAULT_REPO_URL="https://github.com/gentoo-mirror/gentoo.git"
@@ -81,6 +85,20 @@ _fallback_sparse_clone_attempt() {
     net_git checkout || return
 }
 
+_FETCH_CHROME_VERIFY_GIT=""
+_FETCH_CHROME_GPG_DIR=""
+
+_cleanup_fetch_chrome_tmp() {
+    if [[ -n "${_FETCH_CHROME_VERIFY_GIT:-}" ]]; then
+        rm --force --recursive -- "${_FETCH_CHROME_VERIFY_GIT}"
+        _FETCH_CHROME_VERIFY_GIT=""
+    fi
+    if [[ -n "${_FETCH_CHROME_GPG_DIR:-}" ]]; then
+        gpg_cleanup_homedir "${_FETCH_CHROME_GPG_DIR}"
+        _FETCH_CHROME_GPG_DIR=""
+    fi
+}
+
 fallback_sparse_clone() {
     local reason="${1:-GitHub API request failed}"
 
@@ -88,12 +106,16 @@ fallback_sparse_clone() {
     printf 'falling back to sparse-checkout clone.\n' >&2
     NET_RETRY_LABEL="git sparse-clone" \
         net_retry _fallback_sparse_clone_attempt
-    cd "${MIRROR_DIR}"
-    git verify-commit HEAD
+    if ! gpg_verify_pinned_commit \
+        "${MIRROR_DIR}" "HEAD" "${KEY_FILE}" _FETCH_CHROME_GPG_DIR; then
+        rm --force --recursive -- "${MIRROR_DIR}/www-client/google-chrome"
+        return 1
+    fi
 }
 
-verify_git="$(mktemp --directory)"
-trap 'rm --force --recursive "${verify_git}"' EXIT
+_FETCH_CHROME_VERIFY_GIT="$(mktemp --directory)"
+verify_git="${_FETCH_CHROME_VERIFY_GIT}"
+trap _cleanup_fetch_chrome_tmp EXIT
 git init --bare --quiet "${verify_git}"
 
 # Exit 2 on transient GitHub API errors so callers can fall back to

@@ -136,6 +136,9 @@ fi
 
 if [[ "${sub}" == "verify-commit" &&
     "${MOCK_GIT_VERIFY_COMMIT_OK:-0}" == "1" ]]; then
+    if [[ -n "${MOCK_GIT_VERIFY_COMMIT_OUT:-}" ]]; then
+        printf '%b' "${MOCK_GIT_VERIFY_COMMIT_OUT}"
+    fi
     exit 0
 fi
 

@@ -40,8 +40,10 @@ test_sync_chrome_help() {
             "sync-chrome.sh ${flag} documents GITHUB_REPOSITORY"
         assert_contains "${sync_help}" "GITHUB_SERVER_URL" \
             "sync-chrome.sh ${flag} documents GITHUB_SERVER_URL"
-        assert_contains "${sync_help}" "GNUPGHOME" \
-            "sync-chrome.sh ${flag} documents GNUPGHOME"
+        assert_not_contains "${sync_help}" "GNUPGHOME" \
+            "sync-chrome.sh ${flag} does not expose shared GNUPGHOME"
+        assert_contains "${sync_help}" "isolated GnuPG keyring" \
+            "sync-chrome.sh ${flag} documents isolated GnuPG keyring"
         assert_contains "${sync_help}" "PR_BRANCH" \
             "sync-chrome.sh ${flag} documents PR_BRANCH"
         assert_contains "${sync_help}" "WIDEVINE_URL" \
@@ -62,13 +64,19 @@ test_sync_chrome_entry_script() {
     local err_file="${work}/stderr.log"
     local rc
 
+    local mock_fpr="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    local mock_validsig
+    mock_validsig="[GNUPG:] VALIDSIG ${mock_fpr} 2026-01-01 1767225600 0 4 0"
+    mock_validsig+=" 1 8 00 ${mock_fpr}\n"
+
     mkdir --parents \
         "${repo_dir}/.github/keys" \
         "${repo_dir}/.scripts" \
         "${repo_dir}/www-client/google-chrome" \
         "${bin_dir}" \
         "${tmp_out_dir}"
-    cp "${SCRIPT_DIR}/lib-net.sh" \
+    cp "${SCRIPT_DIR}/lib-gpg.sh" \
+        "${SCRIPT_DIR}/lib-net.sh" \
         "${SCRIPT_DIR}/sync-chrome.sh" \
         "${repo_dir}/.scripts/"
     printf 'fake-key\n' > "${repo_dir}/.github/keys/gentoo-release.asc"
@@ -105,12 +113,25 @@ EOF
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'gpg:%s\n' "\${*}" >> "${log_file}"
+for arg in "\${@}"; do
+    if [[ "\${arg}" == "--show-keys" ]]; then
+        printf 'pub:-:4096:1:AAA:::-:::scESC::::::23::0:\n'
+        printf 'fpr:::::::::%s:\n' "${mock_fpr}"
+        break
+    fi
+done
+EOF
+    cat << EOF > "${bin_dir}/gpgconf"
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'gpgconf:%s\n' "\${*}" >> "${log_file}"
 EOF
     chmod +x \
         "${repo_dir}/.scripts/check-chrome-upstream.sh" \
         "${repo_dir}/.scripts/fetch-chrome-tree.sh" \
         "${repo_dir}/.scripts/update-chrome.sh" \
-        "${bin_dir}/gpg"
+        "${bin_dir}/gpg" \
+        "${bin_dir}/gpgconf"
     install_mock_git "${bin_dir}" "${REAL_GIT}"
 
     # 1. Skips clone/verify/fetch/update when check-chrome-upstream emits false
@@ -134,23 +155,32 @@ EOF
     GNUPGHOME="${gpg_home}" \
     MOCK_GIT_LOG="${log_file}" \
     MOCK_GIT_NO_EXEC=1 \
+    MOCK_GIT_VERIFY_COMMIT_OK=1 \
+    MOCK_GIT_VERIFY_COMMIT_OUT="${mock_validsig}" \
     MOCK_SHOULD_UPDATE="true" \
     PATH="${bin_dir}:${PATH}" \
     TMPDIR="${tmp_out_dir}" \
         "${repo_dir}/.scripts/sync-chrome.sh"
     local log_text
     log_text="$(cat "${log_file}")"
-    assert_contains "${log_text}" "gpg:--import " \
-        "sync-chrome.sh imports Gentoo PGP key"
+    assert_contains "${log_text}" "gpg:--batch --homedir " \
+        "sync-chrome.sh imports Gentoo PGP key into isolated homedir"
+    assert_contains "${log_text}" "--import --quiet -- " \
+        "sync-chrome.sh imports Gentoo PGP key in batch mode"
     assert_contains "${log_text}" "clone --depth=1 --filter=tree:0" \
         "sync-chrome.sh clones gentoo-mirror/gentoo"
-    assert_contains "${log_text}" "-C ${mirror_dir} verify-commit HEAD" \
-        "sync-chrome.sh verifies commit PGP signature"
+    assert_contains "${log_text}" "-C ${mirror_dir} verify-commit --raw HEAD" \
+        "sync-chrome.sh verifies commit PGP signature with --raw"
+    assert_contains "${log_text}" "gpgconf:--homedir " \
+        "sync-chrome.sh kills gpg-agent in isolated homedir"
     assert_contains "${log_text}" "fetch:${mirror_dir}" \
         "sync-chrome.sh invokes fetch-chrome-tree.sh"
     assert_contains "${log_text}" \
         "update:${mirror_dir}/www-client/google-chrome|" \
         "sync-chrome.sh invokes update-chrome.sh"
+    if [[ -e "${gpg_home}" ]]; then
+        fail "sync-chrome.sh must not create or mutate caller GNUPGHOME"
+    fi
     assert_eq "" "$(ls -A "${tmp_out_dir}")" \
         "sync-chrome.sh cleans temp file on should_update=true"
 
@@ -227,6 +257,8 @@ EOF
     GNUPGHOME="${gpg_home}" \
     MOCK_GIT_LOG="${log_file}" \
     MOCK_GIT_NO_EXEC=1 \
+    MOCK_GIT_VERIFY_COMMIT_OK=1 \
+    MOCK_GIT_VERIFY_COMMIT_OUT="${mock_validsig}" \
     MOCK_SHOULD_UPDATE="true" \
     PATH="${bin_dir}:${PATH}" \
     TMPDIR="${tmp_out_dir}" \
@@ -247,6 +279,8 @@ EOF
     GNUPGHOME="${gpg_home}" \
     MOCK_GIT_LOG="${log_file}" \
     MOCK_GIT_NO_EXEC=1 \
+    MOCK_GIT_VERIFY_COMMIT_OK=1 \
+    MOCK_GIT_VERIFY_COMMIT_OUT="${mock_validsig}" \
     MOCK_SHOULD_UPDATE="true" \
     PATH="${bin_dir}:${PATH}" \
     TMPDIR="${tmp_out_dir}" \
@@ -259,6 +293,138 @@ EOF
         "sync-chrome.sh cleans temp file with empty WIDEVINE_URL"
 }
 
+test_sync_chrome_gpg_isolation_and_pinning() {
+    local work="${TMP_DIR}/sync-chrome-gpg-pin"
+    local repo_dir="${work}/repo"
+    local upstream_dir="${work}/upstream"
+    local mirror_dir="${work}/mirror"
+    local user_gnupg="${work}/user-gnupg"
+    local pinned_gnupg="${work}/pinned-gnupg"
+    local tmp_out_dir="${work}/tmp"
+    local err_file="${work}/stderr.log"
+    local target_dir="${repo_dir}/www-client/google-chrome"
+    local user_keys_before user_keys_after
+    local rc
+
+    mkdir --parents \
+        "${repo_dir}/.github/keys" \
+        "${repo_dir}/.scripts" \
+        "${target_dir}" \
+        "${upstream_dir}/www-client/google-chrome" \
+        "${user_gnupg}" \
+        "${pinned_gnupg}" \
+        "${tmp_out_dir}"
+    chmod 0700 "${user_gnupg}" "${pinned_gnupg}"
+
+    cp "${SCRIPT_DIR}/lib-gpg.sh" \
+        "${SCRIPT_DIR}/lib-net.sh" \
+        "${SCRIPT_DIR}/sync-chrome.sh" \
+        "${repo_dir}/.scripts/"
+
+    printf 'original-ebuild\n' > "${target_dir}/sentinel.txt"
+
+    cat << 'EOF' > "${repo_dir}/.scripts/check-chrome-upstream.sh"
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'should_update=true\n' >> "${GITHUB_OUTPUT}"
+EOF
+    cat << 'EOF' > "${repo_dir}/.scripts/fetch-chrome-tree.sh"
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir --parents "${1}/www-client/google-chrome"
+printf 'fetched\n' > "${1}/www-client/google-chrome/fetched.txt"
+EOF
+    cat << 'EOF' > "${repo_dir}/.scripts/update-chrome.sh"
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'updated\n' > "${2}/sentinel.txt"
+EOF
+    chmod +x \
+        "${repo_dir}/.scripts/check-chrome-upstream.sh" \
+        "${repo_dir}/.scripts/fetch-chrome-tree.sh" \
+        "${repo_dir}/.scripts/update-chrome.sh"
+
+    gpg --batch --homedir "${pinned_gnupg}" --passphrase "" \
+        --quick-generate-key \
+        "Pinned Gentoo Test <pinned@example.invalid>" default default never \
+        >/dev/null 2>&1
+    gpg --armor --batch --export --homedir "${pinned_gnupg}" \
+        > "${repo_dir}/.github/keys/gentoo-release.asc"
+
+    gpg --batch --homedir "${user_gnupg}" --passphrase "" \
+        --quick-generate-key \
+        "Unpinned Caller Key <unpinned@example.invalid>" default default never \
+        >/dev/null 2>&1
+
+    git init --initial-branch=main --quiet "${upstream_dir}"
+    git -C "${upstream_dir}" config user.name "Test User"
+    git -C "${upstream_dir}" config user.email "test@example.invalid"
+    git -C "${upstream_dir}" config uploadpack.allowFilter true
+    printf 'EAPI=8\n' \
+        > "${upstream_dir}/www-client/google-chrome/google-chrome-1.ebuild"
+    git -C "${upstream_dir}" add --all
+
+    # 1. Commit signed by unpinned key in caller's GNUPGHOME is rejected
+    GNUPGHOME="${user_gnupg}" \
+        git -C "${upstream_dir}" commit \
+            --gpg-sign="unpinned@example.invalid" \
+            --message="unpinned commit" --quiet
+    user_keys_before="$(
+        gpg --batch --homedir "${user_gnupg}" --list-keys \
+            --no-auto-check-trustdb --with-colons
+    )"
+    rc=0
+    CHROME_MIRROR_DIR="${mirror_dir}" \
+    GENTOO_MIRROR_URL="file://${upstream_dir}" \
+    GNUPGHOME="${user_gnupg}" \
+    TMPDIR="${tmp_out_dir}" \
+        "${repo_dir}/.scripts/sync-chrome.sh" 2>"${err_file}" || rc="${?}"
+    if (( rc == 0 )); then
+        fail "sync-chrome.sh accepted commit signed by unpinned caller key"
+    fi
+    assert_eq "original-ebuild" "$(cat "${target_dir}/sentinel.txt")" \
+        "unpinned commit must leave www-client/google-chrome unchanged"
+    user_keys_after="$(
+        gpg --batch --homedir "${user_gnupg}" --list-keys \
+            --no-auto-check-trustdb --with-colons
+    )"
+    assert_eq "${user_keys_before}" "${user_keys_after}" \
+        "sync-chrome.sh must not mutate caller GNUPGHOME on failure"
+    assert_eq "" "$(ls -A "${tmp_out_dir}")" \
+        "sync-chrome.sh cleans temp files on verification failure"
+
+    # 2. Commit signed by pinned key succeeds without mutating caller GNUPGHOME
+    printf 'EAPI=8\n# pinned\n' \
+        > "${upstream_dir}/www-client/google-chrome/google-chrome-1.ebuild"
+    git -C "${upstream_dir}" add --all
+    GNUPGHOME="${pinned_gnupg}" \
+        git -C "${upstream_dir}" commit \
+            --gpg-sign="pinned@example.invalid" \
+            --message="pinned commit" --quiet
+    rc=0
+    CHROME_MIRROR_DIR="${mirror_dir}" \
+    GENTOO_MIRROR_URL="file://${upstream_dir}" \
+    GNUPGHOME="${user_gnupg}" \
+    TMPDIR="${tmp_out_dir}" \
+        "${repo_dir}/.scripts/sync-chrome.sh" 2>"${err_file}" || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "sync-chrome.sh accepts commit signed by pinned key"
+    assert_eq "updated" "$(cat "${target_dir}/sentinel.txt")" \
+        "pinned commit updates www-client/google-chrome"
+    user_keys_after="$(
+        gpg --batch --homedir "${user_gnupg}" --list-keys \
+            --no-auto-check-trustdb --with-colons
+    )"
+    assert_eq "${user_keys_before}" "${user_keys_after}" \
+        "sync-chrome.sh must not mutate caller GNUPGHOME on success"
+    assert_eq "" "$(ls -A "${tmp_out_dir}")" \
+        "sync-chrome.sh cleans temp files on pinned verification success"
+
+    gpgconf --homedir "${user_gnupg}" --kill all 2>/dev/null || true
+    gpgconf --homedir "${pinned_gnupg}" --kill all 2>/dev/null || true
+}
+
 test_sync_chrome_help
 test_sync_chrome_entry_script
+test_sync_chrome_gpg_isolation_and_pinning
 echo "All sync-chrome tests passed."

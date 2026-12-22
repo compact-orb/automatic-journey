@@ -9,14 +9,24 @@ if ! declare -F net_git >/dev/null 2>&1 ||
     # shellcheck source=.scripts/lib-net.sh
     source "${_SYNC_CHROME_DIR}/lib-net.sh"
 fi
+if ! declare -F gpg_verify_pinned_commit >/dev/null 2>&1 ||
+    ! declare -F gpg_cleanup_homedir >/dev/null 2>&1; then
+    # shellcheck source=.scripts/lib-gpg.sh
+    source "${_SYNC_CHROME_DIR}/lib-gpg.sh"
+fi
 
 _SYNC_CHROME_DEFAULT_MIRROR="/tmp/gentoo-mirror"
 _SYNC_CHROME_DEFAULT_URL="https://github.com/gentoo-mirror/gentoo.git"
 _SYNC_CHROME_OUT_FILE=""
+_SYNC_CHROME_GPG_DIR=""
 
 _cleanup_sync_chrome_tmp() {
     if [[ -n "${_SYNC_CHROME_OUT_FILE:-}" ]]; then
         rm --force "${_SYNC_CHROME_OUT_FILE}"
+    fi
+    if [[ -n "${_SYNC_CHROME_GPG_DIR:-}" ]]; then
+        gpg_cleanup_homedir "${_SYNC_CHROME_GPG_DIR}"
+        _SYNC_CHROME_GPG_DIR=""
     fi
 }
 
@@ -24,9 +34,9 @@ usage() {
     cat << 'EOF'
 Usage: sync-chrome.sh [options]
 
-Check upstream Gentoo google-chrome ebuilds, import Gentoo release keys,
-clone and PGP-verify gentoo-mirror/gentoo, extract the verified Chrome tree,
-and run update-chrome.sh.
+Check upstream Gentoo google-chrome ebuilds, clone and PGP-verify
+gentoo-mirror/gentoo using an isolated GnuPG keyring with pinned Gentoo
+release keys, extract the verified Chrome tree, and run update-chrome.sh.
 
 Options:
   --help, -h  Show this help message
@@ -41,8 +51,6 @@ Environment:
   GITHUB_EVENT_NAME  Forwarded to check-chrome-upstream.sh
   GITHUB_REPOSITORY  Forwarded to check-chrome-upstream.sh
   GITHUB_SERVER_URL  Forwarded to check-chrome-upstream.sh
-  GNUPGHOME          GnuPG home directory for Gentoo key import
-                     (default: ${HOME}/.gnupg)
   PR_BRANCH          Forwarded to check-chrome-upstream.sh
   WIDEVINE_URL       Forwarded to check-chrome-upstream.sh and
                      update-chrome.sh
@@ -60,14 +68,6 @@ clone_gentoo_mirror() {
         --no-checkout \
         "${repo_url}" \
         "${mirror_dir}"
-}
-
-import_gentoo_keys() {
-    local key_file="${1}"
-    local gpg_dir="${GNUPGHOME:-${HOME}/.gnupg}"
-
-    mkdir --parents "${gpg_dir}" && chmod 700 "${gpg_dir}"
-    gpg --import "${key_file}"
 }
 
 should_update_chrome() {
@@ -144,10 +144,10 @@ main() {
             ;;
     esac
 
-    import_gentoo_keys "${key_file}"
     NET_RETRY_LABEL="git clone" \
         net_retry clone_gentoo_mirror "${mirror_dir}" "${repo_url}"
-    git -C "${mirror_dir}" verify-commit HEAD
+    gpg_verify_pinned_commit \
+        "${mirror_dir}" "HEAD" "${key_file}" _SYNC_CHROME_GPG_DIR
     "${_SYNC_CHROME_DIR}/fetch-chrome-tree.sh" "${mirror_dir}"
     local -a update_args=(
         "${mirror_dir}/www-client/google-chrome"
