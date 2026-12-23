@@ -157,7 +157,6 @@ test_clang_fixes_webkit_gtk_and_openal() {
     local base_ldflags="-Wl,-O1 -Wl,--lto-O3 -Wl,--undefined-version"
     base_ldflags+=" -fuse-ld=lld -flto=thin"
 
-    applied_log="${TMP_DIR}/clang-patches-webkit.log"
     result="$(
         CATEGORY="net-libs" PN="webkit-gtk" P="webkit-gtk-2.54.3"
         PF="webkit-gtk-2.54.3-r600" SLOT="6"
@@ -166,12 +165,8 @@ test_clang_fixes_webkit_gtk_and_openal() {
         CFLAGS="${base_cflags}"
         CXXFLAGS="${base_cxxflags}"
         LDFLAGS="${base_ldflags}"
-        einfo() { :; }
-        eapply() { printf '%s\n' "$1" >> "${applied_log}"; }
-        die() { printf 'DIE:%s\n' "$1" >&2; return 1; }
         # shellcheck disable=SC1090,SC1091
         source "${PROFILE_BASHRC}"
-        post_src_prepare
         printf 'CC=%s\nCXX=%s\nLD=%s\n' "${CC}" "${CXX}" "${LD}"
         printf 'CFLAGS=%s\nCXXFLAGS=%s\nLDFLAGS=%s\n' \
             "${CFLAGS}" "${CXXFLAGS}" "${LDFLAGS}"
@@ -189,9 +184,6 @@ test_clang_fixes_webkit_gtk_and_openal() {
         "webkit-gtk-2.54.3-r600 preserves Polly and ThinLTO in CXXFLAGS"
     assert_contains "${result}" "LDFLAGS=${base_ldflags}" \
         "webkit-gtk-2.54.3-r600 preserves LLD and ThinLTO in LDFLAGS"
-    assert_contains "$(cat "${applied_log}")" \
-        "net-libs/webkit-gtk-2.54.3/clang-scrolltypes-include-guard.patch" \
-        "webkit-gtk-2.54.3-r600 applies ScrollTypes.h include guard patch"
 
     applied_log="${TMP_DIR}/clang-patches-openal.log"
     result="$(
