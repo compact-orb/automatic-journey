@@ -106,7 +106,9 @@ and build hooks across all profiles:
   - `_source_profile_package_env`: Sources
     `profiles/features/optimize/lib-package-env.sh` to parse `package.env` and
     load per-package overrides from `env/*.conf` (for example `gcc.conf`,
-    `no-polly.conf`, `full-lto.conf`, `j1.conf`). Accepts `cp`, `cp:slot`,
+    `no-polly.conf`, `full-lto.conf`, `j1.conf`). Pinning packages to
+    `gcc.conf` is a last resort; Clang-compatible profile patches or
+    targeted env overrides are strongly preferred. Accepts `cp`, `cp:slot`,
     `=cpv`, and `=cpf` atoms; rejects `>=`, `<=`, `~`, `<`, `>` operators and
     malformed atoms.
   - `sanitize_flags`: Runs at source time and in `pre_src_prepare`,
