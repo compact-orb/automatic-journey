@@ -1,0 +1,15 @@
+Drop -Werror=function-effects so Clang with GCC 16 libstdc++ builds cleanly
+(upstream openal-soft commit 681d049 / issue #1279).
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -407,9 +407,6 @@
+         list(APPEND C_FLAGS -Werror=undef -Werror=format-security
+             $<$<COMPILE_LANGUAGE:C>:-Werror=implicit -Werror=incompatible-pointer-types
+                 -Werror=int-conversion>)
+-        if(HAVE_WFUNCTION_EFFECTS)
+-            list(APPEND C_FLAGS $<$<COMPILE_LANGUAGE:CXX>:-Werror=function-effects>)
+-        endif()
+     endif()
+ 
+     # NOTE: This essentially provides the equivalent of the C++26 feature to
