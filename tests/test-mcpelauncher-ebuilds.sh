@@ -68,10 +68,10 @@ assert_deps_sorted() {
 }
 
 test_mcpelauncher_ui_qt_deps() {
-    local bdepend depend rdepend atom
+    local bdepend depend idepend rdepend atom
     local -a required_depend=(
         "dev-cpp/abseil-cpp:="
-        "dev-libs/libzip"
+        "dev-libs/libzip:="
         "dev-libs/openssl:="
         "dev-libs/protobuf:="
         "dev-qt/qtbase:6[concurrent,gui,widgets]"
@@ -84,10 +84,13 @@ test_mcpelauncher_ui_qt_deps() {
 
     bdepend="$(read_ebuild_var "${UI_EBUILD}" "BDEPEND")"
     depend="$(read_ebuild_var "${UI_EBUILD}" "DEPEND")"
+    idepend="$(read_ebuild_var "${UI_EBUILD}" "IDEPEND")"
     rdepend="$(read_ebuild_var "${UI_EBUILD}" "RDEPEND")"
 
     assert_dep_atom "${bdepend}" "virtual/pkgconfig" \
         "mcpelauncher-ui-qt BDEPEND includes virtual/pkgconfig"
+    assert_dep_atom "${idepend}" "dev-util/desktop-file-utils" \
+        "mcpelauncher-ui-qt IDEPEND includes dev-util/desktop-file-utils"
 
     for atom in "${required_depend[@]}"; do
         assert_dep_atom "${depend}" "${atom}" \
@@ -103,9 +106,12 @@ test_mcpelauncher_ui_qt_deps() {
 test_mcpelauncher_deps() {
     local bdepend depend rdepend atom
     local -a required_depend=(
+        "dev-libs/libuv:="
         "dev-qt/qtbase:6[gui,widgets]"
         "dev-qt/qtdeclarative:6"
         "dev-qt/qtwebengine:6[widgets]"
+        "media-libs/libpng:="
+        "sys-libs/zlib:="
     )
 
     bdepend="$(read_ebuild_var "${LAUNCHER_EBUILD}" "BDEPEND")"
