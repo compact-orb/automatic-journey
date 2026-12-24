@@ -5,6 +5,12 @@ EAPI=8
 
 RUST_MIN_VER="1.98.1"
 
+declare -A GIT_CRATES=(
+	[mimalloc]="https://github.com/microsoft/mimalloc;1c842769cd1ef35f044f659804806505b58f0b48;mimalloc-%commit%/contrib/rust"
+	[mimalloc-sys]="https://github.com/microsoft/mimalloc;1c842769cd1ef35f044f659804806505b58f0b48;mimalloc-%commit%/contrib/rust/sys"
+	[openidconnect]="https://github.com/ramosbugs/openidconnect-rs;9edc936b331641cf3e4841bd192c9268ad70e004;openidconnect-rs-%commit%"
+)
+
 inherit cargo check-reqs readme.gentoo-r1 systemd tmpfiles
 
 DESCRIPTION="Unofficial Bitwarden compatible password manager"
@@ -12,6 +18,7 @@ HOMEPAGE="https://github.com/dani-garcia/vaultwarden"
 SRC_URI="
 	https://github.com/dani-garcia/${PN}/archive/refs/tags/${PV}.tar.gz -> ${P}.tar.gz
 	https://github.com/gentoo-crate-dist/${PN}/releases/download/${PV}/${P}-crates.tar.xz -> ${P}-deps.tar.xz
+	${CARGO_CRATE_URIS}
 "
 
 LICENSE="AGPL-3"
