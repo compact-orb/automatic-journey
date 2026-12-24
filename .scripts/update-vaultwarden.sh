@@ -144,22 +144,21 @@ printf '%s\n%s\n' "${src_entry}" "${deps_entry}" |
     LC_ALL=C sort > "${staged_manifest}"
 
 rust_ver=""
-if ! rust_ver="$(extract_rust_min_ver "${src_path}" "${TARGET_VER}")" ||
-    [[ ! "${rust_ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
-    printf 'Error: Could not extract valid rust-version from ' >&2
-    printf 'vaultwarden-%s/Cargo.toml (got: %s).\n' \
-        "${TARGET_VER}" "${rust_ver:-<empty>}" >&2
+if ! rust_ver="$(extract_rust_min_ver "${src_path}" "${TARGET_VER}")"; then
+    printf 'Error: Could not extract Cargo.toml from ' >&2
+    printf 'vaultwarden-%s.tar.gz.\n' "${TARGET_VER}" >&2
     exit 1
 fi
-
-echo "Setting RUST_MIN_VER=\"${rust_ver}\""
-sed --expression="s/^RUST_MIN_VER=\".*\"/RUST_MIN_VER=\"${rust_ver}\"/" \
-    --in-place "${staged_ebuild}"
-if ! grep --fixed-strings --line-regexp --quiet \
-    "RUST_MIN_VER=\"${rust_ver}\"" "${staged_ebuild}"; then
-    printf 'Error: Failed to update RUST_MIN_VER in %s.\n' \
-        "vaultwarden-${TARGET_VER}.ebuild" >&2
-    exit 1
+if [[ "${rust_ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+    echo "Setting RUST_MIN_VER=\"${rust_ver}\""
+    sed --expression="s/^RUST_MIN_VER=\".*\"/RUST_MIN_VER=\"${rust_ver}\"/" \
+        --in-place "${staged_ebuild}"
+    if ! grep --fixed-strings --line-regexp --quiet \
+        "RUST_MIN_VER=\"${rust_ver}\"" "${staged_ebuild}"; then
+        printf 'Error: Failed to update RUST_MIN_VER in %s.\n' \
+            "vaultwarden-${TARGET_VER}.ebuild" >&2
+        exit 1
+    fi
 fi
 
 commit_staged_ebuild "${OVERLAY_DIR}" "vaultwarden" \
