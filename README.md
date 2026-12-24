@@ -173,7 +173,8 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
 - Shell syntax (`bash -n`), `shellcheck --severity=warning`, and 80-column
   limits across `lint.sh`, `.scripts/*.sh`, `env/*.conf`, `lib-package-env.sh`,
   `profile.bashrc`, and `tests/`.
-- Python syntax (`py_compile`) and 80-column limits across `.scripts/*.py`.
+- Python syntax (`py_compile`) and 80-column limits across `.scripts/*.py` and
+  `tests/*.py`.
 - Profile `package.env` atom syntax and target resolution under
   `profiles/features/optimize/` via `lib-package-env.sh` (`check_profile_env`).
 - Workflow YAML hardening via `.scripts/check-workflow-yaml.py`.
@@ -206,7 +207,8 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
   - `tests/test-update-chrome.sh`: `.scripts/update-chrome.sh`.
   - `tests/test-updaters.sh`: package updater scripts (`update-windscribe.sh`,
     `update-amneziawg-modules.sh`, `update-mcpelauncher.sh`,
-    `update-nightcap.sh`, and `update-vaultwarden.sh`).
+    `update-nightcap.sh`, and `update-vaultwarden.sh`) and
+    `tests/test_git_crates.py` (unit tests for `.scripts/git_crates.py`).
   - `tests/test-vaultwarden-ebuild.sh`: `app-admin/vaultwarden` ebuild metadata
     and hook tests.
   - `tests/test-windscribe-bin-ebuild.sh`: `net-vpn/windscribe-bin` ebuild
