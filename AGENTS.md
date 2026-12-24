@@ -23,3 +23,16 @@ All profiles in this overlay target LLVM/Clang with Polly, ThinLTO, and LLD.
 - Keep shell scripts, Python scripts, and config files within 80 columns.
 - Generate profile patches with `diff -u` rather than hand-writing hunks.
 - Run `./lint.sh` before opening or updating any pull request.
+
+## Gentoo Development Guide
+
+When writing or reviewing ebuilds, eclasses, `metadata.xml`, or Portage
+profiles, look up the relevant section in `https://github.com/gentoo/devmanual`
+(primarily `ebuild-writing/`, `eclass-reference/`, `eclass-writing/`,
+`function-reference/`, `general-concepts/`, and `profiles/`) on demand rather
+than guessing EAPI 8 or eclass behavior.
+
+- Follow technical ebuild, eclass, and Portage semantics.
+- Ignore `::gentoo` main-tree administrative policies (arch stabilization,
+  `KEYWORDS` restrictions, `Signed-off-by`/copyright headers, maintainer-needed
+  rules) unless they affect correctness in this personal overlay.
