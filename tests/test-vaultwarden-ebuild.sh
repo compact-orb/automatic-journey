@@ -131,8 +131,55 @@ test_metadata_maintainer() {
         "metadata.xml omits upstream Gentoo maintainer grobian@gentoo.org"
 }
 
+test_git_crates_manifest_coverage() {
+    local manifest_file="${EBUILD_DIR}/Manifest"
+    local manifest_content ebuild_raw out rc=0
+    local crate spec uri commit repo dist_name
+
+    if [[ ! -f "${manifest_file}" ]]; then
+        fail "missing Manifest at ${manifest_file}"
+    fi
+    manifest_content="$(cat "${manifest_file}")"
+    ebuild_raw="$(cat "${EBUILD}")"
+
+    out="$(
+        set +euo pipefail
+        export PN="vaultwarden" PV="${EBUILD_PV}" P="${EBUILD_P}"
+        export FILESDIR="${EBUILD_DIR}/files"
+        inherit() { :; }
+        # shellcheck disable=SC1090
+        source "${EBUILD}"
+        for crate in "${!GIT_CRATES[@]}"; do
+            printf '%s\t%s\n' "${crate}" "${GIT_CRATES[${crate}]}"
+        done | LC_ALL=C sort
+    )" || rc="${?}"
+
+    assert_eq "0" "${rc}" "sourcing ebuild to inspect GIT_CRATES succeeds"
+    if [[ -z "${out}" ]]; then
+        return 0
+    fi
+
+    assert_contains "${ebuild_raw}" '${CARGO_CRATE_URIS}' \
+        "ebuild with GIT_CRATES includes CARGO_CRATE_URIS in SRC_URI"
+
+    while IFS=$'\t' read -r crate spec; do
+        [[ -z "${crate}" ]] && continue
+        IFS=';' read -r uri commit _ <<< "${spec}"
+        uri="${uri%/}"
+        uri="${uri%.git}"
+        repo="${uri##*/}"
+        if [[ ! "${commit}" =~ ^[0-9a-f]{40}$ ]]; then
+            fail "invalid GIT_CRATES commit for ${crate}: ${commit}"
+        fi
+        dist_name="${repo}-${commit}.gh.tar.gz"
+        assert_contains "${manifest_content}" "DIST ${dist_name} " \
+            "Manifest contains DIST entry ${dist_name} for ${crate}"
+    done <<< "${out}"
+}
+
 test_rust_min_ver_before_inherit_cargo
 test_vaultwarden_dependencies_and_pkg_setup
 test_filesdir_entries_exist
 test_metadata_maintainer
+test_git_crates_manifest_coverage
 echo "All vaultwarden ebuild tests passed."
