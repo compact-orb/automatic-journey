@@ -19,7 +19,7 @@ KEYWORDS="-* ~amd64"
 BDEPEND="virtual/pkgconfig"
 DEPEND="
 	dev-cpp/abseil-cpp:=
-	dev-libs/libzip
+	dev-libs/libzip:=
 	dev-libs/openssl:=
 	dev-libs/protobuf:=
 	dev-qt/qtbase:6[concurrent,gui,widgets]
@@ -32,6 +32,7 @@ DEPEND="
 RDEPEND="
 	${DEPEND}
 "
+IDEPEND="dev-util/desktop-file-utils"
 
 src_configure() {
 	# Disable profile ThinLTO; linking static Qt/protobuf targets with
