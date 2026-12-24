@@ -57,7 +57,7 @@ test_rust_min_ver_before_inherit_cargo() {
 }
 
 test_vaultwarden_dependencies_and_pkg_setup() {
-    local out rc=0
+    local out bdepend rdepend rc=0
 
     out="$(
         set +euo pipefail
@@ -69,23 +69,59 @@ test_vaultwarden_dependencies_and_pkg_setup() {
         # shellcheck disable=SC1090
         source "${EBUILD}"
         printf 'EAPI=%s\n' "${EAPI-}"
-        printf 'BDEPEND=%s\n' "${BDEPEND-}"
-        printf 'RDEPEND=%s\n' "${RDEPEND-}"
+        printf 'BEGIN_BDEPEND\n%s\nEND_BDEPEND\n' "${BDEPEND-}"
+        printf 'BEGIN_RDEPEND\n%s\nEND_RDEPEND\n' "${RDEPEND-}"
         pkg_setup
     )" || rc="${?}"
 
+    bdepend="$(
+        sed --quiet '/^BEGIN_BDEPEND$/,/^END_BDEPEND$/p' <<< "${out}"
+    )"
+    rdepend="$(
+        sed --quiet '/^BEGIN_RDEPEND$/,/^END_RDEPEND$/p' <<< "${out}"
+    )"
+
     assert_eq "0" "${rc}" "sourcing ebuild and running pkg_setup succeeds"
     assert_contains "${out}" "EAPI=8" "vaultwarden ebuild uses EAPI=8"
-    assert_contains "${out}" "virtual/pkgconfig" \
+    assert_contains "${bdepend}" "acct-group/vaultwarden" \
+        "BDEPEND includes acct-group/vaultwarden"
+    assert_contains "${bdepend}" "acct-user/vaultwarden" \
+        "BDEPEND includes acct-user/vaultwarden"
+    assert_contains "${bdepend}" "virtual/pkgconfig" \
         "BDEPEND includes virtual/pkgconfig"
-    assert_contains "${out}" "acct-user/vaultwarden" \
+    assert_contains "${rdepend}" "acct-user/vaultwarden" \
         "RDEPEND includes acct-user/vaultwarden"
-    assert_contains "${out}" "acct-group/vaultwarden" \
+    assert_contains "${rdepend}" "acct-group/vaultwarden" \
         "RDEPEND includes acct-group/vaultwarden"
     assert_contains "${out}" "CHECK_REQS_PKG_SETUP" \
         "pkg_setup calls check-reqs_pkg_setup"
     assert_contains "${out}" "RUST_PKG_SETUP" \
         "pkg_setup calls rust_pkg_setup"
+}
+
+test_src_prepare_dies_when_db_conf_write_fails() {
+    local work out rc=0
+
+    work="$(mktemp --directory)"
+    out="$(
+        set +euo pipefail
+        export PN="vaultwarden" PV="${EBUILD_PV}" P="${EBUILD_P}"
+        export FILESDIR="${EBUILD_DIR}/files"
+        export T="${work}/missing"
+        inherit() { :; }
+        default() { :; }
+        use() { [[ "${1}" == "mysql" ]]; }
+        die() { printf 'DIE_CALLED\n'; exit 42; }
+        # shellcheck disable=SC1090
+        source "${EBUILD}"
+        src_prepare 2>&1
+    )" || rc="${?}"
+    rm --force --recursive "${work}"
+
+    assert_eq "42" "${rc}" \
+        "src_prepare aborts via die when writing db.conf fails"
+    assert_contains "${out}" "DIE_CALLED" \
+        "src_prepare invokes die when cat cannot write db.conf"
 }
 
 test_filesdir_entries_exist() {
@@ -179,6 +215,7 @@ test_git_crates_manifest_coverage() {
 
 test_rust_min_ver_before_inherit_cargo
 test_vaultwarden_dependencies_and_pkg_setup
+test_src_prepare_dies_when_db_conf_write_fails
 test_filesdir_entries_exist
 test_metadata_maintainer
 test_git_crates_manifest_coverage
