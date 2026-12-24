@@ -81,8 +81,10 @@ setup_vaultwarden_work() {
 
     printf '[workspace.package]\nrust-version = "1.99.0"\n' \
         > "${src_stage}/Cargo.toml"
-    tar --create --gzip --directory="${work}/src-stage" \
-        --file="${fixtures_dir}/2.0.0.tar.gz" "vaultwarden-2.0.0"
+    printf '[[package]]\nname = "vaultwarden"\nversion = "2.0.0"\n' \
+        > "${src_stage}/Cargo.lock"
+    tar --create --directory="${work}/src-stage" \
+        --file="${fixtures_dir}/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
     printf 'vaultwarden-crates-payload\n' \
         > "${fixtures_dir}/vaultwarden-2.0.0-crates.tar.xz"
     install_mock_git "${work}/bin" "${REAL_GIT}"
@@ -1088,6 +1090,329 @@ EOF
     fi
 }
 
+write_vaultwarden_git_crates_template() {
+    local ebuild="${1}"
+    local old_a="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    local old_b="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    local gh="https://github.com"
+    local m_dir="mimalloc-%commit%/contrib/rust"
+    local o_dir="openidconnect-rs-%commit%"
+
+    cat > "${ebuild}" << EOF
+EAPI=8
+RUST_MIN_VER="1.90.0"
+
+declare -A GIT_CRATES=(
+	[mimalloc]="${gh}/microsoft/mimalloc;${old_a};${m_dir}"
+	[mimalloc-sys]="${gh}/microsoft/mimalloc;${old_a};${m_dir}/sys"
+	[openidconnect]="${gh}/ramosbugs/openidconnect-rs;${old_b};${o_dir}"
+)
+
+inherit cargo
+EOF
+}
+
+test_vaultwarden_git_crates_update_and_dedup() {
+    local work="${TMP_DIR}/vw-git-crates-ok"
+    local pkg_dir="${work}/repo/app-admin/vaultwarden"
+    local src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    local new_a="1111111111111111111111111111111111111111"
+    local new_b="2222222222222222222222222222222222222222"
+    local gh="https://github.com"
+    local m_dir="mimalloc-%commit%/contrib/rust"
+    local o_dir="openidconnect-rs-%commit%"
+    local ebuild_content manifest_content curl_log_content
+    local mimalloc_fetches expected_line
+    local rc=0
+
+    setup_vaultwarden_work "${work}"
+    write_vaultwarden_git_crates_template \
+        "${pkg_dir}/vaultwarden-1.0.0.ebuild"
+    cat > "${src_stage}/Cargo.lock" << EOF
+[[package]]
+name = "mimalloc"
+version = "0.1.48"
+source = "git+${gh}/microsoft/mimalloc?rev=${new_a}#${new_a}"
+
+[[package]]
+name = "mimalloc-sys"
+version = "0.1.48"
+source = "git+${gh}/microsoft/mimalloc.git?branch=main#${new_a}"
+
+[[package]]
+name = "openidconnect"
+version = "4.0.0"
+source = "git+${gh}/ramosbugs/openidconnect-rs#${new_b}"
+
+[[package]]
+name = "serde"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+EOF
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
+    printf 'mimalloc-archive-payload\n' \
+        > "${work}/fixtures/${new_a}.tar.gz"
+    printf 'openidconnect-archive-payload\n' \
+        > "${work}/fixtures/${new_b}.tar.gz"
+
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    CURL_LOG="${work}/curl.log" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+        "${work}/repo/.scripts/update-vaultwarden.sh" "2.0.0" >/dev/null ||
+        rc="${?}"
+
+    assert_eq "0" "${rc}" "GIT_CRATES update succeeds"
+    ebuild_content="$(cat "${pkg_dir}/vaultwarden-2.0.0.ebuild")"
+    expected_line="[mimalloc]=\"${gh}/microsoft/mimalloc;${new_a};${m_dir}\""
+    assert_contains "${ebuild_content}" "${expected_line}" \
+        "mimalloc commit pin updated and basedir preserved"
+    expected_line="[mimalloc-sys]=\"${gh}/microsoft/mimalloc;${new_a}"
+    expected_line+=";${m_dir}/sys\""
+    assert_contains "${ebuild_content}" "${expected_line}" \
+        "mimalloc-sys commit pin updated and basedir preserved"
+    expected_line="[openidconnect]=\"${gh}/ramosbugs/openidconnect-rs"
+    expected_line+=";${new_b};${o_dir}\""
+    assert_contains "${ebuild_content}" "${expected_line}" \
+        "openidconnect commit pin updated and basedir preserved"
+
+    curl_log_content="$(cat "${work}/curl.log")"
+    mimalloc_fetches="$(
+        grep --count --fixed-strings \
+            "${gh}/microsoft/mimalloc/archive/${new_a}.tar.gz" \
+            <<< "${curl_log_content}"
+    )"
+    assert_eq "1" "${mimalloc_fetches}" \
+        "shared microsoft/mimalloc repo archive is downloaded once"
+
+    manifest_content="$(cat "${pkg_dir}/Manifest")"
+    assert_eq "4" \
+        "$(wc --lines < "${pkg_dir}/Manifest" | tr --delete ' ')" \
+        "Manifest contains 4 DIST entries"
+    assert_contains "${manifest_content}" \
+        "DIST mimalloc-${new_a}.gh.tar.gz " \
+        "Manifest includes deduplicated mimalloc distfile"
+    assert_contains "${manifest_content}" \
+        "DIST openidconnect-rs-${new_b}.gh.tar.gz " \
+        "Manifest includes openidconnect-rs distfile"
+    assert_eq \
+        "$(printf '%s\n' "${manifest_content}" | LC_ALL=C sort)" \
+        "${manifest_content}" \
+        "Manifest with git crates is LC_ALL=C sorted"
+    python3 "${SCRIPT_DIR}/check-manifests.py" "${work}/repo" >/dev/null
+}
+
+test_vaultwarden_git_crates_dropped() {
+    local work src_stage pkg_dir ebuild_content manifest_content
+    local new_a="3333333333333333333333333333333333333333"
+    local gh="https://github.com"
+    local rc=0
+
+    work="${TMP_DIR}/vw-git-crates-partial-drop"
+    pkg_dir="${work}/repo/app-admin/vaultwarden"
+    src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    setup_vaultwarden_work "${work}"
+    write_vaultwarden_git_crates_template \
+        "${pkg_dir}/vaultwarden-1.0.0.ebuild"
+    cat > "${src_stage}/Cargo.lock" << EOF
+[[package]]
+name = "mimalloc"
+version = "0.1.48"
+source = "git+${gh}/microsoft/mimalloc#${new_a}"
+
+[[package]]
+name = "mimalloc-sys"
+version = "0.1.48"
+source = "git+${gh}/microsoft/mimalloc#${new_a}"
+
+[[package]]
+name = "openidconnect"
+version = "4.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+EOF
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
+    printf 'mimalloc-payload\n' > "${work}/fixtures/${new_a}.tar.gz"
+
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+        "${work}/repo/.scripts/update-vaultwarden.sh" "2.0.0" >/dev/null ||
+        rc="${?}"
+
+    assert_eq "0" "${rc}" "partial GIT_CRATES drop succeeds"
+    ebuild_content="$(cat "${pkg_dir}/vaultwarden-2.0.0.ebuild")"
+    assert_not_contains "${ebuild_content}" "[openidconnect]=" \
+        "dropped openidconnect entry is removed from GIT_CRATES"
+    assert_contains "${ebuild_content}" "[mimalloc]=" \
+        "remaining mimalloc entry stays in GIT_CRATES"
+    manifest_content="$(cat "${pkg_dir}/Manifest")"
+    assert_not_contains "${manifest_content}" "openidconnect-rs-" \
+        "dropped crate distfile is omitted from Manifest"
+    assert_contains "${manifest_content}" \
+        "DIST mimalloc-${new_a}.gh.tar.gz " \
+        "remaining crate distfile is present in Manifest"
+    bash -n "${pkg_dir}/vaultwarden-2.0.0.ebuild"
+    python3 "${SCRIPT_DIR}/check-manifests.py" "${work}/repo" >/dev/null
+
+    work="${TMP_DIR}/vw-git-crates-all-dropped"
+    pkg_dir="${work}/repo/app-admin/vaultwarden"
+    src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    setup_vaultwarden_work "${work}"
+    write_vaultwarden_git_crates_template \
+        "${pkg_dir}/vaultwarden-1.0.0.ebuild"
+    cat > "${src_stage}/Cargo.lock" << 'EOF'
+[[package]]
+name = "vaultwarden"
+version = "2.0.0"
+EOF
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
+
+    rc=0
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+        "${work}/repo/.scripts/update-vaultwarden.sh" "2.0.0" >/dev/null ||
+        rc="${?}"
+
+    assert_eq "0" "${rc}" "dropping all GIT_CRATES succeeds"
+    ebuild_content="$(cat "${pkg_dir}/vaultwarden-2.0.0.ebuild")"
+    assert_not_contains "${ebuild_content}" "GIT_CRATES" \
+        "empty GIT_CRATES block is removed when all git crates drop"
+    assert_eq "2" \
+        "$(wc --lines < "${pkg_dir}/Manifest" | tr --delete ' ')" \
+        "Manifest has only src and deps when all git crates drop"
+    bash -n "${pkg_dir}/vaultwarden-2.0.0.ebuild"
+    python3 "${SCRIPT_DIR}/check-manifests.py" "${work}/repo" >/dev/null
+}
+
+test_vaultwarden_git_crates_failures_atomic() {
+    local work src_stage pkg_dir
+    local sha="4444444444444444444444444444444444444444"
+    local gh="https://github.com"
+
+    work="${TMP_DIR}/vw-unmapped-crate"
+    pkg_dir="${work}/repo/app-admin/vaultwarden"
+    src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    setup_vaultwarden_work "${work}"
+    write_vaultwarden_git_crates_template \
+        "${pkg_dir}/vaultwarden-1.0.0.ebuild"
+    cat > "${src_stage}/Cargo.lock" << EOF
+[[package]]
+name = "new-git-crate"
+version = "0.1.0"
+source = "git+${gh}/org/new-git-crate#${sha}"
+EOF
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
+    assert_vaultwarden_update_fails_atomic "${work}" \
+        "unmapped git crate with GIT_CRATES" \
+        "Error: Unmapped git crate in Cargo.lock: new-git-crate"
+
+    work="${TMP_DIR}/vw-unmapped-no-block"
+    src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    setup_vaultwarden_work "${work}"
+    cat > "${src_stage}/Cargo.lock" << EOF
+[[package]]
+name = "new-git-crate"
+version = "0.1.0"
+source = "git+${gh}/org/new-git-crate#${sha}"
+EOF
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
+    assert_vaultwarden_update_fails_atomic "${work}" \
+        "unmapped git crate without GIT_CRATES" \
+        "Error: Unmapped git crate in Cargo.lock: new-git-crate"
+
+    work="${TMP_DIR}/vw-repo-changed"
+    pkg_dir="${work}/repo/app-admin/vaultwarden"
+    src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    setup_vaultwarden_work "${work}"
+    write_vaultwarden_git_crates_template \
+        "${pkg_dir}/vaultwarden-1.0.0.ebuild"
+    cat > "${src_stage}/Cargo.lock" << EOF
+[[package]]
+name = "mimalloc"
+version = "0.1.48"
+source = "git+${gh}/other-org/mimalloc#${sha}"
+EOF
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
+    assert_vaultwarden_update_fails_atomic "${work}" \
+        "changed crate repo URL" \
+        "Error: GIT_CRATES repo URL changed for mimalloc:"
+
+    work="${TMP_DIR}/vw-non-github"
+    pkg_dir="${work}/repo/app-admin/vaultwarden"
+    src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    setup_vaultwarden_work "${work}"
+    write_vaultwarden_git_crates_template \
+        "${pkg_dir}/vaultwarden-1.0.0.ebuild"
+    cat > "${src_stage}/Cargo.lock" << EOF
+[[package]]
+name = "mimalloc"
+version = "0.1.48"
+source = "git+https://gitlab.com/microsoft/mimalloc#${sha}"
+EOF
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
+    assert_vaultwarden_update_fails_atomic "${work}" \
+        "non-GitHub git crate host" \
+        "Error: Unsupported non-GitHub git crate URL for mimalloc:"
+
+    work="${TMP_DIR}/vw-missing-lock"
+    src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    setup_vaultwarden_work "${work}"
+    rm --force "${src_stage}/Cargo.lock"
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
+    assert_vaultwarden_update_fails_atomic "${work}" \
+        "missing Cargo.lock" \
+        "Error: Failed to extract Cargo.lock from vaultwarden-2.0.0.tar.gz."
+
+    work="${TMP_DIR}/vw-crate-dl-fail"
+    pkg_dir="${work}/repo/app-admin/vaultwarden"
+    src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    setup_vaultwarden_work "${work}"
+    write_vaultwarden_git_crates_template \
+        "${pkg_dir}/vaultwarden-1.0.0.ebuild"
+    cat > "${src_stage}/Cargo.lock" << EOF
+[[package]]
+name = "mimalloc"
+version = "0.1.48"
+source = "git+${gh}/microsoft/mimalloc#${sha}"
+EOF
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+
+    local rc=0
+    CURL_FAIL_ON="${sha}.tar.gz" \
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+        "${work}/repo/.scripts/update-vaultwarden.sh" "2.0.0" \
+        >/dev/null 2>&1 || rc="${?}"
+    if (( rc == 0 )); then
+        fail "git crate download failure should exit non-zero"
+    fi
+    if [[ ! -f "${pkg_dir}/vaultwarden-1.0.0.ebuild" ]]; then
+        fail "git crate download failure removed old ebuild"
+    fi
+    if [[ -e "${pkg_dir}/vaultwarden-2.0.0.ebuild" ]]; then
+        fail "git crate download failure created new ebuild"
+    fi
+    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
+        fail "git crate download failure modified Manifest"
+    fi
+}
+
 test_scripts_help_flag
 test_windscribe_preserves_revision_ebuild
 test_windscribe_download_failure_atomic
@@ -1100,6 +1425,9 @@ test_vaultwarden_pr_branch_and_local_skip
 test_vaultwarden_single_quoted_rust_version
 test_vaultwarden_rust_version_and_template_failures_atomic
 test_vaultwarden_empty_tag_intersection
+test_vaultwarden_git_crates_update_and_dedup
+test_vaultwarden_git_crates_dropped
+test_vaultwarden_git_crates_failures_atomic
 test_pr_branch_skip_download_updaters
 test_pr_branch_orphaned_and_api_fail_download_updaters
 test_pr_branch_newer_version_and_manual_run

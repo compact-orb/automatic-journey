@@ -360,6 +360,77 @@ EOF
     assert_manifest_check_fails "${dup_root}" \
         "duplicate Manifest entry: DIST demo-1.0.tar.gz" \
         "duplicate Manifest entry fails"
+
+    local sha_a="1111111111111111111111111111111111111111"
+    local gh="https://github.com"
+
+    local gc_ok="${TMP_DIR}/mf-git-crates-ok"
+    mkdir --parents "${gc_ok}/app-misc/demo"
+    cat > "${gc_ok}/app-misc/demo/demo-1.0.ebuild" << EOF
+EAPI=8
+declare -A GIT_CRATES=(
+	[mimalloc]="${gh}/microsoft/mimalloc;${sha_a};mimalloc-%commit%/rs"
+	[mimalloc-sys]="${gh}/microsoft/mimalloc;${sha_a};mimalloc-%commit%/sys"
+)
+EOF
+    cat > "${gc_ok}/app-misc/demo/Manifest" << EOF
+DIST demo-1.0.tar.gz 100 BLAKE2B 0123abcd SHA512 4567ef89
+DIST mimalloc-${sha_a}.gh.tar.gz 200 BLAKE2B deadbeef SHA512 cafebabe
+EOF
+    output="$(python3 "${MANIFEST_CHECK}" "${gc_ok}")"
+    assert_contains "${output}" "Validated 1 Manifest files." \
+        "Manifest covering shared GIT_CRATES passes"
+
+    local gc_missing="${TMP_DIR}/mf-git-crates-missing"
+    mkdir --parents "${gc_missing}/app-misc/demo"
+    cp "${gc_ok}/app-misc/demo/demo-1.0.ebuild" \
+        "${gc_missing}/app-misc/demo/demo-1.0.ebuild"
+    printf 'DIST demo-1.0.tar.gz 100 BLAKE2B 0123abcd SHA512 4567ef89\n' \
+        > "${gc_missing}/app-misc/demo/Manifest"
+    assert_manifest_check_fails "${gc_missing}" \
+        "missing DIST entry mimalloc-${sha_a}.gh.tar.gz" \
+        "missing GIT_CRATES distfile fails"
+
+    local gc_bad_sha="${TMP_DIR}/mf-git-crates-bad-sha"
+    mkdir --parents "${gc_bad_sha}/app-misc/demo"
+    cat > "${gc_bad_sha}/app-misc/demo/demo-1.0.ebuild" << EOF
+EAPI=8
+declare -A GIT_CRATES=(
+	[mimalloc]="${gh}/microsoft/mimalloc;notasha;mimalloc-%commit%"
+)
+EOF
+    printf 'DIST demo-1.0.tar.gz 100 BLAKE2B 0123abcd SHA512 4567ef89\n' \
+        > "${gc_bad_sha}/app-misc/demo/Manifest"
+    assert_manifest_check_fails "${gc_bad_sha}" \
+        "invalid GIT_CRATES commit for mimalloc" \
+        "malformed GIT_CRATES commit SHA fails"
+
+    local gc_non_gh="${TMP_DIR}/mf-git-crates-non-gh"
+    mkdir --parents "${gc_non_gh}/app-misc/demo"
+    cat > "${gc_non_gh}/app-misc/demo/demo-1.0.ebuild" << EOF
+EAPI=8
+declare -A GIT_CRATES=(
+	[mimalloc]="https://gitlab.com/microsoft/mimalloc;${sha_a};dir"
+)
+EOF
+    printf 'DIST demo-1.0.tar.gz 100 BLAKE2B 0123abcd SHA512 4567ef89\n' \
+        > "${gc_non_gh}/app-misc/demo/Manifest"
+    assert_manifest_check_fails "${gc_non_gh}" \
+        "unsupported GIT_CRATES URL for mimalloc" \
+        "non-GitHub GIT_CRATES URL fails"
+
+    local gc_unterm="${TMP_DIR}/mf-git-crates-unterm"
+    mkdir --parents "${gc_unterm}/app-misc/demo"
+    cat > "${gc_unterm}/app-misc/demo/demo-1.0.ebuild" << EOF
+EAPI=8
+declare -A GIT_CRATES=(
+	[mimalloc]="${gh}/microsoft/mimalloc;${sha_a};dir"
+EOF
+    printf 'DIST demo-1.0.tar.gz 100 BLAKE2B 0123abcd SHA512 4567ef89\n' \
+        > "${gc_unterm}/app-misc/demo/Manifest"
+    assert_manifest_check_fails "${gc_unterm}" \
+        "unterminated GIT_CRATES declaration" \
+        "unterminated GIT_CRATES block fails"
 }
 
 test_find_yaml_python() {
