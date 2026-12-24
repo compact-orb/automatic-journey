@@ -888,6 +888,74 @@ test_vaultwarden_download_failure_atomic() {
     fi
 }
 
+test_vaultwarden_missing_rust_min_ver_atomic() {
+    local work="${TMP_DIR}/vw-missing-rust-ver"
+    local pkg_dir="${work}/repo/app-admin/vaultwarden"
+    local output
+    local rc=0
+
+    setup_vaultwarden_work "${work}"
+    printf 'EAPI=8\n# missing RUST_MIN_VER\n' \
+        > "${pkg_dir}/vaultwarden-1.0.0.ebuild"
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+
+    output="$(
+        CURL_FIXTURES_DIR="${work}/fixtures" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+            "${work}/repo/.scripts/update-vaultwarden.sh" "2.0.0" 2>&1
+    )" || rc="${?}"
+
+    if (( rc == 0 )); then
+        fail "update-vaultwarden.sh should fail when RUST_MIN_VER is missing"
+    fi
+    assert_contains "${output}" "Failed to update RUST_MIN_VER" \
+        "missing RUST_MIN_VER prints clear error"
+    if [[ ! -f "${pkg_dir}/vaultwarden-1.0.0.ebuild" ]]; then
+        fail "update-vaultwarden.sh removed old ebuild on sed failure"
+    fi
+    if [[ -e "${pkg_dir}/vaultwarden-2.0.0.ebuild" ]]; then
+        fail "update-vaultwarden.sh created new ebuild on sed failure"
+    fi
+    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
+        fail "update-vaultwarden.sh modified Manifest on sed failure"
+    fi
+}
+
+test_vaultwarden_cargo_extract_failure_atomic() {
+    local work="${TMP_DIR}/vw-cargo-extract-fail"
+    local pkg_dir="${work}/repo/app-admin/vaultwarden"
+    local rc=0
+
+    setup_vaultwarden_work "${work}"
+    rm --force "${work}/src-stage/vaultwarden-2.0.0/Cargo.toml"
+    printf 'placeholder\n' > "${work}/src-stage/vaultwarden-2.0.0/README.md"
+    tar --create --gzip --directory="${work}/src-stage" \
+        --file="${work}/fixtures/2.0.0.tar.gz" "vaultwarden-2.0.0"
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+        "${work}/repo/.scripts/update-vaultwarden.sh" "2.0.0" \
+        >/dev/null 2>&1 || rc="${?}"
+
+    if (( rc == 0 )); then
+        fail "update-vaultwarden.sh should fail when Cargo.toml extract fails"
+    fi
+    if [[ ! -f "${pkg_dir}/vaultwarden-1.0.0.ebuild" ]]; then
+        fail "update-vaultwarden.sh removed old ebuild on tar failure"
+    fi
+    if [[ -e "${pkg_dir}/vaultwarden-2.0.0.ebuild" ]]; then
+        fail "update-vaultwarden.sh created new ebuild on tar failure"
+    fi
+    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
+        fail "update-vaultwarden.sh modified Manifest on tar failure"
+    fi
+}
+
 test_vaultwarden_pr_branch_and_local_skip() {
     local work="${TMP_DIR}/vw-skip"
     local repo_dir="${work}/repo"
@@ -1005,7 +1073,7 @@ test_vaultwarden_rust_version_and_template_failures_atomic() {
         --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
     assert_vaultwarden_update_fails_atomic "${work}" "missing Cargo.toml"
 
-    work="${TMP_DIR}/vw-missing-rust-ver"
+    work="${TMP_DIR}/vw-missing-cargo-rust-ver"
     setup_vaultwarden_work "${work}"
     src_stage="${work}/src-stage/vaultwarden-2.0.0"
     printf '[workspace.package]\nname = "vaultwarden"\n' \
@@ -1084,6 +1152,8 @@ test_amneziawg_download_failure_atomic
 test_amneziawg_happy_path
 test_vaultwarden_happy_path_and_intersection
 test_vaultwarden_download_failure_atomic
+test_vaultwarden_missing_rust_min_ver_atomic
+test_vaultwarden_cargo_extract_failure_atomic
 test_vaultwarden_pr_branch_and_local_skip
 test_vaultwarden_single_quoted_rust_version
 test_vaultwarden_rust_version_and_template_failures_atomic

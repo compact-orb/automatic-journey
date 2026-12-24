@@ -168,7 +168,8 @@ sed --expression="s/^RUST_MIN_VER=\".*\"/RUST_MIN_VER=\"${rust_ver}\"/" \
     --in-place "${staged_ebuild}"
 if ! grep --fixed-strings --quiet "RUST_MIN_VER=\"${rust_ver}\"" \
     "${staged_ebuild}"; then
-    echo "Error: Failed to update RUST_MIN_VER in ${staged_ebuild}." >&2
+    echo "Error: Failed to update RUST_MIN_VER in" \
+        "$(basename "${staged_ebuild}")." >&2
     exit 1
 fi
 

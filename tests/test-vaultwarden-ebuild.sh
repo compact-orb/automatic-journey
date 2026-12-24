@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline unit tests for app-admin/vaultwarden ebuild and metadata.
+# Offline unit tests for app-admin/vaultwarden ebuild metadata and hooks.
 
 set -euo pipefail
 
@@ -20,30 +20,72 @@ EBUILD_VERSION="$(extract_version "${EBUILD_DIR}" "${EBUILD}")"
 EBUILD_PV="${EBUILD_VERSION%-r[0-9]*}"
 EBUILD_P="vaultwarden-${EBUILD_PV}"
 
-test_rust_min_ver_before_inherit() {
-    local out rust_min_ver rc=0
+test_rust_min_ver_before_inherit_cargo() {
+    local out rc=0
+    local at_inherit="" final_ver=""
 
     out="$(
         set +euo pipefail
         export PN="vaultwarden" PV="${EBUILD_PV}" P="${EBUILD_P}"
+        export FILESDIR="${EBUILD_DIR}/files"
+        at_inherit_cargo="NOT_CALLED"
         inherit() {
-            printf 'INHERIT_ARGS:%s\n' "$*"
-            printf 'RUST_MIN_VER_AT_INHERIT:%s\n' "${RUST_MIN_VER-}"
+            local eclass
+            for eclass in "$@"; do
+                if [[ "${eclass}" == "cargo" ]]; then
+                    at_inherit_cargo="${RUST_MIN_VER-UNSET}"
+                fi
+            done
         }
         # shellcheck disable=SC1090
         source "${EBUILD}"
+        printf 'AT_INHERIT=%s\n' "${at_inherit_cargo}"
+        printf 'FINAL=%s\n' "${RUST_MIN_VER-UNSET}"
     )" || rc="${?}"
 
     assert_eq "0" "${rc}" "sourcing vaultwarden ebuild succeeds"
-    assert_contains "${out}" "INHERIT_ARGS:" "inherit is called"
-    assert_contains "${out}" "cargo" "ebuild inherits cargo"
 
-    rust_min_ver="$(
-        sed --quiet 's/^RUST_MIN_VER_AT_INHERIT://p' <<< "${out}"
-    )"
-    if [[ ! "${rust_min_ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
-        fail "RUST_MIN_VER must be set before inherit (got: ${rust_min_ver})"
+    at_inherit="$(sed --quiet 's/^AT_INHERIT=//p' <<< "${out}")"
+    final_ver="$(sed --quiet 's/^FINAL=//p' <<< "${out}")"
+
+    if [[ ! "${at_inherit}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+        fail "RUST_MIN_VER not set to valid version at inherit cargo" \
+            "(got '${at_inherit}')"
     fi
+    assert_eq "${final_ver}" "${at_inherit}" \
+        "RUST_MIN_VER at inherit cargo matches final RUST_MIN_VER"
+}
+
+test_vaultwarden_dependencies_and_pkg_setup() {
+    local out rc=0
+
+    out="$(
+        set +euo pipefail
+        export PN="vaultwarden" PV="${EBUILD_PV}" P="${EBUILD_P}"
+        export FILESDIR="${EBUILD_DIR}/files"
+        inherit() { :; }
+        check-reqs_pkg_setup() { printf 'CHECK_REQS_PKG_SETUP\n'; }
+        rust_pkg_setup() { printf 'RUST_PKG_SETUP\n'; }
+        # shellcheck disable=SC1090
+        source "${EBUILD}"
+        printf 'EAPI=%s\n' "${EAPI-}"
+        printf 'BDEPEND=%s\n' "${BDEPEND-}"
+        printf 'RDEPEND=%s\n' "${RDEPEND-}"
+        pkg_setup
+    )" || rc="${?}"
+
+    assert_eq "0" "${rc}" "sourcing ebuild and running pkg_setup succeeds"
+    assert_contains "${out}" "EAPI=8" "vaultwarden ebuild uses EAPI=8"
+    assert_contains "${out}" "virtual/pkgconfig" \
+        "BDEPEND includes virtual/pkgconfig"
+    assert_contains "${out}" "acct-user/vaultwarden" \
+        "RDEPEND includes acct-user/vaultwarden"
+    assert_contains "${out}" "acct-group/vaultwarden" \
+        "RDEPEND includes acct-group/vaultwarden"
+    assert_contains "${out}" "CHECK_REQS_PKG_SETUP" \
+        "pkg_setup calls check-reqs_pkg_setup"
+    assert_contains "${out}" "RUST_PKG_SETUP" \
+        "pkg_setup calls rust_pkg_setup"
 }
 
 test_filesdir_entries_exist() {
@@ -89,7 +131,8 @@ test_metadata_maintainer() {
         "metadata.xml omits upstream Gentoo maintainer grobian@gentoo.org"
 }
 
-test_rust_min_ver_before_inherit
+test_rust_min_ver_before_inherit_cargo
+test_vaultwarden_dependencies_and_pkg_setup
 test_filesdir_entries_exist
 test_metadata_maintainer
 echo "All vaultwarden ebuild tests passed."
