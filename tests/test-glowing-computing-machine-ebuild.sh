@@ -408,6 +408,70 @@ EOF
         "src_test does not invoke raw python3"
 }
 
+run_src_install() {
+    local work="${1}"
+    local eprefix_val="${2}"
+
+    mkdir --parents "${work}/image${eprefix_val}/usr/lib/sysusers.d"
+    : > "${work}/image${eprefix_val}/usr/lib/sysusers.d/gcm-control.conf"
+
+    (
+        set +e
+        export PV="${EBUILD_PV}" P="${EBUILD_P}"
+        export PYTHON_DEPS=""
+        export EPREFIX="${eprefix_val}"
+        export D="${work}/image"
+        export ED="${D}${EPREFIX}"
+        inherit() { :; }
+        systemd_get_systemunitdir() {
+            printf '%s/usr/lib/systemd/system\n' "${EPREFIX}"
+        }
+        emake() {
+            printf '%s\n' "$@" > "${work}/emake.log"
+        }
+        dodoc() {
+            printf 'dodoc %s\n' "${*}" >> "${work}/calls.log"
+        }
+        die() { printf 'DIE:%s\n' "${*}" >&2; exit 42; }
+        # shellcheck disable=SC1090
+        source "${EBUILD}"
+        src_install
+    )
+}
+
+test_src_install_eprefix_systemd_unitdir() {
+    local work="${TMP_DIR}/src-install-eprefix"
+    local emake_args rc=0
+
+    run_src_install "${work}" "/opt/gentoo" || rc="${?}"
+    emake_args="$(cat "${work}/emake.log")"
+
+    assert_eq "0" "${rc}" "src_install exits 0 with non-empty EPREFIX"
+    assert_contains "${emake_args}" \
+        "SYSTEMD_UNITDIR=/opt/gentoo/usr/lib/systemd/system" \
+        "src_install passes single-prefixed SYSTEMD_UNITDIR"
+    assert_not_contains "${emake_args}" \
+        "SYSTEMD_UNITDIR=/opt/gentoo/opt/gentoo/" \
+        "src_install does not duplicate EPREFIX in SYSTEMD_UNITDIR"
+    if [[ -e "${work}/image/opt/gentoo/usr/lib/sysusers.d/gcm-control.conf" ]]
+    then
+        fail "src_install should remove gcm-control.conf from ED"
+    fi
+}
+
+test_src_install_empty_eprefix_systemd_unitdir() {
+    local work="${TMP_DIR}/src-install-no-eprefix"
+    local emake_args rc=0
+
+    run_src_install "${work}" "" || rc="${?}"
+    emake_args="$(cat "${work}/emake.log")"
+
+    assert_eq "0" "${rc}" "src_install exits 0 with empty EPREFIX"
+    assert_contains "${emake_args}" \
+        "SYSTEMD_UNITDIR=/usr/lib/systemd/system" \
+        "src_install passes standard SYSTEMD_UNITDIR when EPREFIX is empty"
+}
+
 test_postinst_reloads_succeed
 test_postinst_sysctl_failure_warns
 test_postinst_nmcli_failure_warns
@@ -420,4 +484,6 @@ test_python_any_r1_metadata_and_bdepend
 test_pkg_setup_use_test_enabled
 test_pkg_setup_use_test_disabled
 test_src_test_uses_epython
+test_src_install_eprefix_systemd_unitdir
+test_src_install_empty_eprefix_systemd_unitdir
 echo "All glowing-computing-machine ebuild tests passed."

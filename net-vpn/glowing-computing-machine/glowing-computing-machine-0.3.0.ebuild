@@ -81,7 +81,7 @@ src_install() {
 		PREFIX="${EPREFIX}/usr" \
 		SYSCONFDIR="${EPREFIX}/etc" \
 		SYSCTL_CONFDIR="${EPREFIX}/etc/sysctl.d" \
-		SYSTEMD_UNITDIR="${EPREFIX}$(systemd_get_systemunitdir)" \
+		SYSTEMD_UNITDIR="$(systemd_get_systemunitdir)" \
 		SYSUSERSDIR="${EPREFIX}/usr/lib/sysusers.d" \
 		install
 	# Account creation is handled by acct-user/gcm-control and

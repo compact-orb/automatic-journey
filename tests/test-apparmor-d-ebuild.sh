@@ -361,8 +361,108 @@ test_postinst_daemon_reload_failure_warns_only() {
         "failed systemctl daemon-reload does not abort pkg_postinst"
 }
 
+stage_install_tree() {
+    local work="${1}"
+
+    mkdir --parents \
+        "${work}/.build/apparmor.d/abstractions" \
+        "${work}/.build/apparmor.d/tunables" \
+        "${work}/.build/apparmor.d/groups" \
+        "${work}/.build/apparmor.d/mappings" \
+        "${work}/.build/apparmor.d/namespaces" \
+        "${work}/.build/apparmor.d/profiles-a" \
+        "${work}/.build/share/apparmor" \
+        "${work}/.build/systemd/system" \
+        "${work}/.build/systemd/user"
+
+    : > "${work}/.build/apparmor.d/abstractions/base"
+    : > "${work}/.build/apparmor.d/tunables/global"
+    : > "${work}/.build/apparmor.d/groups/dummy"
+    : > "${work}/.build/apparmor.d/mappings/dummy"
+    : > "${work}/.build/apparmor.d/namespaces/dummy"
+    : > "${work}/.build/apparmor.d/profiles-a/dummy"
+    : > "${work}/.build/share/apparmor/modes"
+    : > "${work}/.build/systemd/system/sshd.service"
+    : > "${work}/.build/systemd/user/gpg-agent.service"
+}
+
+run_src_install() {
+    local work="${1}"
+    local eprefix_val="${2}"
+
+    (
+        set +e
+        cd "${work}" || exit 1
+        export PV="${EBUILD_PV}" P="${EBUILD_P}"
+        export WORKDIR="${work}" FILESDIR="${work}/files"
+        export EGO_SUM_SRC_URI=""
+        export EPREFIX="${eprefix_val}"
+        inherit() { :; }
+        go-module_set_globals() { :; }
+        systemd_get_systemunitdir() {
+            printf '%s/usr/lib/systemd/system\n' "${EPREFIX}"
+        }
+        systemd_get_userunitdir() {
+            printf '%s/usr/lib/systemd/user\n' "${EPREFIX}"
+        }
+        insinto() { printf 'insinto %s\n' "${*}" >> "${work}/calls.log"; }
+        doins() { printf 'doins %s\n' "${*}" >> "${work}/calls.log"; }
+        newins() { printf 'newins %s\n' "${*}" >> "${work}/calls.log"; }
+        keepdir() { printf 'keepdir %s\n' "${*}" >> "${work}/calls.log"; }
+        use() { return 1; }
+        die() { printf 'DIE:%s\n' "${1}" >&2; exit 42; }
+        # shellcheck disable=SC1090
+        source "${EBUILD}"
+        src_install
+    )
+}
+
+test_src_install_eprefix_systemd_dropins() {
+    local work="${TMP_DIR}/install-eprefix"
+    local calls rc=0
+
+    stage_install_tree "${work}"
+    run_src_install "${work}" "/opt/gentoo" || rc="${?}"
+    calls="$(cat "${work}/calls.log")"
+
+    assert_eq "0" "${rc}" "src_install exits 0 with non-empty EPREFIX"
+    assert_contains "${calls}" \
+        "insinto /usr/lib/systemd/system/sshd.service.d" \
+        "src_install strips EPREFIX before system drop-in insinto"
+    assert_contains "${calls}" \
+        "newins .build/systemd/system/sshd.service apparmor.conf" \
+        "src_install installs system drop-in as apparmor.conf"
+    assert_contains "${calls}" \
+        "insinto /usr/lib/systemd/user/gpg-agent.service.d" \
+        "src_install strips EPREFIX before user drop-in insinto"
+    assert_contains "${calls}" \
+        "newins .build/systemd/user/gpg-agent.service apparmor.conf" \
+        "src_install installs user drop-in as apparmor.conf"
+    assert_not_contains "${calls}" "insinto /opt/gentoo/" \
+        "src_install never passes EPREFIX to insinto"
+}
+
+test_src_install_empty_eprefix_systemd_dropins() {
+    local work="${TMP_DIR}/install-no-eprefix"
+    local calls rc=0
+
+    stage_install_tree "${work}"
+    run_src_install "${work}" "" || rc="${?}"
+    calls="$(cat "${work}/calls.log")"
+
+    assert_eq "0" "${rc}" "src_install exits 0 with empty EPREFIX"
+    assert_contains "${calls}" \
+        "insinto /usr/lib/systemd/system/sshd.service.d" \
+        "src_install preserves system drop-in path when EPREFIX is empty"
+    assert_contains "${calls}" \
+        "insinto /usr/lib/systemd/user/gpg-agent.service.d" \
+        "src_install preserves user drop-in path when EPREFIX is empty"
+}
+
 test_src_prepare_passes
 test_src_prepare_fails_on_unmatched_ssh_profiles
+test_src_install_eprefix_systemd_dropins
+test_src_install_empty_eprefix_systemd_dropins
 test_postinst_fresh_install
 test_postinst_upgrade_success_active
 test_postinst_upgrade_success_inactive
