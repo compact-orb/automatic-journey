@@ -74,7 +74,7 @@ setup_vaultwarden_work() {
     mkdir --parents "${pkg_dir}" "${fixtures_dir}" "${src_stage}"
     install_mock_curl "${work}/bin"
 
-    printf 'EAPI=8\nRUST_MIN_VER="1.90.0"\n' \
+    printf 'EAPI=8\nRUST_MIN_VER="1.90.0"\ninherit cargo\n' \
         > "${pkg_dir}/vaultwarden-1.0.0.ebuild"
     printf 'DIST vaultwarden-1.0.0.tar.gz 10 BLAKE2B aa SHA512 bb\n' \
         > "${pkg_dir}/Manifest"
@@ -845,6 +845,21 @@ EOF
     ebuild_content="$(cat "${pkg_dir}/vaultwarden-2.0.0.ebuild")"
     assert_contains "${ebuild_content}" 'RUST_MIN_VER="1.99.0"' \
         "update-vaultwarden.sh updates RUST_MIN_VER from Cargo.toml"
+    local rust_at_inherit
+    rust_at_inherit="$(
+        (
+            set +euo pipefail
+            inherit() {
+                if [[ "${1:-}" == "cargo" ]]; then
+                    printf '%s\n' "${RUST_MIN_VER-}"
+                fi
+            }
+            # shellcheck disable=SC1091
+            source "${pkg_dir}/vaultwarden-2.0.0.ebuild"
+        )
+    )"
+    assert_eq "1.99.0" "${rust_at_inherit}" \
+        "update-vaultwarden.sh preserves RUST_MIN_VER before inherit cargo"
     manifest_content="$(cat "${pkg_dir}/Manifest")"
     assert_contains "${manifest_content}" \
         "DIST vaultwarden-2.0.0-deps.tar.xz " \
@@ -885,6 +900,74 @@ test_vaultwarden_download_failure_atomic() {
     fi
     if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
         fail "update-vaultwarden.sh modified Manifest on failure"
+    fi
+}
+
+test_vaultwarden_tar_failure_atomic() {
+    local work="${TMP_DIR}/vw-tar-fail"
+    local pkg_dir="${work}/repo/app-admin/vaultwarden"
+    local output=""
+    local rc=0
+
+    setup_vaultwarden_work "${work}"
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+    printf 'not-a-valid-tarball\n' > "${work}/fixtures/2.0.0.tar.gz"
+
+    output="$(
+        CURL_FIXTURES_DIR="${work}/fixtures" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+            "${work}/repo/.scripts/update-vaultwarden.sh" "2.0.0" 2>&1
+    )" || rc="${?}"
+
+    if (( rc == 0 )); then
+        fail "update-vaultwarden.sh should fail when tar extraction fails"
+    fi
+    assert_contains "${output}" "Error: Could not extract valid rust-version" \
+        "tar failure reports rust-version extraction error"
+    if [[ ! -f "${pkg_dir}/vaultwarden-1.0.0.ebuild" ]]; then
+        fail "update-vaultwarden.sh removed old ebuild on tar failure"
+    fi
+    if [[ -e "${pkg_dir}/vaultwarden-2.0.0.ebuild" ]]; then
+        fail "update-vaultwarden.sh created new ebuild on tar failure"
+    fi
+    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
+        fail "update-vaultwarden.sh modified Manifest on tar failure"
+    fi
+}
+
+test_vaultwarden_missing_rust_min_ver_atomic() {
+    local work="${TMP_DIR}/vw-missing-rust"
+    local pkg_dir="${work}/repo/app-admin/vaultwarden"
+    local output=""
+    local rc=0
+
+    setup_vaultwarden_work "${work}"
+    printf 'EAPI=8\ninherit cargo\n' > "${pkg_dir}/vaultwarden-1.0.0.ebuild"
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+
+    output="$(
+        CURL_FIXTURES_DIR="${work}/fixtures" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+            "${work}/repo/.scripts/update-vaultwarden.sh" "2.0.0" 2>&1
+    )" || rc="${?}"
+
+    if (( rc == 0 )); then
+        fail "update-vaultwarden.sh should fail when RUST_MIN_VER is missing"
+    fi
+    assert_contains "${output}" "Error: Failed to update RUST_MIN_VER" \
+        "missing RUST_MIN_VER reports update error"
+    if [[ ! -f "${pkg_dir}/vaultwarden-1.0.0.ebuild" ]]; then
+        fail "update-vaultwarden.sh removed old ebuild on missing RUST_MIN_VER"
+    fi
+    if [[ -e "${pkg_dir}/vaultwarden-2.0.0.ebuild" ]]; then
+        fail "update-vaultwarden.sh created new ebuild on missing RUST_MIN_VER"
+    fi
+    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
+        fail "update-vaultwarden.sh modified Manifest on missing RUST_MIN_VER"
     fi
 }
 
@@ -939,6 +1022,8 @@ test_amneziawg_download_failure_atomic
 test_amneziawg_happy_path
 test_vaultwarden_happy_path_and_intersection
 test_vaultwarden_download_failure_atomic
+test_vaultwarden_tar_failure_atomic
+test_vaultwarden_missing_rust_min_ver_atomic
 test_vaultwarden_pr_branch_and_local_skip
 test_pr_branch_skip_download_updaters
 test_pr_branch_orphaned_and_api_fail_download_updaters

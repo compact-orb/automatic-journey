@@ -207,6 +207,8 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
   - `tests/test-updaters.sh`: package updater scripts (`update-windscribe.sh`,
     `update-amneziawg-modules.sh`, `update-mcpelauncher.sh`,
     `update-nightcap.sh`, and `update-vaultwarden.sh`).
+  - `tests/test-vaultwarden-ebuild.sh`: `app-admin/vaultwarden` ebuild metadata
+    tests.
   - `tests/test-windscribe-bin-ebuild.sh`: `net-vpn/windscribe-bin` ebuild
     metadata tests.
   - `tests/test-workflow-scripts.sh`: `.scripts/reusable-package-update.sh` and
