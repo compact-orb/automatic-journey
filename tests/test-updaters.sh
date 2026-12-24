@@ -62,6 +62,32 @@ setup_amneziawg_work() {
     install_mock_git "${work}/bin" "${REAL_GIT}"
 }
 
+setup_vaultwarden_work() {
+    local work="${1}"
+    local repo_dir="${work}/repo"
+    local pkg_dir="${repo_dir}/app-admin/vaultwarden"
+    local fixtures_dir="${work}/fixtures"
+    local src_stage="${work}/src-stage/vaultwarden-2.0.0"
+
+    setup_mock_updater_repo "${SCRIPT_DIR}" "${repo_dir}" \
+        "update-vaultwarden.sh"
+    mkdir --parents "${pkg_dir}" "${fixtures_dir}" "${src_stage}"
+    install_mock_curl "${work}/bin"
+
+    printf 'EAPI=8\nRUST_MIN_VER="1.90.0"\n' \
+        > "${pkg_dir}/vaultwarden-1.0.0.ebuild"
+    printf 'DIST vaultwarden-1.0.0.tar.gz 10 BLAKE2B aa SHA512 bb\n' \
+        > "${pkg_dir}/Manifest"
+
+    printf '[workspace.package]\nrust-version = "1.99.0"\n' \
+        > "${src_stage}/Cargo.toml"
+    tar --create --gzip --directory="${work}/src-stage" \
+        --file="${fixtures_dir}/2.0.0.tar.gz" "vaultwarden-2.0.0"
+    printf 'vaultwarden-crates-payload\n' \
+        > "${fixtures_dir}/vaultwarden-2.0.0-crates.tar.xz"
+    install_mock_git "${work}/bin" "${REAL_GIT}"
+}
+
 test_scripts_help_flag() {
     local -a scripts=(
         "check-chrome-upstream.sh"
@@ -72,6 +98,7 @@ test_scripts_help_flag() {
         "update-chrome.sh"
         "update-mcpelauncher.sh"
         "update-nightcap.sh"
+        "update-vaultwarden.sh"
         "update-windscribe.sh"
     )
     local script
@@ -89,6 +116,7 @@ test_scripts_help_flag() {
         "update-amneziawg-modules.sh"
         "update-mcpelauncher.sh"
         "update-nightcap.sh"
+        "update-vaultwarden.sh"
         "update-windscribe.sh"
     )
     for script in "${env_updaters[@]}"; do
@@ -725,6 +753,7 @@ test_updater_validation_error_hints() {
     for script in \
         update-amneziawg-modules.sh \
         update-nightcap.sh \
+        update-vaultwarden.sh \
         update-windscribe.sh
     do
         rc=0
@@ -771,12 +800,146 @@ test_updater_validation_error_hints() {
         "update-mcpelauncher.sh empty version suggests explicit argument"
 }
 
+test_vaultwarden_happy_path_and_intersection() {
+    local work="${TMP_DIR}/vw-ok"
+    local pkg_dir="${work}/repo/app-admin/vaultwarden"
+    local bin_dir="${work}/bin"
+    local manifest_content
+    local ebuild_content
+    local rc=0
+
+    setup_vaultwarden_work "${work}"
+    cat << 'EOF' > "${bin_dir}/git"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "ls-remote" ]]; then
+    repo_url="${*: -1}"
+    if [[ "${repo_url}" == *"dani-garcia/vaultwarden"* ]]; then
+        printf '1111111111111111111111111111111111111111\trefs/tags/1.0.0\n'
+        printf '2222222222222222222222222222222222222222\trefs/tags/2.0.0\n'
+        printf '3333333333333333333333333333333333333333\trefs/tags/2.1.0\n'
+    elif [[ "${repo_url}" == *"gentoo-crate-dist/vaultwarden"* ]]; then
+        printf '1111111111111111111111111111111111111111\trefs/tags/1.0.0\n'
+        printf '2222222222222222222222222222222222222222\trefs/tags/2.0.0\n'
+    fi
+    exit 0
+fi
+exit 0
+EOF
+    chmod +x "${bin_dir}/git"
+
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    NET_CURL_RETRIES=0 \
+    NET_GIT_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+        "${work}/repo/.scripts/update-vaultwarden.sh" >/dev/null || rc="${?}"
+
+    assert_eq "0" "${rc}" "update-vaultwarden.sh intersects tags and updates"
+    if [[ -e "${pkg_dir}/vaultwarden-1.0.0.ebuild" ]]; then
+        fail "update-vaultwarden.sh did not remove old ebuild"
+    fi
+    if [[ ! -f "${pkg_dir}/vaultwarden-2.0.0.ebuild" ]]; then
+        fail "update-vaultwarden.sh did not create 2.0.0 ebuild"
+    fi
+    ebuild_content="$(cat "${pkg_dir}/vaultwarden-2.0.0.ebuild")"
+    assert_contains "${ebuild_content}" 'RUST_MIN_VER="1.99.0"' \
+        "update-vaultwarden.sh updates RUST_MIN_VER from Cargo.toml"
+    manifest_content="$(cat "${pkg_dir}/Manifest")"
+    assert_contains "${manifest_content}" \
+        "DIST vaultwarden-2.0.0-deps.tar.xz " \
+        "Manifest includes deps tarball entry"
+    assert_contains "${manifest_content}" \
+        "DIST vaultwarden-2.0.0.tar.gz " \
+        "Manifest includes source tarball entry"
+    assert_eq \
+        "$(printf '%s\n' "${manifest_content}" | LC_ALL=C sort)" \
+        "${manifest_content}" \
+        "Manifest entries are LC_ALL=C sorted"
+}
+
+test_vaultwarden_download_failure_atomic() {
+    local work="${TMP_DIR}/vw-fail"
+    local pkg_dir="${work}/repo/app-admin/vaultwarden"
+    local rc=0
+
+    setup_vaultwarden_work "${work}"
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+
+    CURL_FAIL_ON="vaultwarden-2.0.0-crates.tar.xz" \
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+        "${work}/repo/.scripts/update-vaultwarden.sh" "2.0.0" \
+        >/dev/null 2>&1 || rc="${?}"
+
+    if (( rc == 0 )); then
+        fail "update-vaultwarden.sh should fail when crates download fails"
+    fi
+    if [[ ! -f "${pkg_dir}/vaultwarden-1.0.0.ebuild" ]]; then
+        fail "update-vaultwarden.sh removed old ebuild on failure"
+    fi
+    if [[ -e "${pkg_dir}/vaultwarden-2.0.0.ebuild" ]]; then
+        fail "update-vaultwarden.sh created new ebuild on failure"
+    fi
+    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
+        fail "update-vaultwarden.sh modified Manifest on failure"
+    fi
+}
+
+test_vaultwarden_pr_branch_and_local_skip() {
+    local work="${TMP_DIR}/vw-skip"
+    local repo_dir="${work}/repo"
+    local pkg_dir="${repo_dir}/app-admin/vaultwarden"
+    local out
+
+    init_test_repo_with_origin "${repo_dir}" "${work}/origin.git"
+    setup_mock_updater_repo "${SCRIPT_DIR}" "${repo_dir}" \
+        "update-vaultwarden.sh"
+    mkdir --parents "${pkg_dir}" "${work}/bin"
+    printf 'EAPI=8\nRUST_MIN_VER="1.90.0"\n' \
+        > "${pkg_dir}/vaultwarden-1.0.0.ebuild"
+    printf 'DIST vaultwarden-1.0.0.tar.gz 10 BLAKE2B aa SHA512 bb\n' \
+        > "${pkg_dir}/Manifest"
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="initial" --quiet
+    git -C "${repo_dir}" push --quiet origin main
+
+    out="$(
+        "${repo_dir}/.scripts/update-vaultwarden.sh" "1.0.0"
+    )"
+    assert_contains "${out}" "already up to date (1.0.0)" \
+        "update-vaultwarden.sh skips matching local version"
+
+    push_pr_branch_ebuild "${repo_dir}" "auto-update/vaultwarden" \
+        "app-admin/vaultwarden" "vaultwarden-1.0.0.ebuild" \
+        "vaultwarden-2.0.0.ebuild"
+    install_mock_gh "${work}/bin"
+    out="$(
+        GITHUB_REPOSITORY="owner/repo" \
+        MOCK_GH_PR_OUT="44" \
+        PATH="${work}/bin:${PATH}" \
+        PR_BRANCH="auto-update/vaultwarden" \
+            "${repo_dir}/.scripts/update-vaultwarden.sh" "2.0.0"
+    )"
+    assert_contains "${out}" \
+        "already up to date on origin/auto-update/vaultwarden (2.0.0)" \
+        "update-vaultwarden.sh skips version on open PR branch"
+    if [[ ! -f "${pkg_dir}/vaultwarden-1.0.0.ebuild" ]]; then
+        fail "update-vaultwarden.sh modified overlay on PR branch skip"
+    fi
+}
+
 test_scripts_help_flag
 test_windscribe_preserves_revision_ebuild
 test_windscribe_download_failure_atomic
 test_windscribe_happy_path
 test_amneziawg_download_failure_atomic
 test_amneziawg_happy_path
+test_vaultwarden_happy_path_and_intersection
+test_vaultwarden_download_failure_atomic
+test_vaultwarden_pr_branch_and_local_skip
 test_pr_branch_skip_download_updaters
 test_pr_branch_orphaned_and_api_fail_download_updaters
 test_pr_branch_newer_version_and_manual_run

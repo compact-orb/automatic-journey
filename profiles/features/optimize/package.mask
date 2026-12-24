@@ -1,2 +1,4 @@
 # Mask ::guru amneziawg-modules so this overlay's ebuild is used
 net-vpn/amneziawg-modules::guru
+# Mask ::gentoo vaultwarden so this overlay's ebuild is used
+app-admin/vaultwarden::gentoo

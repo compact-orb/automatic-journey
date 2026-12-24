@@ -1,3 +1,4 @@
+app-admin/vaultwarden -web
 app-arch/7zip rar uasm
 app-containers/podman wrapper
 app-crypt/certbot certbot-nginx

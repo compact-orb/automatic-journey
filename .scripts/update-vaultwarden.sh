@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Update Vaultwarden ebuild and Manifest in Gentoo overlay.
+
+set -euo pipefail
+
+shopt -s nullglob
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+OVERLAY_DIR="${REPO_ROOT}/app-admin/vaultwarden"
+UPSTREAM_REPO="https://github.com/dani-garcia/vaultwarden"
+CRATES_REPO="https://github.com/gentoo-crate-dist/vaultwarden"
+
+# shellcheck source=.scripts/lib-net.sh
+source "${SCRIPT_DIR}/lib-net.sh"
+# shellcheck source=.scripts/ebuild-common.sh
+source "${SCRIPT_DIR}/ebuild-common.sh"
+# shellcheck source=.scripts/lib-pr-branch.sh
+source "${SCRIPT_DIR}/lib-pr-branch.sh"
+
+usage() {
+    cat << 'EOF'
+Usage: update-vaultwarden.sh [options] [tag_or_version]
+
+Update the Vaultwarden ebuild and Manifest in the overlay.
+
+Options:
+  --help, -h  Show this help message
+
+Arguments:
+  tag_or_version  Upstream tag or version (leading 'v' stripped; default:
+                  latest tag with crates)
+
+Environment:
+  GH_TOKEN           GitHub token for HTTPS Git fetch and gh CLI auth
+  GITHUB_REPOSITORY  Target owner/repo for PR checks (fallback: gh repo view)
+  GITHUB_SERVER_URL  GitHub server base URL (default: https://github.com)
+  PR_BRANCH          Open PR branch to check for already-updated ebuilds
+EOF
+}
+
+list_release_tags() {
+    local repo="${1}"
+    local refs_output
+
+    refs_output="$(net_git_ls_remote --refs --tags "${repo}.git")" || return
+    printf '%s\n' "${refs_output}" |
+        awk -F'refs/tags/' '
+            $2 ~ /^[0-9]+(\.[0-9]+)+$/ { print $2 }
+        ' |
+        LC_ALL=C sort --unique
+}
+
+latest_common_tag() {
+    local upstream_tags
+    local crates_tags
+
+    upstream_tags="$(list_release_tags "${UPSTREAM_REPO}")" || return
+    crates_tags="$(list_release_tags "${CRATES_REPO}")" || return
+
+    LC_ALL=C comm -12 <(printf '%s\n' "${upstream_tags}") \
+        <(printf '%s\n' "${crates_tags}") |
+        sort --version-sort |
+        tail --lines=1
+}
+
+extract_rust_min_ver() {
+    local tarball="${1}"
+    local ver="${2}"
+
+    tar --extract --gzip --file="${tarball}" --to-stdout \
+        "vaultwarden-${ver}/Cargo.toml" 2>/dev/null |
+        awk -F'"' '
+            /^[[:space:]]*rust-version[[:space:]]*=/ {
+                print $2
+                exit
+            }
+        ' || true
+}
+
+parse_updater_args usage "${@}"
+
+TARGET_TAG="${UPDATER_ARGS[0]:-}"
+
+if [[ -z "${TARGET_TAG}" ]]; then
+    echo "Checking upstream and gentoo-crate-dist for latest tag..."
+    TARGET_TAG="$(latest_common_tag)"
+fi
+
+TARGET_VER="${TARGET_TAG#v}"
+
+if [[ -z "${TARGET_VER}" ]]; then
+    printf 'Error: Could not determine version. ' >&2
+    printf 'Pass an explicit tag or version (e.g. 1.38.0).\n' >&2
+    exit 1
+fi
+
+if [[ ! "${TARGET_VER}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+    printf 'Error: Invalid version format: %s ' "${TARGET_VER}" >&2
+    printf '(expected N.N[.N...] or vN.N[.N...]; ' >&2
+    printf 'pass an explicit tag or version).\n' >&2
+    exit 1
+fi
+
+echo "Target version: ${TARGET_VER}"
+
+template_ebuild="$(find_template_ebuild "${OVERLAY_DIR}" \
+    "vaultwarden")" || exit 1
+
+TARGET_EBUILD="${OVERLAY_DIR}/vaultwarden-${TARGET_VER}.ebuild"
+if package_is_up_to_date "${REPO_ROOT}" "app-admin/vaultwarden" \
+    "vaultwarden" "${TARGET_VER}" "Vaultwarden"; then
+    exit 0
+fi
+
+tmp_dir="$(mktemp --directory)"
+trap 'rm --force --recursive "${tmp_dir}"' EXIT
+
+staged_ebuild="${tmp_dir}/vaultwarden-${TARGET_VER}.ebuild"
+staged_manifest="${tmp_dir}/Manifest"
+cp "${template_ebuild}" "${staged_ebuild}"
+
+src_dist="vaultwarden-${TARGET_VER}.tar.gz"
+src_url="${UPSTREAM_REPO}/archive/refs/tags/${TARGET_VER}.tar.gz"
+src_path="${tmp_dir}/${src_dist}"
+
+deps_dist="vaultwarden-${TARGET_VER}-deps.tar.xz"
+deps_url="${CRATES_REPO}/releases/download/${TARGET_VER}"
+deps_url+="/vaultwarden-${TARGET_VER}-crates.tar.xz"
+deps_path="${tmp_dir}/${deps_dist}"
+
+echo "Downloading ${src_dist} to compute checksums..."
+src_entry="$(dist_manifest_entry "${src_url}" "${src_path}" "${src_dist}")"
+
+echo "Downloading ${deps_dist} to compute checksums..."
+deps_entry="$(dist_manifest_entry "${deps_url}" "${deps_path}" "${deps_dist}")"
+rm --force -- "${deps_path}"
+
+printf '%s\n%s\n' "${src_entry}" "${deps_entry}" |
+    LC_ALL=C sort > "${staged_manifest}"
+
+rust_ver="$(extract_rust_min_ver "${src_path}" "${TARGET_VER}")"
+if [[ "${rust_ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+    echo "Setting RUST_MIN_VER=\"${rust_ver}\""
+    sed --in-place \
+        --expression="s/^RUST_MIN_VER=\".*\"/RUST_MIN_VER=\"${rust_ver}\"/" \
+        "${staged_ebuild}"
+fi
+
+commit_staged_ebuild "${OVERLAY_DIR}" "vaultwarden" \
+    "${staged_ebuild}" "${TARGET_EBUILD}" "${template_ebuild}" \
+    "${staged_manifest}"
+
+echo "Updated Vaultwarden ebuild and Manifest to ${TARGET_VER}."

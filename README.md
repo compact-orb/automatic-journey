@@ -132,7 +132,7 @@ For the full list of PlayStation 4 graphics patches and their origins, see
 
 ## Packages
 
-The overlay maintains 13 packages across 7 categories:
+The overlay maintains 14 packages across 8 categories:
 
 - **`acct-group`**:
   - `acct-group/gcm-control`: Group for `net-vpn/glowing-computing-machine`.
@@ -141,6 +141,8 @@ The overlay maintains 13 packages across 7 categories:
   - `acct-user/gcm-control`: User for `net-vpn/glowing-computing-machine`
     control server.
   - `acct-user/windscribe`: User for `net-vpn/windscribe-bin` helper service.
+- **`app-admin`**:
+  - `app-admin/vaultwarden`: Unofficial Bitwarden compatible password manager.
 - **`games-util`**:
   - `games-util/mcpelauncher`: Minecraft Bedrock Launcher for Linux.
   - `games-util/mcpelauncher-ui-qt`: Minecraft Bedrock Launcher for Linux (UI).
@@ -203,8 +205,8 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
   - `tests/test-sync-chrome.sh`: `.scripts/sync-chrome.sh`.
   - `tests/test-update-chrome.sh`: `.scripts/update-chrome.sh`.
   - `tests/test-updaters.sh`: package updater scripts (`update-windscribe.sh`,
-    `update-amneziawg-modules.sh`, `update-mcpelauncher.sh`, and
-    `update-nightcap.sh`).
+    `update-amneziawg-modules.sh`, `update-mcpelauncher.sh`,
+    `update-nightcap.sh`, and `update-vaultwarden.sh`).
   - `tests/test-windscribe-bin-ebuild.sh`: `net-vpn/windscribe-bin` ebuild
     metadata tests.
   - `tests/test-workflow-scripts.sh`: `.scripts/reusable-package-update.sh` and
@@ -213,8 +215,8 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
 
 ## Automated Update Workflows
 
-Five workflows under `.github/workflows/` run daily at `20:00 UTC` and support
-manual `workflow_dispatch`. All five delegate to `reusable-package-update.yml`,
+Six workflows under `.github/workflows/` run daily at `20:00 UTC` and support
+manual `workflow_dispatch`. All six delegate to `reusable-package-update.yml`,
 which splits execution into two jobs:
 
 - **`update`** (read-only permissions): Runs the updater script, checks for
@@ -247,6 +249,8 @@ Workflows:
   `reusable-package-update.yml`.
 - **`update-nightcap.yml`**: Updates `games-util/nightcap` via
   `.scripts/update-nightcap.sh` and `reusable-package-update.yml`.
+- **`update-vaultwarden.yml`**: Updates `app-admin/vaultwarden` via
+  `.scripts/update-vaultwarden.sh` and `reusable-package-update.yml`.
 - **`update-windscribe.yml`**: Updates `net-vpn/windscribe-bin` via
   `.scripts/update-windscribe.sh` and `reusable-package-update.yml`.
 

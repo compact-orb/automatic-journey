@@ -1,6 +1,7 @@
 app-admin/ansible ~amd64 ~arm64
 app-admin/ansible-core ~amd64 ~arm64
 app-admin/bitwarden-desktop-bin ~amd64
+app-admin/vaultwarden ~amd64 ~arm64
 app-crypt/certbot ~amd64 ~arm64
 app-editors/antigravity ~amd64 ~arm64
 app-editors/antigravity-ide ~amd64 ~arm64
