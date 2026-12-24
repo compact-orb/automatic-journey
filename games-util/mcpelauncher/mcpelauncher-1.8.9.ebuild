@@ -10,7 +10,7 @@ HOMEPAGE="https://github.com/minecraft-linux/mcpelauncher-manifest"
 EGIT_REPO_URI="https://github.com/minecraft-linux/mcpelauncher-manifest.git"
 # Upstream HEAD points to ng; git-r3 needs EGIT_BRANCH to fetch EGIT_COMMIT.
 EGIT_BRANCH="qt6"
-EGIT_COMMIT="d79e1368df09c1461e163ccaafa432c9c19a5f85"
+EGIT_COMMIT="f2c0c9428e1dd1f0ec2a0db930b555eb2970d579"
 SRC_URI="
 	https://github.com/nlohmann/json/releases/download/v3.7.3/include.zip
 		-> nlohmann-json-3.7.3.zip
