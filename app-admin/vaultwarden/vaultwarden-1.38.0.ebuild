@@ -42,7 +42,11 @@ RDEPEND="
 "
 
 DEPEND="${RDEPEND}"
-BDEPEND="virtual/pkgconfig"
+BDEPEND="
+	acct-group/vaultwarden
+	acct-user/vaultwarden
+	virtual/pkgconfig
+"
 
 QA_FLAGS_IGNORED="usr/bin/${PN}"
 QA_PRESTRIPPED="usr/bin/${PN}"
@@ -92,7 +96,7 @@ src_prepare() {
 		use postgres && DB_UNIT+=(
 				postgresql-{14..19}.service
 			)
-		cat <<-EOF > "${T}/${PN}-db.conf"
+		cat <<-EOF > "${T}/${PN}-db.conf" || die
 			[Unit]
 			After=${DB_UNIT[@]}
 			Wants=${DB_UNIT[@]}
