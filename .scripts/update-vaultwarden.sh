@@ -67,15 +67,20 @@ latest_common_tag() {
 extract_rust_min_ver() {
     local tarball="${1}"
     local ver="${2}"
+    local cargo_toml
 
-    tar --extract --gzip --file="${tarball}" --to-stdout \
-        "vaultwarden-${ver}/Cargo.toml" 2>/dev/null |
+    cargo_toml="$(
+        tar --extract --gzip --file="${tarball}" --to-stdout \
+            "vaultwarden-${ver}/Cargo.toml"
+    )" || return
+
+    printf '%s\n' "${cargo_toml}" |
         awk -F'"' '
             /^[[:space:]]*rust-version[[:space:]]*=/ {
                 print $2
                 exit
             }
-        ' || true
+        '
 }
 
 parse_updater_args usage "${@}"
@@ -145,6 +150,12 @@ if [[ "${rust_ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
     sed --in-place \
         --expression="s/^RUST_MIN_VER=\".*\"/RUST_MIN_VER=\"${rust_ver}\"/" \
         "${staged_ebuild}"
+    if ! grep --fixed-strings --quiet \
+        "RUST_MIN_VER=\"${rust_ver}\"" "${staged_ebuild}"; then
+        echo "Error: Failed to update RUST_MIN_VER in" \
+            "$(basename "${staged_ebuild}")." >&2
+        exit 1
+    fi
 fi
 
 commit_staged_ebuild "${OVERLAY_DIR}" "vaultwarden" \

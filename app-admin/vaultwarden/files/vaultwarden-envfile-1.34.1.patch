@@ -29,7 +29,7 @@ As upstream defaults create directories where binary is executed (/usr/bin/), th
  ## Temporary folder used for storing temporary file uploads
  ## Must be a local path.
 -# TMP_FOLDER=data/tmp
-+TMP_FOLDER=/tmp/vaultwarden
++TMP_FOLDER=/var/lib/vaultwarden/tmp
  
  ## HTML template overrides data folder
  ## Must be a local path.
