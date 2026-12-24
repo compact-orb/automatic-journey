@@ -23,7 +23,7 @@ CGO_LDFLAGS="${LDFLAGS}"
 
 # Profile-wide defaults: dist-kernel/dracut/Secure Boot/AppArmor, LTO/PGO/VA-API
 # optimizations, and -sysprof to avoid profiling runtime overhead/dependencies.
-USE="-sysprof apparmor dist-kernel dracut jemalloc jit ktls lto modules-sign mtp networkmanager orc pgo profile secureboot tpm vaapi zeroconf"
+USE="-sysprof apparmor dist-kernel dracut jemalloc jit ktls lto modules-sign mtp networkmanager orc pgo policykit profile secureboot tpm vaapi zeroconf"
 
 # Target hosts consume prebuilt binpkgs only, omit build-only deps, and keep
 # emerge output concise.
