@@ -132,14 +132,14 @@ src_install() {
 	for file in .build/systemd/system/*; do
 		[[ -f "${file}" ]] || continue
 		service="$(basename "${file}")"
-		insinto "${system_unit_dir}/${service}.d"
+		insinto "${system_unit_dir#"${EPREFIX}"}/${service}.d"
 		newins "${file}" apparmor.conf
 	done
 
 	for file in .build/systemd/user/*; do
 		[[ -f "${file}" ]] || continue
 		service="$(basename "${file}")"
-		insinto "${user_unit_dir}/${service}.d"
+		insinto "${user_unit_dir#"${EPREFIX}"}/${service}.d"
 		newins "${file}" apparmor.conf
 	done
 
