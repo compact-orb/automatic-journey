@@ -402,7 +402,7 @@ EOF
 
     assert_eq "0" "${rc}" "src_test exits 0 with EPYTHON stub"
     assert_contains "${calls}" \
-        "epython -m unittest tests/test_control_server.py -v" \
+        "epython -m unittest discover -s tests -p test_*.py -v" \
         "src_test invokes EPYTHON for unittest"
     assert_not_contains "${calls}" "raw-python3" \
         "src_test does not invoke raw python3"
