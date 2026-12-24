@@ -50,9 +50,9 @@ check_shell_scripts() {
 
 check_python_scripts() {
     shopt -s nullglob
-    local -a py_scripts=(.scripts/*.py)
+    local -a py_scripts=(.scripts/*.py tests/*.py)
     if (( ${#py_scripts[@]} == 0 )); then
-        echo "ERROR: No Python scripts found in .scripts/" >&2
+        echo "ERROR: No Python scripts found in .scripts/ or tests/" >&2
         exit 1
     fi
 
