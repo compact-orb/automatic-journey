@@ -10,7 +10,7 @@ HOMEPAGE="https://github.com/minecraft-linux/mcpelauncher-ui-manifest"
 EGIT_REPO_URI="https://github.com/minecraft-linux/mcpelauncher-ui-manifest.git"
 # Upstream HEAD points to ng; git-r3 needs EGIT_BRANCH to fetch EGIT_COMMIT.
 EGIT_BRANCH="qt6"
-EGIT_COMMIT="91a5436e42ceab23210393df91bd80c5d4fcba74"
+EGIT_COMMIT="7a9fddfb23883280f930cd195b4e652fc9c25419"
 
 LICENSE="MIT GPL-3"
 SLOT="0"
