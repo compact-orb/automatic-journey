@@ -45,8 +45,8 @@ test_rust_min_ver_before_inherit_cargo() {
 
     assert_eq "0" "${rc}" "sourcing vaultwarden ebuild succeeds"
 
-    at_inherit="$(sed -n 's/^AT_INHERIT=//p' <<< "${out}")"
-    final_ver="$(sed -n 's/^FINAL=//p' <<< "${out}")"
+    at_inherit="$(sed --quiet 's/^AT_INHERIT=//p' <<< "${out}")"
+    final_ver="$(sed --quiet 's/^FINAL=//p' <<< "${out}")"
 
     if [[ ! "${at_inherit}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
         fail "RUST_MIN_VER not set to valid version at inherit cargo" \
@@ -88,6 +88,51 @@ test_vaultwarden_dependencies_and_pkg_setup() {
         "pkg_setup calls rust_pkg_setup"
 }
 
+test_filesdir_entries_exist() {
+    local -a refs=()
+    local ref file
+
+    mapfile -t refs < <(
+        grep --extended-regexp --only-matching \
+            '\$\{FILESDIR\}(/"|"/|/)[^[:space:]"'"'"']+' "${EBUILD}"
+    )
+
+    if (( ${#refs[@]} == 0 )); then
+        fail "expected at least one FILESDIR reference in ${EBUILD}"
+    fi
+
+    for ref in "${refs[@]}"; do
+        file="${ref#\$\{FILESDIR\}}"
+        file="${file#\"}"
+        file="${file#/}"
+        file="${file#\"}"
+        if [[ ! -f "${EBUILD_DIR}/files/${file}" ]]; then
+            fail "missing FILESDIR file: ${EBUILD_DIR}/files/${file}"
+        fi
+    done
+}
+
+test_metadata_maintainer() {
+    local metadata_file="${EBUILD_DIR}/metadata.xml"
+    local content
+
+    if [[ ! -f "${metadata_file}" ]]; then
+        fail "missing metadata.xml at ${metadata_file}"
+    fi
+    content="$(cat "${metadata_file}")"
+
+    assert_contains "${content}" "<email>compact-orb@compact-orb.ovh</email>" \
+        "metadata.xml lists overlay maintainer email"
+    assert_contains "${content}" "<name>Compact Orb</name>" \
+        "metadata.xml lists overlay maintainer name"
+    assert_not_contains "${content}" "me@rahil.rocks" \
+        "metadata.xml omits upstream Gentoo maintainer me@rahil.rocks"
+    assert_not_contains "${content}" "grobian@gentoo.org" \
+        "metadata.xml omits upstream Gentoo maintainer grobian@gentoo.org"
+}
+
 test_rust_min_ver_before_inherit_cargo
 test_vaultwarden_dependencies_and_pkg_setup
+test_filesdir_entries_exist
+test_metadata_maintainer
 echo "All vaultwarden ebuild tests passed."

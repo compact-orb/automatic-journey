@@ -74,9 +74,18 @@ extract_rust_min_ver() {
             "vaultwarden-${ver}/Cargo.toml"
     )" || return
 
-    awk -F'"' '
+    awk '
         /^[[:space:]]*rust-version[[:space:]]*=/ {
-            print $2
+            line = $0
+            sub(/^[[:space:]]*rust-version[[:space:]]*=[[:space:]]*/, "", line)
+            quote = substr(line, 1, 1)
+            if (quote == "\"" || quote == "\047") {
+                rest = substr(line, 2)
+                idx = index(rest, quote)
+                if (idx > 0) {
+                    print substr(rest, 1, idx - 1)
+                }
+            }
             exit
         }
     ' <<< "${cargo_toml}"
@@ -143,22 +152,25 @@ rm --force -- "${deps_path}"
 printf '%s\n%s\n' "${src_entry}" "${deps_entry}" |
     LC_ALL=C sort > "${staged_manifest}"
 
-rust_ver=""
 if ! rust_ver="$(extract_rust_min_ver "${src_path}" "${TARGET_VER}")"; then
-    printf 'Error: Could not extract Cargo.toml from ' >&2
-    printf 'vaultwarden-%s.tar.gz.\n' "${TARGET_VER}" >&2
+    printf 'Error: Failed to extract rust-version from %s.\n' \
+        "${src_dist}" >&2
     exit 1
 fi
-if [[ "${rust_ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
-    echo "Setting RUST_MIN_VER=\"${rust_ver}\""
-    sed --expression="s/^RUST_MIN_VER=\".*\"/RUST_MIN_VER=\"${rust_ver}\"/" \
-        --in-place "${staged_ebuild}"
-    if ! grep --fixed-strings --line-regexp --quiet \
-        "RUST_MIN_VER=\"${rust_ver}\"" "${staged_ebuild}"; then
-        printf 'Error: Failed to update RUST_MIN_VER in %s.\n' \
-            "vaultwarden-${TARGET_VER}.ebuild" >&2
-        exit 1
-    fi
+if [[ -z "${rust_ver}" || ! "${rust_ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+    printf 'Error: Invalid or missing rust-version in %s: %q\n' \
+        "${src_dist}" "${rust_ver}" >&2
+    exit 1
+fi
+
+echo "Setting RUST_MIN_VER=\"${rust_ver}\""
+sed --expression="s/^RUST_MIN_VER=\".*\"/RUST_MIN_VER=\"${rust_ver}\"/" \
+    --in-place "${staged_ebuild}"
+if ! grep --fixed-strings --line-regexp --quiet \
+    "RUST_MIN_VER=\"${rust_ver}\"" "${staged_ebuild}"; then
+    echo "Error: Failed to update RUST_MIN_VER in" \
+        "$(basename "${staged_ebuild}")." >&2
+    exit 1
 fi
 
 commit_staged_ebuild "${OVERLAY_DIR}" "vaultwarden" \
