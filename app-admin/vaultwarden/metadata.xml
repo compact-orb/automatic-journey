@@ -1,13 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
 <pkgmetadata>
-  <maintainer type="person" proxied="yes">
-    <email>me@rahil.rocks</email>
-    <name>Rahil Bhimjiani</name>
-  </maintainer>
-  <maintainer type="person" proxied="maintainer-and-proxy">
-    <email>grobian@gentoo.org</email>
-    <name>Fabian Groffen</name>
+  <maintainer type="person">
+    <email>compact-orb@compact-orb.ovh</email>
+    <name>Compact Orb</name>
   </maintainer>
   <use>
     <flag name="cli">

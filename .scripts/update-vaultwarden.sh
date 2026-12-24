@@ -67,15 +67,28 @@ latest_common_tag() {
 extract_rust_min_ver() {
     local tarball="${1}"
     local ver="${2}"
+    local cargo_toml
 
-    tar --extract --gzip --file="${tarball}" --to-stdout \
-        "vaultwarden-${ver}/Cargo.toml" 2>/dev/null |
-        awk -F'"' '
-            /^[[:space:]]*rust-version[[:space:]]*=/ {
-                print $2
-                exit
+    cargo_toml="$(
+        tar --extract --file="${tarball}" --gzip --to-stdout \
+            "vaultwarden-${ver}/Cargo.toml"
+    )" || return
+
+    awk '
+        /^[[:space:]]*rust-version[[:space:]]*=/ {
+            line = $0
+            sub(/^[[:space:]]*rust-version[[:space:]]*=[[:space:]]*/, "", line)
+            quote = substr(line, 1, 1)
+            if (quote == "\"" || quote == "\047") {
+                rest = substr(line, 2)
+                idx = index(rest, quote)
+                if (idx > 0) {
+                    print substr(rest, 1, idx - 1)
+                }
             }
-        ' || true
+            exit
+        }
+    ' <<< "${cargo_toml}"
 }
 
 parse_updater_args usage "${@}"
@@ -139,12 +152,24 @@ rm --force -- "${deps_path}"
 printf '%s\n%s\n' "${src_entry}" "${deps_entry}" |
     LC_ALL=C sort > "${staged_manifest}"
 
-rust_ver="$(extract_rust_min_ver "${src_path}" "${TARGET_VER}")"
-if [[ "${rust_ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
-    echo "Setting RUST_MIN_VER=\"${rust_ver}\""
-    sed --in-place \
-        --expression="s/^RUST_MIN_VER=\".*\"/RUST_MIN_VER=\"${rust_ver}\"/" \
-        "${staged_ebuild}"
+if ! rust_ver="$(extract_rust_min_ver "${src_path}" "${TARGET_VER}")"; then
+    printf 'Error: Failed to extract rust-version from %s.\n' \
+        "${src_dist}" >&2
+    exit 1
+fi
+if [[ -z "${rust_ver}" || ! "${rust_ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+    printf 'Error: Invalid or missing rust-version in %s: %q\n' \
+        "${src_dist}" "${rust_ver}" >&2
+    exit 1
+fi
+
+echo "Setting RUST_MIN_VER=\"${rust_ver}\""
+sed --expression="s/^RUST_MIN_VER=\".*\"/RUST_MIN_VER=\"${rust_ver}\"/" \
+    --in-place "${staged_ebuild}"
+if ! grep --fixed-strings --quiet "RUST_MIN_VER=\"${rust_ver}\"" \
+    "${staged_ebuild}"; then
+    echo "Error: Failed to update RUST_MIN_VER in ${staged_ebuild}." >&2
+    exit 1
 fi
 
 commit_staged_ebuild "${OVERLAY_DIR}" "vaultwarden" \

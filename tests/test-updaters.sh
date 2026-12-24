@@ -931,6 +931,151 @@ test_vaultwarden_pr_branch_and_local_skip() {
     fi
 }
 
+assert_vaultwarden_update_fails_atomic() {
+    local work="${1}"
+    local label="${2}"
+    local pkg_dir="${work}/repo/app-admin/vaultwarden"
+    local output
+    local rc=0
+
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+    output="$(
+        CURL_FIXTURES_DIR="${work}/fixtures" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+            "${work}/repo/.scripts/update-vaultwarden.sh" "2.0.0" 2>&1
+    )" || rc="${?}"
+
+    if (( rc == 0 )); then
+        fail "${label}: expected non-zero exit"
+    fi
+    if [[ ! -f "${pkg_dir}/vaultwarden-1.0.0.ebuild" ]]; then
+        fail "${label}: removed old ebuild on failure"
+    fi
+    if [[ -e "${pkg_dir}/vaultwarden-2.0.0.ebuild" ]]; then
+        fail "${label}: created new ebuild on failure"
+    fi
+    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
+        fail "${label}: modified Manifest on failure"
+    fi
+    assert_contains "${output}" "Error:" "${label}: prints error to stderr"
+}
+
+test_vaultwarden_single_quoted_rust_version() {
+    local work="${TMP_DIR}/vw-single-quote"
+    local pkg_dir="${work}/repo/app-admin/vaultwarden"
+    local src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    local ebuild_content
+    local rc=0
+
+    setup_vaultwarden_work "${work}"
+    printf "[workspace.package]\n  rust-version = '1.99.1'  # MSRV\n" \
+        > "${src_stage}/Cargo.toml"
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
+
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+        "${work}/repo/.scripts/update-vaultwarden.sh" "2.0.0" >/dev/null ||
+        rc="${?}"
+
+    assert_eq "0" "${rc}" "single-quoted rust-version updates successfully"
+    ebuild_content="$(cat "${pkg_dir}/vaultwarden-2.0.0.ebuild")"
+    assert_contains "${ebuild_content}" 'RUST_MIN_VER="1.99.1"' \
+        "single-quoted rust-version sets RUST_MIN_VER"
+}
+
+test_vaultwarden_rust_version_and_template_failures_atomic() {
+    local work src_stage
+
+    work="${TMP_DIR}/vw-corrupt-tar"
+    setup_vaultwarden_work "${work}"
+    printf 'not a valid gzip archive\n' > "${work}/fixtures/2.0.0.tar.gz"
+    assert_vaultwarden_update_fails_atomic "${work}" "corrupt tarball"
+
+    work="${TMP_DIR}/vw-missing-cargo"
+    setup_vaultwarden_work "${work}"
+    src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    rm --force "${src_stage}/Cargo.toml"
+    printf 'readme\n' > "${src_stage}/README.md"
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
+    assert_vaultwarden_update_fails_atomic "${work}" "missing Cargo.toml"
+
+    work="${TMP_DIR}/vw-missing-rust-ver"
+    setup_vaultwarden_work "${work}"
+    src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    printf '[workspace.package]\nname = "vaultwarden"\n' \
+        > "${src_stage}/Cargo.toml"
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
+    assert_vaultwarden_update_fails_atomic "${work}" "missing rust-version"
+
+    work="${TMP_DIR}/vw-bad-rust-ver"
+    setup_vaultwarden_work "${work}"
+    src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    printf '[workspace.package]\nrust-version = "nightly"\n' \
+        > "${src_stage}/Cargo.toml"
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
+    assert_vaultwarden_update_fails_atomic "${work}" "malformed rust-version"
+
+    work="${TMP_DIR}/vw-missing-rust-min-var"
+    setup_vaultwarden_work "${work}"
+    printf 'EAPI=8\n# missing RUST_MIN_VER\n' \
+        > "${work}/repo/app-admin/vaultwarden/vaultwarden-1.0.0.ebuild"
+    assert_vaultwarden_update_fails_atomic "${work}" \
+        "template missing RUST_MIN_VER"
+}
+
+test_vaultwarden_empty_tag_intersection() {
+    local work="${TMP_DIR}/vw-empty-intersect"
+    local pkg_dir="${work}/repo/app-admin/vaultwarden"
+    local bin_dir="${work}/bin"
+    local output
+    local rc=0
+
+    setup_vaultwarden_work "${work}"
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+    cat << 'EOF' > "${bin_dir}/git"
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "ls-remote" ]]; then
+    repo_url="${*: -1}"
+    if [[ "${repo_url}" == *"dani-garcia/vaultwarden"* ]]; then
+        printf '1111111111111111111111111111111111111111\trefs/tags/2.0.0\n'
+    elif [[ "${repo_url}" == *"gentoo-crate-dist/vaultwarden"* ]]; then
+        printf '2222222222222222222222222222222222222222\trefs/tags/1.5.0\n'
+    fi
+    exit 0
+fi
+exit 0
+EOF
+    chmod +x "${bin_dir}/git"
+
+    output="$(
+        CURL_FIXTURES_DIR="${work}/fixtures" \
+        NET_CURL_RETRIES=0 \
+        NET_GIT_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+            "${work}/repo/.scripts/update-vaultwarden.sh" 2>&1
+    )" || rc="${?}"
+
+    assert_eq "1" "${rc}" "empty tag intersection exits 1"
+    assert_contains "${output}" "Error: Could not determine version." \
+        "empty tag intersection reports version determination error"
+    if [[ ! -f "${pkg_dir}/vaultwarden-1.0.0.ebuild" ]]; then
+        fail "empty tag intersection removed existing ebuild"
+    fi
+    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
+        fail "empty tag intersection modified Manifest"
+    fi
+}
+
 test_scripts_help_flag
 test_windscribe_preserves_revision_ebuild
 test_windscribe_download_failure_atomic
@@ -940,6 +1085,9 @@ test_amneziawg_happy_path
 test_vaultwarden_happy_path_and_intersection
 test_vaultwarden_download_failure_atomic
 test_vaultwarden_pr_branch_and_local_skip
+test_vaultwarden_single_quoted_rust_version
+test_vaultwarden_rust_version_and_template_failures_atomic
+test_vaultwarden_empty_tag_intersection
 test_pr_branch_skip_download_updaters
 test_pr_branch_orphaned_and_api_fail_download_updaters
 test_pr_branch_newer_version_and_manual_run
