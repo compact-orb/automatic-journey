@@ -29,6 +29,7 @@ setup_mock_updater_repo() {
     cp "${script_dir}/lib-net.sh" \
         "${script_dir}/ebuild-common.sh" \
         "${script_dir}/lib-pr-branch.sh" \
+        "${script_dir}/git_crates.py" \
         "${script_dir}/select-latest-ebuild.py" \
         "${dest}/.scripts/"
 

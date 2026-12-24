@@ -1413,7 +1413,13 @@ EOF
     fi
 }
 
+test_git_crates_unit_tests() {
+    PYTHONDONTWRITEBYTECODE=1 \
+        python3 -m unittest "${TESTS_DIR}/test_git_crates.py"
+}
+
 test_scripts_help_flag
+test_git_crates_unit_tests
 test_windscribe_preserves_revision_ebuild
 test_windscribe_download_failure_atomic
 test_windscribe_happy_path
