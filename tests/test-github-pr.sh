@@ -1494,6 +1494,158 @@ EOF
         "extreme PR body includes truncation notice"
 }
 
+test_github_pr_source_guard() {
+    local sub_tmp="${TMP_DIR}/github-pr-source-tmp"
+    local caller_dir="${TMP_DIR}/github-pr-caller-cwd"
+    local guard_out
+
+    mkdir --parents "${sub_tmp}" "${caller_dir}"
+
+    guard_out="$(
+        TMPDIR="${sub_tmp}" bash -c '
+            cd "'"${caller_dir}"'"
+            SCRIPT_DIR="/caller/scripts"
+            REPO_ROOT="/caller/repo"
+            source "'"${SCRIPT_DIR}/github-pr.sh"'"
+            printf "e=%s|nullglob=%s|trap=%s|sd=%s|rr=%s|pwd=%s\n" \
+                "$([[ $- == *e* ]] && echo on || echo off)" \
+                "$(shopt -q nullglob && echo on || echo off)" \
+                "$(trap -p EXIT)" \
+                "${SCRIPT_DIR}" \
+                "${REPO_ROOT}" \
+                "${PWD}"
+        '
+    )"
+    local expected="e=off|nullglob=off|trap="
+    expected+="|sd=/caller/scripts|rr=/caller/repo|pwd=${caller_dir}"
+    assert_eq "${expected}" "${guard_out}" \
+        "sourcing github-pr.sh leaves options, trap, vars, and cwd intact"
+    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
+        "sourcing github-pr.sh creates no temporary files"
+
+    guard_out="$(
+        bash -c '
+            set -euo pipefail
+            net_retry() { printf "stub-net-retry\n"; }
+            pr_branch_fetch() { printf "stub-pr-fetch\n"; }
+            source "'"${SCRIPT_DIR}/github-pr.sh"'"
+            net_retry
+            pr_branch_fetch
+        '
+    )"
+    assert_eq "$(printf 'stub-net-retry\nstub-pr-fetch')" "${guard_out}" \
+        "sourcing github-pr.sh preserves pre-defined library stubs"
+}
+
+test_github_pr_helpers_direct() {
+    local work="${TMP_DIR}/github-pr-direct"
+    local pkg_dir="${work}/app-misc/demo"
+    local out_file="${work}/pr-body.md"
+    local out
+    local rc=0
+
+    mkdir --parents "${pkg_dir}"
+
+    # 1. Direct unit tests for is_pr_permission_error
+    (
+        # shellcheck source=.scripts/github-pr.sh
+        source "${SCRIPT_DIR}/github-pr.sh"
+        local perm_msg="GitHub Actions is not permitted to create or approve"
+        perm_msg+=" pull requests"
+        local msg
+        for msg in \
+            "${perm_msg}" \
+            "GraphQL: HTTP 403 Forbidden" \
+            "Resource not accessible by integration"; do
+            if ! is_pr_permission_error "${msg}"; then
+                exit 1
+            fi
+        done
+        for msg in \
+            "HTTP 502 Bad Gateway" \
+            "network timeout" \
+            ""; do
+            if is_pr_permission_error "${msg}"; then
+                exit 2
+            fi
+        done
+    ) || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "is_pr_permission_error classifies permission vs transient errors"
+
+    # 2. Direct unit tests for build_pr_body (inline Manifest + EGIT_COMMIT)
+    printf 'DIST demo-1.0.tar.gz 100 BLAKE2B abcd SHA512 1234\n' \
+        > "${pkg_dir}/Manifest"
+    cat > "${pkg_dir}/demo-1.0.ebuild" << 'EOF'
+EAPI=8
+EGIT_REPO_URI="https://github.com/example/demo.git"
+EGIT_COMMIT="0123456789abcdef0123456789abcdef01234567"
+EOF
+    out="$(
+        # shellcheck source=.scripts/github-pr.sh
+        source "${SCRIPT_DIR}/github-pr.sh"
+        git() {
+            printf 'M\t%s/Manifest\nA\t%s/demo-1.0.ebuild\n' \
+                "${pkg_dir}" "${pkg_dir}"
+        }
+        build_pr_body "${pkg_dir}" "main" "baseoid" "treeoid"
+    )"
+    assert_contains "${out}" "### Changed Files" \
+        "build_pr_body renders Changed Files section"
+    assert_contains "${out}" "### Manifest Checksums" \
+        "build_pr_body renders Manifest Checksums section"
+    assert_contains "${out}" "DIST demo-1.0.tar.gz 100" \
+        "build_pr_body inlines small Manifest"
+    assert_contains "${out}" "### Pinned Upstream Commit" \
+        "build_pr_body renders Pinned Upstream Commit section"
+    assert_contains "${out}" "https://github.com/example/demo.git" \
+        "build_pr_body includes EGIT_REPO_URI"
+    assert_contains "${out}" "0123456789abcdef0123456789abcdef01234567" \
+        "build_pr_body includes EGIT_COMMIT"
+    assert_contains "${out}" "pinned commit, and checksums before merging" \
+        "build_pr_body renders combined review footer"
+
+    # 3. Direct unit test for build_pr_body oversized Manifest summary
+    printf 'DIST demo-1.0.tar.gz 100 BLAKE2B abcd SHA512 1234\n' \
+        > "${pkg_dir}/Manifest"
+    printf 'DIST demo-2.0.tar.gz 200 BLAKE2B ef01 SHA512 5678\n' \
+        >> "${pkg_dir}/Manifest"
+    out="$(
+        # shellcheck source=.scripts/github-pr.sh
+        source "${SCRIPT_DIR}/github-pr.sh"
+        git() { printf 'M\t%s/Manifest\n' "${pkg_dir}"; }
+        MANIFEST_INLINE_MAX_LINES=1 \
+            build_pr_body "${pkg_dir}" "main" "baseoid" "treeoid"
+    )"
+    assert_contains "${out}" "Manifest has 2 entries" \
+        "build_pr_body summarizes oversized Manifest entry count"
+    assert_contains "${out}" "exceeding the inline PR body limit." \
+        "build_pr_body explains Manifest inline limit"
+
+    # 4. Direct unit tests for write_pr_body (normal and truncated)
+    (
+        # shellcheck source=.scripts/github-pr.sh
+        source "${SCRIPT_DIR}/github-pr.sh"
+        build_pr_body() { printf 'short pr body'; }
+        write_pr_body "${out_file}"
+    )
+    assert_eq "short pr body" "$(cat "${out_file}")" \
+        "write_pr_body writes short body verbatim"
+
+    (
+        # shellcheck source=.scripts/github-pr.sh
+        source "${SCRIPT_DIR}/github-pr.sh"
+        build_pr_body() { printf '%0.sx' {1..200}; }
+        PR_BODY_MAX_CHARS=120 write_pr_body "${out_file}"
+    )
+    out="$(cat "${out_file}")"
+    if (( ${#out} > 120 )); then
+        fail "write_pr_body truncated length (${#out}) exceeded 120"
+    fi
+    assert_contains "${out}" "truncated to fit GitHub PR body limit" \
+        "write_pr_body appends truncation notice when over limit"
+}
+
 test_github_pr_option_validation
 test_github_pr_protected_branches
 test_github_pr_clean_tree_noop
@@ -1519,4 +1671,6 @@ test_github_pr_permission_error_fail_fast
 test_github_pr_transient_errors_exhaust_retries
 test_github_pr_diff_failure_aborts
 test_github_pr_body_size_limits
+test_github_pr_source_guard
+test_github_pr_helpers_direct
 echo "All github-pr tests passed."

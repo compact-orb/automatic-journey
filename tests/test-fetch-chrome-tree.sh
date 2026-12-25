@@ -554,6 +554,136 @@ test_fetch_chrome_tree_fallback_gpg_pinning() {
     gpgconf --homedir "${pinned_gnupg}" --kill all 2>/dev/null || true
 }
 
+test_fetch_chrome_tree_source_guard() {
+    local sub_tmp="${TMP_DIR}/fetch-chrome-source-tmp"
+    local caller_dir="${TMP_DIR}/fetch-chrome-caller-cwd"
+    local guard_out
+
+    mkdir --parents "${sub_tmp}" "${caller_dir}"
+
+    guard_out="$(
+        TMPDIR="${sub_tmp}" bash -c '
+            cd "'"${caller_dir}"'"
+            SCRIPT_DIR="/caller/scripts"
+            REPO_ROOT="/caller/repo"
+            source "'"${SCRIPT_DIR}/fetch-chrome-tree.sh"'"
+            printf "e=%s|nullglob=%s|trap=%s|sd=%s|rr=%s|pwd=%s\n" \
+                "$([[ $- == *e* ]] && echo on || echo off)" \
+                "$(shopt -q nullglob && echo on || echo off)" \
+                "$(trap -p EXIT)" \
+                "${SCRIPT_DIR}" \
+                "${REPO_ROOT}" \
+                "${PWD}"
+        '
+    )"
+    local expected="e=off|nullglob=off|trap="
+    expected+="|sd=/caller/scripts|rr=/caller/repo|pwd=${caller_dir}"
+    assert_eq "${expected}" "${guard_out}" \
+        "sourcing fetch-chrome-tree.sh leaves state intact"
+    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
+        "sourcing fetch-chrome-tree.sh creates no temporary files"
+
+    guard_out="$(
+        bash -c '
+            set -euo pipefail
+            net_retry() { printf "stub-net-retry\n"; }
+            gpg_verify_pinned_commit() { printf "stub-gpg-verify\n"; }
+            source "'"${SCRIPT_DIR}/fetch-chrome-tree.sh"'"
+            net_retry
+            gpg_verify_pinned_commit
+        '
+    )"
+    assert_eq "$(printf 'stub-net-retry\nstub-gpg-verify')" "${guard_out}" \
+        "sourcing fetch-chrome-tree.sh preserves pre-defined stubs"
+}
+
+test_fetch_chrome_tree_resolve_verified_child_tree_direct() {
+    local work="${TMP_DIR}/fetch-chrome-direct"
+    local bare_git="${work}/verify.git"
+    local child_oid="1111111111111111111111111111111111111111"
+    local parent_oid valid_json out=""
+    local rc=0
+
+    mkdir --parents "${bare_git}"
+    git init --bare --quiet "${bare_git}"
+
+    parent_oid="$(
+        printf '040000 tree %s\twww-client\0' "${child_oid}" |
+            GIT_DIR="${bare_git}" git mktree --missing -z
+    )"
+    valid_json="$(
+        printf '{"truncated":false,"tree":[{"mode":"040000",'
+        printf '"type":"tree","sha":"%s","path":"www-client"}]}' \
+            "${child_oid}"
+    )"
+
+    # 1. Verified child tree resolves cleanly
+    out="$(
+        # shellcheck source=.scripts/fetch-chrome-tree.sh
+        source "${SCRIPT_DIR}/fetch-chrome-tree.sh"
+        net_gh() { printf '%s' "${valid_json}"; }
+        resolve_verified_child_tree \
+            "${parent_oid}" "www-client" "${bare_git}"
+    )"
+    assert_eq "${child_oid}" "${out}" \
+        "resolve_verified_child_tree returns verified child OID"
+
+    # 2. Transient API error returns 2
+    rc=0
+    (
+        # shellcheck source=.scripts/fetch-chrome-tree.sh
+        source "${SCRIPT_DIR}/fetch-chrome-tree.sh"
+        net_gh() { return 1; }
+        resolve_verified_child_tree \
+            "${parent_oid}" "www-client" "${bare_git}"
+    ) || rc="${?}"
+    assert_eq "2" "${rc}" \
+        "resolve_verified_child_tree returns 2 on API error"
+
+    # 3. Truncated JSON fails closed with exit 1
+    rc=0
+    out="$(
+        # shellcheck source=.scripts/fetch-chrome-tree.sh
+        source "${SCRIPT_DIR}/fetch-chrome-tree.sh"
+        net_gh() { printf '{"truncated":true,"tree":[]}'; }
+        resolve_verified_child_tree \
+            "${parent_oid}" "www-client" "${bare_git}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "resolve_verified_child_tree fails closed on truncated tree"
+    assert_contains "${out}" "truncated or malformed" \
+        "resolve_verified_child_tree reports truncated response"
+
+    # 4. Tampered tree hash fails closed with exit 1
+    rc=0
+    out="$(
+        # shellcheck source=.scripts/fetch-chrome-tree.sh
+        source "${SCRIPT_DIR}/fetch-chrome-tree.sh"
+        net_gh() { printf '%s' "${valid_json}"; }
+        resolve_verified_child_tree \
+            "2222222222222222222222222222222222222222" \
+            "www-client" "${bare_git}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "resolve_verified_child_tree fails closed on hash mismatch"
+    assert_contains "${out}" "Tree hash mismatch" \
+        "resolve_verified_child_tree reports tree hash mismatch"
+
+    # 5. Missing child tree fails closed with exit 1
+    rc=0
+    out="$(
+        # shellcheck source=.scripts/fetch-chrome-tree.sh
+        source "${SCRIPT_DIR}/fetch-chrome-tree.sh"
+        net_gh() { printf '%s' "${valid_json}"; }
+        resolve_verified_child_tree \
+            "${parent_oid}" "missing-child" "${bare_git}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "resolve_verified_child_tree fails closed on missing child"
+    assert_contains "${out}" "Child tree 'missing-child' not found" \
+        "resolve_verified_child_tree reports missing child tree"
+}
+
 test_fetch_chrome_tree_help_and_missing_mirror_dir
 test_fetch_chrome_tree_verified_and_fail_closed
 test_fetch_chrome_tree_api_fallback
@@ -561,4 +691,6 @@ test_fetch_chrome_tree_fetch_fallback
 test_fetch_chrome_tree_retries_and_cleanup
 test_fetch_chrome_tree_sparse_checkout_retry
 test_fetch_chrome_tree_fallback_gpg_pinning
+test_fetch_chrome_tree_source_guard
+test_fetch_chrome_tree_resolve_verified_child_tree_direct
 echo "All fetch-chrome-tree tests passed."

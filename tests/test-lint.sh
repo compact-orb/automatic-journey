@@ -934,6 +934,65 @@ EOF
         "missing suites prints error to stderr"
 }
 
+test_check_script_source_guards() {
+    local ok_dir="${TMP_DIR}/guards-ok"
+    local bad_dir="${TMP_DIR}/guards-bad"
+    local output=""
+    local rc=0
+
+    mkdir --parents "${ok_dir}" "${bad_dir}"
+
+    cat > "${ok_dir}/guarded.sh" << 'EOF'
+#!/usr/bin/env bash
+main() { :; }
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "${@}"
+fi
+EOF
+    chmod +x "${ok_dir}/guarded.sh"
+
+    cat > "${ok_dir}/lib-helper.sh" << 'EOF'
+# shellcheck shell=bash
+helper_fn() { :; }
+EOF
+    chmod -x "${ok_dir}/lib-helper.sh"
+
+    output="$(check_script_source_guards "${ok_dir}" 2>&1)" || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "check_script_source_guards passes guarded exec and non-exec lib"
+    assert_eq "" "${output}" \
+        "check_script_source_guards emits no output on success"
+
+    cp "${ok_dir}/guarded.sh" "${bad_dir}/guarded.sh"
+    cp "${ok_dir}/lib-helper.sh" "${bad_dir}/lib-helper.sh"
+    cat > "${bad_dir}/unguarded.sh" << 'EOF'
+#!/usr/bin/env bash
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+echo "${SCRIPT_DIR}"
+EOF
+    chmod +x "${bad_dir}/unguarded.sh"
+
+    rc=0
+    output="$(check_script_source_guards "${bad_dir}" 2>&1)" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_script_source_guards fails on unguarded executable script"
+    assert_contains "${output}" \
+        "ERROR: ${bad_dir}/unguarded.sh: executable script missing" \
+        "check_script_source_guards reports offending script path"
+    assert_contains "${output}" "BASH_SOURCE[0] source guard" \
+        "check_script_source_guards reports missing BASH_SOURCE[0] guard"
+    assert_not_contains "${output}" "lib-helper.sh" \
+        "check_script_source_guards exempts non-executable library scripts"
+
+    rc=0
+    output="$(
+        check_script_source_guards "${REPO_ROOT}/.scripts" 2>&1
+    )" || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "check_script_source_guards passes on repository .scripts/"
+}
+
 test_workflow_validator_valid_and_empty
 test_workflow_validator_concurrency_rules
 test_workflow_validator_timeout_and_apt_rules
@@ -944,6 +1003,7 @@ test_check_profile_env_valid_and_ifs
 test_check_profile_env_errors
 test_lint_cli_flags
 test_lint_missing_shellcheck
+test_check_script_source_guards
 test_run_offline_tests_parallel_and_sorted
 test_run_offline_tests_serial
 test_run_offline_tests_failure_and_errors
