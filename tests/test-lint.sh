@@ -1055,9 +1055,18 @@ EOF
         "check_script_source_guards passes on repository .scripts/"
 }
 
+test_check_workflow_yaml_unit_tests() {
+    local py_bin
+    py_bin="$(find_yaml_python)"
+    PYTHONDONTWRITEBYTECODE=1 \
+        "${py_bin}" -B -m unittest \
+            "${TESTS_DIR}/test_check_workflow_yaml.py"
+}
+
 test_workflow_validator_valid_and_empty
 test_workflow_validator_concurrency_rules
 test_workflow_validator_timeout_and_apt_rules
+test_check_workflow_yaml_unit_tests
 test_manifest_validator
 test_validator_cli_and_errors
 test_find_yaml_python

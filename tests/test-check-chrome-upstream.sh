@@ -709,10 +709,19 @@ test_check_chrome_upstream_source_guard() {
             source "'"${SCRIPT_DIR}/check-chrome-upstream.sh"'"
             widevine_manifest_entry
             net_retry
+            for fn in \
+                _pr_branch_normalize \
+                pr_branch_list_ebuilds \
+                pr_branch_run_capture_stderr \
+                pr_branch_git; do
+                declare -F "${fn}" >/dev/null
+            done
+            printf "pr-helpers-ok\n"
         '
     )"
-    assert_eq "$(printf 'stub-wv\nstub-net-retry')" "${guard_out}" \
-        "sourcing check-chrome-upstream.sh preserves pre-defined stubs"
+    assert_eq "$(printf 'stub-wv\nstub-net-retry\npr-helpers-ok')" \
+        "${guard_out}" \
+        "sourcing check-chrome-upstream.sh preserves stubs and loads pr lib"
 }
 
 test_check_chrome_upstream_helpers_direct() {
@@ -845,6 +854,160 @@ test_check_chrome_upstream_helpers_direct() {
         assert_eq "should_update=true" "$(cat "${gh_out}")" \
             "check_widevine_manifest emits true on wv_rc=${case_rc}"
     done
+
+    # 4. Direct unit tests for parse_args
+    out="$(
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        parse_args
+        printf 'help=%d\n' "${SHOW_HELP}"
+    )"
+    assert_eq "help=0" "${out}" "parse_args with no args keeps SHOW_HELP=0"
+
+    local flag
+    for flag in -h --help; do
+        out="$(
+            # shellcheck source=.scripts/check-chrome-upstream.sh
+            source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+            parse_args "${flag}"
+            printf 'help=%d\n' "${SHOW_HELP}"
+        )"
+        assert_eq "help=1" "${out}" \
+            "parse_args ${flag} sets SHOW_HELP=1"
+    done
+
+    rc=0
+    out="$(
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        parse_args --unknown 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "parse_args returns 1 on unknown argument"
+    assert_contains "${out}" "Error: Unknown argument: --unknown" \
+        "parse_args reports unknown argument"
+    assert_contains "${out}" "Usage: check-chrome-upstream.sh" \
+        "parse_args prints usage on unknown argument"
+
+    # 5. Direct unit tests for fetch_upstream_ebuilds
+    out="$(
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        net_gh() {
+            printf 'google-chrome-132.0.0.1.ebuild\n'
+            printf 'google-chrome-130.0.0.1.ebuild\n'
+        }
+        fetch_upstream_ebuilds
+    )"
+    local expected_upstream
+    expected_upstream="$(
+        printf '%s\n%s' \
+            "google-chrome-130.0.0.1.ebuild" \
+            "google-chrome-132.0.0.1.ebuild"
+    )"
+    assert_eq "${expected_upstream}" "${out}" \
+        "fetch_upstream_ebuilds returns LC_ALL=C sorted ebuilds"
+
+    rc=0
+    out="$(
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        net_gh() { return 1; }
+        fetch_upstream_ebuilds 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "fetch_upstream_ebuilds returns 1 on API failure"
+    assert_contains "${out}" "Warning: GitHub API request failed" \
+        "fetch_upstream_ebuilds warns on API failure"
+
+    rc=0
+    out="$(
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        net_gh() { :; }
+        fetch_upstream_ebuilds 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "fetch_upstream_ebuilds returns 1 on empty output"
+    assert_contains "${out}" "No upstream google-chrome ebuilds" \
+        "fetch_upstream_ebuilds warns on empty output"
+
+    # 6. Direct unit tests for list_local_ebuilds
+    local local_dir="${work}/local-ebuilds"
+    mkdir --parents "${local_dir}"
+    : > "${local_dir}/google-chrome-131.0.0.1.ebuild"
+    : > "${local_dir}/google-chrome-130.0.0.1.ebuild"
+    : > "${local_dir}/Manifest"
+    out="$(
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        list_local_ebuilds "${local_dir}"
+    )"
+    local expected_local
+    expected_local="$(
+        printf '%s\n%s' \
+            "google-chrome-130.0.0.1.ebuild" \
+            "google-chrome-131.0.0.1.ebuild"
+    )"
+    assert_eq "${expected_local}" "${out}" \
+        "list_local_ebuilds lists sorted chrome ebuilds only"
+
+    local empty_local="${work}/empty-ebuilds"
+    mkdir --parents "${empty_local}"
+    out="$(
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        list_local_ebuilds "${empty_local}"
+        printf 'ng=%s\n' "$(shopt -q nullglob && echo on || echo off)"
+    )"
+    assert_eq "ng=off" "${out}" \
+        "list_local_ebuilds handles empty dir without leaking nullglob"
+
+    # 7. Direct unit tests for check_pr_branch_match
+    : > "${gh_out}"
+    out="$(
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        pr_branch_list_ebuilds() { printf 'google-chrome-130.0.0.1.ebuild\n'; }
+        GITHUB_OUTPUT="${gh_out}" \
+            check_pr_branch_match "google-chrome-131.0.0.1.ebuild"
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "check_pr_branch_match emits true on ebuild mismatch"
+    assert_contains "${out}" "Upstream Chrome ebuild list changed;" \
+        "check_pr_branch_match logs ebuild change on mismatch"
+
+    : > "${gh_out}"
+    out="$(
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        pr_branch_list_ebuilds() { printf 'google-chrome-131.0.0.1.ebuild\n'; }
+        pr_branch_run_capture_stderr() { printf '%s\n' "${manifest_text}"; }
+        widevine_is_up_to_date() { return 0; }
+        GITHUB_OUTPUT="${gh_out}" PR_BRANCH="origin/custom/chrome" \
+            check_pr_branch_match "google-chrome-131.0.0.1.ebuild"
+    )"
+    assert_eq "should_update=false" "$(cat "${gh_out}")" \
+        "check_pr_branch_match emits false when PR ebuild and Widevine match"
+    assert_contains "${out}" \
+        "already up to date on origin/custom/chrome;" \
+        "check_pr_branch_match passes normalized branch label"
+    assert_contains "${out}" "skipping clone and update." \
+        "check_pr_branch_match logs skip message"
+
+    : > "${gh_out}"
+    out="$(
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        pr_branch_list_ebuilds() { printf 'google-chrome-131.0.0.1.ebuild\n'; }
+        pr_branch_run_capture_stderr() { return 128; }
+        GITHUB_OUTPUT="${gh_out}" PR_BRANCH="auto-update/google-chrome" \
+            check_pr_branch_match "google-chrome-131.0.0.1.ebuild" 2>&1
+    )"
+    assert_eq "should_update=true" "$(cat "${gh_out}")" \
+        "check_pr_branch_match emits true when Manifest read fails"
+    assert_contains "${out}" \
+        "Warning: failed to read Manifest on origin/auto-update/google-chrome" \
+        "check_pr_branch_match logs Manifest read failure"
+    assert_contains "${out}" "(exit 128)" \
+        "check_pr_branch_match includes exit status on Manifest read failure"
 }
 
 test_check_chrome_upstream_help
