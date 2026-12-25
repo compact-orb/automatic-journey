@@ -529,7 +529,15 @@ if [[ "${1:-}" == "api" ]]; then
         printf '%s\n' "${GH_API_JSON_AFTER_UPLOAD}"
         exit 0
     fi
-    case "${GH_API_MODE:-ok}" in
+    api_mode="${GH_API_MODE:-ok}"
+    if [[ -n "${GH_API_MODE_AFTER_CREATE:-}" ]] &&
+        [[ -f "${GH_COUNT_FILE}.created" ]]; then
+        api_mode="${GH_API_MODE_AFTER_CREATE}"
+    elif [[ -n "${GH_API_MODE_AFTER_UPLOAD:-}" ]] &&
+        [[ -f "${GH_COUNT_FILE}.uploaded" ]]; then
+        api_mode="${GH_API_MODE_AFTER_UPLOAD}"
+    fi
+    case "${api_mode}" in
         404)
             echo "gh: Not Found (HTTP 404)" >&2
             exit 1
@@ -558,8 +566,10 @@ if [[ "${1:-}" == "api" ]]; then
 fi
 
 if [[ "${1:-}" == "release" && "${2:-}" == "create" ]]; then
-    if [[ "${GH_CREATE_FAIL_ONCE:-0}" == "1" ]] &&
-        [[ ! -f "${GH_COUNT_FILE}.created" ]]; then
+    if [[ "${GH_CREATE_FAIL_ALWAYS:-0}" == "1" ]] || (
+        [[ "${GH_CREATE_FAIL_ONCE:-0}" == "1" ]] &&
+        [[ ! -f "${GH_COUNT_FILE}.created" ]]
+    ); then
         : > "${GH_COUNT_FILE}.created"
         echo "gh: release create timeout" >&2
         exit 1
@@ -789,6 +799,39 @@ _test_publish_release_api() {
         "publish-release skips upload when remote digest matches"
     assert_eq "2" "$(cat "${gh_cnt}")" \
         "publish-release retried transient 502 before succeeding"
+
+    # Persistent 500 during create recovery uses linear single-attempt lookups.
+    : > "${gh_log}"
+    rm --force "${gh_cnt}" "${gh_cnt}.created" "${gh_cnt}.uploaded"
+    _assert_publish_err "Internal Server Error (HTTP 500)" \
+        "publish-release surfaces 500 during create recovery" \
+        PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" \
+        GH_COUNT_FILE="${gh_cnt}" GH_API_MODE="404" \
+        GH_CREATE_FAIL_ALWAYS=1 GH_API_MODE_AFTER_CREATE="500" \
+        GITHUB_REPOSITORY="org/repo" \
+        NET_GH_RETRIES=4 NET_RETRY_DELAY=0 NET_GH_TIMEOUT=0 \
+        TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}"
+    assert_eq "4" "$(grep --count 'release create' "${gh_log}")" \
+        "publish-release retries create NET_GH_RETRIES times on failure"
+    assert_eq "9" "$(cat "${gh_cnt}")" \
+        "publish-release avoids nested retries during create recovery"
+
+    # Persistent 500 during upload refetch uses linear single-attempt lookups.
+    : > "${gh_log}"
+    rm --force "${gh_cnt}" "${gh_cnt}.created" "${gh_cnt}.uploaded"
+    _assert_publish_err "Internal Server Error (HTTP 500)" \
+        "publish-release surfaces 500 during upload refetch" \
+        PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" \
+        GH_COUNT_FILE="${gh_cnt}" GH_API_MODE="ok" \
+        GH_API_JSON='{"assets":[]}' GH_UPLOAD_FAIL_ONCE=1 \
+        GH_API_MODE_AFTER_UPLOAD="500" \
+        GITHUB_REPOSITORY="org/repo" \
+        NET_GH_RETRIES=4 NET_RETRY_DELAY=0 NET_GH_TIMEOUT=0 \
+        TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}"
+    assert_eq "1" "$(grep --count 'release upload' "${gh_log}")" \
+        "publish-release stops uploading when refetch fails with 500"
+    assert_eq "5" "$(cat "${gh_cnt}")" \
+        "publish-release avoids nested retries during upload refetch"
 }
 
 _test_publish_release_digests() {
