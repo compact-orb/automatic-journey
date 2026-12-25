@@ -431,6 +431,64 @@ EOF
     assert_manifest_check_fails "${gc_unterm}" \
         "unterminated GIT_CRATES declaration" \
         "unterminated GIT_CRATES block fails"
+
+    local cc_ok="${TMP_DIR}/mf-cargo-crates-ok"
+    mkdir --parents "${cc_ok}/app-misc/demo"
+    cat > "${cc_ok}/app-misc/demo/demo-1.0.ebuild" <<'EOF'
+EAPI=8
+CRATES="
+	adler2@2.0.1
+	toml_datetime@1.1.3+spec-1.1.0
+"
+EOF
+    cat > "${cc_ok}/app-misc/demo/Manifest" <<'EOF'
+DIST adler2-2.0.1.crate 100 BLAKE2B 0123abcd SHA512 4567ef89
+DIST demo-1.0.tar.gz 100 BLAKE2B 0123abcd SHA512 4567ef89
+DIST toml_datetime-1.1.3+spec-1.1.0.crate 200 BLAKE2B deadbeef SHA512 cafebabe
+EOF
+    output="$(python3 "${MANIFEST_CHECK}" "${cc_ok}")"
+    assert_contains "${output}" "Validated 1 Manifest files." \
+        "Manifest covering Cargo CRATES passes"
+
+    local cc_missing="${TMP_DIR}/mf-cargo-crates-missing"
+    mkdir --parents "${cc_missing}/app-misc/demo"
+    cp "${cc_ok}/app-misc/demo/demo-1.0.ebuild" \
+        "${cc_missing}/app-misc/demo/demo-1.0.ebuild"
+    cat > "${cc_missing}/app-misc/demo/Manifest" <<'EOF'
+DIST demo-1.0.tar.gz 100 BLAKE2B 0123abcd SHA512 4567ef89
+DIST toml_datetime-1.1.3+spec-1.1.0.crate 200 BLAKE2B deadbeef SHA512 cafebabe
+EOF
+    assert_manifest_check_fails "${cc_missing}" \
+        "missing DIST entry adler2-2.0.1.crate required by demo-1.0.ebuild" \
+        "missing Cargo CRATES distfile fails"
+
+    local cc_bad="${TMP_DIR}/mf-cargo-crates-bad"
+    mkdir --parents "${cc_bad}/app-misc/demo"
+    cat > "${cc_bad}/app-misc/demo/demo-1.0.ebuild" <<'EOF'
+EAPI=8
+CRATES="
+	adler2@2.0.1
+	bad_crate_entry
+"
+EOF
+    printf 'DIST demo-1.0.tar.gz 100 BLAKE2B 0123abcd SHA512 4567ef89\n' \
+        > "${cc_bad}/app-misc/demo/Manifest"
+    assert_manifest_check_fails "${cc_bad}" \
+        "demo-1.0.ebuild:4: malformed CRATES entry" \
+        "malformed Cargo CRATES entry fails with line number"
+
+    local cc_unterm="${TMP_DIR}/mf-cargo-crates-unterm"
+    mkdir --parents "${cc_unterm}/app-misc/demo"
+    cat > "${cc_unterm}/app-misc/demo/demo-1.0.ebuild" <<'EOF'
+EAPI=8
+CRATES="
+	adler2@2.0.1
+EOF
+    printf 'DIST demo-1.0.tar.gz 100 BLAKE2B 0123abcd SHA512 4567ef89\n' \
+        > "${cc_unterm}/app-misc/demo/Manifest"
+    assert_manifest_check_fails "${cc_unterm}" \
+        "demo-1.0.ebuild:2: unterminated CRATES declaration" \
+        "unterminated Cargo CRATES block fails with line number"
 }
 
 test_find_yaml_python() {
