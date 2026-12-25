@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # Step handlers for .github/workflows/reusable-package-update.yml.
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_REUSABLE_PKG_UPDATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
     cat << 'EOF'
@@ -51,15 +49,15 @@ cmd_validate_target() {
     if [[ ! "${target}" =~ ${pattern} ]]; then
         printf 'Error: Invalid target directory: %s ' "${raw_target}" >&2
         printf '(expected category/package).\n' >&2
-        exit 1
+        return 1
     fi
     if [[ ! -d "${target}" ]]; then
         echo "Error: Target directory does not exist: ${target}" >&2
-        exit 1
+        return 1
     fi
     if [[ -z "${GITHUB_OUTPUT:-}" ]]; then
         echo "Error: GITHUB_OUTPUT is required." >&2
-        exit 1
+        return 1
     fi
     echo "artifact-name=package-update-${target//\//-}" >> "${GITHUB_OUTPUT}"
     echo "path=${target}" >> "${GITHUB_OUTPUT}"
@@ -74,7 +72,7 @@ cmd_run_update() {
 
     if [[ -z "${target}" || -z "${script}" ]]; then
         echo "Error: TARGET and SCRIPT are required." >&2
-        exit 1
+        return 1
     fi
     if [[ "${GITHUB_EVENT_NAME:-}" == "schedule" ]]; then
         export PR_BRANCH="auto-update/${pkg}"
@@ -94,7 +92,7 @@ cmd_check_changes() {
 
     if [[ -z "${target}" || -z "${GITHUB_OUTPUT:-}" ]]; then
         echo "Error: TARGET and GITHUB_OUTPUT are required." >&2
-        exit 1
+        return 1
     fi
     status_output="$(git status --porcelain -- "${target}")"
     if [[ -n "${status_output}" ]]; then
@@ -125,34 +123,34 @@ cmd_restore_artifact() {
 
     if [[ -z "${target}" ]]; then
         echo "Error: TARGET is required." >&2
-        exit 1
+        return 1
     fi
     if [[ -z "${artifact_dir}" ]]; then
         echo "Error: ARTIFACT_DIR is required." >&2
-        exit 1
+        return 1
     fi
     if [[ ! -d "${artifact_dir}" ]]; then
         echo "Error: Artifact directory missing: ${artifact_dir}" >&2
-        exit 1
+        return 1
     fi
     # Both find ... -print -quit checks avoid SIGPIPE under set -euo pipefail
     # when many entries or symlinks would fill a find | grep --quiet pipe.
     if [[ -z "$(find "${artifact_dir}" -mindepth 1 -maxdepth 1 \
         -print -quit)" ]]; then
         echo "Error: Artifact directory is empty: ${artifact_dir}" >&2
-        exit 1
+        return 1
     fi
     symlink_path="$(find "${artifact_dir}" -type l -print -quit)"
     if [[ -n "${symlink_path}" ]]; then
         printf 'Error: Refusing symlink in package artifact: %s\n' \
             "${symlink_path}" >&2
-        exit 1
+        return 1
     fi
     # Precondition: callers must run cmd_validate_target first so target
     # matches category/package, preventing path traversal or root deletion.
-    rm --force --recursive -- "${target}"
-    mkdir --parents -- "${target}"
-    cp --archive -- "${artifact_dir}/." "${target}/"
+    rm --force --recursive -- "${target}" || return 1
+    mkdir --parents -- "${target}" || return 1
+    cp --archive -- "${artifact_dir}/." "${target}/" || return 1
 }
 
 _parse_release_env() {
@@ -165,7 +163,7 @@ _parse_release_env() {
         [[ -z "${line}" ]] && continue
         if [[ "${line}" != *=* ]]; then
             printf 'Error: Invalid release.env line: %s\n' "${line}" >&2
-            exit 1
+            return 1
         fi
         key="${line%%=*}"
         val="${line#*=}"
@@ -173,20 +171,20 @@ _parse_release_env() {
             tag)
                 if [[ -n "${_RELEASE_TAG}" ]]; then
                     echo "Error: Duplicate tag in release.env." >&2
-                    exit 1
+                    return 1
                 fi
                 _RELEASE_TAG="${val}"
                 ;;
             asset)
                 if [[ -n "${_RELEASE_ASSET}" ]]; then
                     echo "Error: Duplicate asset in release.env." >&2
-                    exit 1
+                    return 1
                 fi
                 _RELEASE_ASSET="${val}"
                 ;;
             *)
                 printf 'Error: Unknown key in release.env: %s\n' "${key}" >&2
-                exit 1
+                return 1
                 ;;
         esac
     done < "${meta_file}"
@@ -205,37 +203,37 @@ _validate_release_meta() {
     if [[ -z "${tag}" ]]; then
         printf 'Error: Missing release tag in release.env ' >&2
         printf '(expected deps/<name>-<version>).\n' >&2
-        exit 1
+        return 1
     fi
     if [[ ! "${tag}" =~ ${tag_re} || "${tag}" == *..* ]]; then
         printf 'Error: Invalid release tag: %s ' "${tag}" >&2
         printf '(expected deps/<name>-<version>).\n' >&2
-        exit 1
+        return 1
     fi
     if [[ "${tag}" != "${expected_prefix}"* ||
         ! "${tag#"${expected_prefix}"}" =~ ^[0-9][A-Za-z0-9._-]*$ ]]; then
         printf 'Error: Release tag %s does not match target %s ' \
             "${tag}" "${target}" >&2
         printf '(expected deps/%s-<version>).\n' "${pkg}" >&2
-        exit 1
+        return 1
     fi
 
     if [[ -z "${asset}" ]]; then
         printf 'Error: Missing release asset name in release.env ' >&2
         printf '(expected <name>-deps.tar.xz).\n' >&2
-        exit 1
+        return 1
     fi
     if [[ ! "${asset}" =~ ${asset_re} || "${asset}" == *..* ]]; then
         printf 'Error: Invalid release asset name: %s ' "${asset}" >&2
         printf '(expected <name>-deps.tar.xz).\n' >&2
-        exit 1
+        return 1
     fi
     expected_asset="${tag#deps/}-deps.tar.xz"
     if [[ "${asset}" != "${expected_asset}" ]]; then
         printf 'Error: Release asset %s does not match tag %s ' \
             "${asset}" "${tag}" >&2
         printf '(expected %s).\n' "${expected_asset}" >&2
-        exit 1
+        return 1
     fi
 }
 
@@ -470,13 +468,13 @@ _sync_existing_release_asset() {
     local _SYNC_RELEASE_JSON="${release_json}"
     local _SYNC_NEED_REFETCH=0
 
-    local_sha="$(sha256sum "${asset_path}" | awk '{print $1}')"
+    local_sha="$(sha256sum "${asset_path}" | awk '{print $1}')" || return 1
     if ! NET_RETRY_ATTEMPTS="${NET_GH_RETRIES:-4}" \
         NET_RETRY_LABEL="gh release upload" \
         NET_RETRY_STOP_RC=76 \
         net_retry _sync_release_asset_attempt \
             "${tag}" "${asset}" "${asset_path}" "${local_sha}" "${repo}"; then
-        exit 1
+        return 1
     fi
 }
 
@@ -492,42 +490,44 @@ cmd_publish_release() {
 
     if [[ -z "${target}" ]]; then
         echo "Error: TARGET is required." >&2
-        exit 1
+        return 1
     fi
     if [[ -z "${release_dir}" ]]; then
         echo "Error: RELEASE_ASSETS_DIR is required." >&2
-        exit 1
+        return 1
     fi
     if [[ ! -d "${release_dir}" ]]; then
         echo "Error: Release assets directory missing: ${release_dir}" >&2
-        exit 1
+        return 1
     fi
     symlink_path="$(find "${release_dir}" -type l -print -quit)"
     if [[ -n "${symlink_path}" ]]; then
         printf 'Error: Refusing symlink in release assets: %s\n' \
             "${symlink_path}" >&2
-        exit 1
+        return 1
     fi
 
     meta_file="${release_dir}/release.env"
     if [[ ! -f "${meta_file}" ]]; then
         echo "Error: Missing release metadata file: ${meta_file}" >&2
-        exit 1
+        return 1
     fi
 
-    _parse_release_env "${meta_file}"
+    _parse_release_env "${meta_file}" || return 1
     tag="${_RELEASE_TAG}"
     asset="${_RELEASE_ASSET}"
-    _validate_release_meta "${target}" "${tag}" "${asset}"
+    _validate_release_meta "${target}" "${tag}" "${asset}" || return 1
 
     asset_path="${release_dir}/${asset}"
     if [[ ! -f "${asset_path}" || -L "${asset_path}" ]]; then
         printf 'Error: Release asset file missing: %s\n' "${asset_path}" >&2
-        exit 1
+        return 1
     fi
 
-    # shellcheck source=.scripts/lib-net.sh
-    source "${SCRIPT_DIR}/lib-net.sh"
+    if ! declare -F net_retry >/dev/null 2>&1; then
+        # shellcheck source=.scripts/lib-net.sh
+        source "${_REUSABLE_PKG_UPDATE_DIR}/lib-net.sh"
+    fi
 
     release_json="$(_fetch_release_json "${tag}")" || rc="${?}"
     if (( rc == 75 )); then
@@ -535,15 +535,15 @@ cmd_publish_release() {
         if ! NET_RETRY_ATTEMPTS="${NET_GH_RETRIES:-4}" \
             NET_RETRY_LABEL="gh release create" \
             net_retry _release_create_attempt "${tag}"; then
-            exit 1
+            return 1
         fi
         release_json="${_CREATED_RELEASE_JSON}"
     elif (( rc != 0 )); then
-        exit 1
+        return 1
     fi
 
     _sync_existing_release_asset \
-        "${tag}" "${asset}" "${asset_path}" "${release_json}"
+        "${tag}" "${asset}" "${asset_path}" "${release_json}" || return 1
 }
 
 cmd_open_pr() {
@@ -556,11 +556,13 @@ cmd_open_pr() {
 
     if [[ -z "${target}" ]]; then
         echo "Error: TARGET is required." >&2
-        exit 1
+        return 1
     fi
 
-    # shellcheck source=.scripts/ebuild-common.sh
-    source "${SCRIPT_DIR}/ebuild-common.sh"
+    if ! declare -F select_latest_ebuild >/dev/null 2>&1; then
+        # shellcheck source=.scripts/ebuild-common.sh
+        source "${_REUSABLE_PKG_UPDATE_DIR}/ebuild-common.sh"
+    fi
 
     if [[ -n "${COMMIT_MESSAGE:-}" ]]; then
         commit_msg="${COMMIT_MESSAGE}"
@@ -569,22 +571,24 @@ cmd_open_pr() {
             select_latest_ebuild "${target}" "${pkg}"
         )"; then
             echo "Error: No ebuild found in ${target}." >&2
-            exit 1
+            return 1
         fi
-        version="$(extract_version "${target}" "${latest_ebuild}")"
+        version="$(extract_version "${target}" "${latest_ebuild}")" || return 1
         commit_msg="${target}: update to ${version}"
     fi
-    "${SCRIPT_DIR}/github-pr.sh" \
+    "${_REUSABLE_PKG_UPDATE_DIR}/github-pr.sh" \
         --branch "auto-update/${pkg}" \
         --message "${commit_msg}" \
         --target "${target}"
 }
 
 main() {
+    set -euo pipefail
+
     if (( $# != 1 )); then
         echo "Error: Expected exactly one subcommand." >&2
         usage >&2
-        exit 1
+        return 1
     fi
 
     case "${1}" in
@@ -612,7 +616,7 @@ main() {
         *)
             printf 'Error: Unknown subcommand: %s\n' "${1}" >&2
             usage >&2
-            exit 1
+            return 1
             ;;
     esac
 }

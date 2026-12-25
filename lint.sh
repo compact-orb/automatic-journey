@@ -19,6 +19,116 @@ check_line_length() {
     ' "$@"
 }
 
+_probe_script_source_safety() {
+    local script="${1}"
+    local script_abs=""
+    script_abs="$(cd "$(dirname "${script}")" && pwd)/$(basename "${script}")"
+
+    (
+        probe_tmp="$(mktemp --directory)"
+        trap 'rm --force --recursive -- "${probe_tmp}"' EXIT
+        sub_tmp="${probe_tmp}/tmp"
+        caller_dir="${probe_tmp}/cwd"
+        ok_marker="${probe_tmp}/ok"
+        err_file="${probe_tmp}/stderr"
+        mkdir --parents "${sub_tmp}" "${caller_dir}"
+
+        rc=0
+        TMPDIR="${sub_tmp}" bash --noprofile --norc -c '
+            cd "${2}" || exit 1
+            before_flags="$-"
+            before_pf="$(shopt -qo pipefail && echo on || echo off)"
+            before_ng="$(shopt -q nullglob && echo on || echo off)"
+            before_trap="$(trap -p EXIT)"
+            SCRIPT_DIR="/sentinel/script-dir"
+            REPO_ROOT="/sentinel/repo-root"
+            before_pwd="${PWD}"
+
+            src_rc=0
+            source "${1}" || src_rc="${?}"
+            if (( src_rc != 0 )); then
+                printf "sourcing exited with status %d\n" "${src_rc}" >&2
+                exit 1
+            fi
+
+            bad=0
+            after_flags="$-"
+            after_pf="$(shopt -qo pipefail && echo on || echo off)"
+            after_ng="$(shopt -q nullglob && echo on || echo off)"
+            after_trap="$(trap -p EXIT)"
+            if [[ "${after_flags}" != "${before_flags}" ]]; then
+                printf "mutated shell flags ($-: %s -> %s)\n" \
+                    "${before_flags}" "${after_flags}" >&2
+                bad=1
+            fi
+            if [[ "${after_pf}" != "${before_pf}" ]]; then
+                printf "mutated pipefail (%s -> %s)\n" \
+                    "${before_pf}" "${after_pf}" >&2
+                bad=1
+            fi
+            if [[ "${after_ng}" != "${before_ng}" ]]; then
+                printf "mutated nullglob (%s -> %s)\n" \
+                    "${before_ng}" "${after_ng}" >&2
+                bad=1
+            fi
+            if [[ "${after_trap}" != "${before_trap}" ]]; then
+                printf "mutated EXIT trap (%s -> %s)\n" \
+                    "${before_trap:-none}" "${after_trap:-none}" >&2
+                bad=1
+            fi
+            if [[ "${SCRIPT_DIR+x}" != "x" ||
+                "${SCRIPT_DIR}" != "/sentinel/script-dir" ]]; then
+                printf "mutated SCRIPT_DIR (%s)\n" \
+                    "${SCRIPT_DIR:-<unset>}" >&2
+                bad=1
+            fi
+            if [[ "${REPO_ROOT+x}" != "x" ||
+                "${REPO_ROOT}" != "/sentinel/repo-root" ]]; then
+                printf "mutated REPO_ROOT (%s)\n" \
+                    "${REPO_ROOT:-<unset>}" >&2
+                bad=1
+            fi
+            if [[ "${PWD}" != "${before_pwd}" ]]; then
+                printf "mutated PWD (%s -> %s)\n" \
+                    "${before_pwd}" "${PWD}" >&2
+                bad=1
+            fi
+            if (( bad == 0 )); then
+                : > "${3}"
+            fi
+            exit "${bad}"
+        ' _ "${script_abs}" "${caller_dir}" "${ok_marker}" \
+            >/dev/null 2>"${err_file}" || rc="${?}"
+
+        failed=0
+        if (( rc != 0 )); then
+            if [[ -s "${err_file}" ]]; then
+                while IFS= read -r line; do
+                    [[ -n "${line}" ]] || continue
+                    printf 'ERROR: %s: %s\n' "${script}" "${line}" >&2
+                done < "${err_file}"
+            else
+                printf 'ERROR: %s: sourcing exited with status %d\n' \
+                    "${script}" "${rc}" >&2
+            fi
+            failed=1
+        elif [[ ! -f "${ok_marker}" ]]; then
+            printf 'ERROR: %s: sourcing terminated caller shell early\n' \
+                "${script}" >&2
+            failed=1
+        fi
+
+        tmp_leaks="$(find "${sub_tmp}" -mindepth 1 -print -quit)"
+        if [[ -n "${tmp_leaks}" ]]; then
+            printf 'ERROR: %s: sourcing created files in TMPDIR (%s)\n' \
+                "${script}" "${tmp_leaks}" >&2
+            failed=1
+        fi
+
+        exit "${failed}"
+    )
+}
+
 # shellcheck disable=SC2120
 check_script_source_guards() {
     local scripts_dir="${1:-.scripts}"
@@ -40,6 +150,10 @@ check_script_source_guards() {
             printf 'ERROR: %s: executable script missing BASH_SOURCE[0] ' \
                 "${script}" >&2
             printf 'source guard\n' >&2
+            failed=1
+            continue
+        fi
+        if ! _probe_script_source_safety "${script}"; then
             failed=1
         fi
     done
