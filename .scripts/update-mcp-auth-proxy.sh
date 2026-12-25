@@ -189,8 +189,10 @@ if [[ -n "${RELEASE_ASSETS_DIR:-}" ]]; then
         > "${RELEASE_ASSETS_DIR}/release.env"
     echo "Staged release asset ${deps_dist} in ${RELEASE_ASSETS_DIR}."
 else
-    printf 'Note: RELEASE_ASSETS_DIR unset; upload %s ' "${deps_dist}"
-    printf 'manually to tag deps/%s-%s.\n' "${PN}" "${TARGET_VER}"
+    printf 'Note: RELEASE_ASSETS_DIR unset; %s was not saved.\n' \
+        "${deps_dist}"
+    printf 'Set RELEASE_ASSETS_DIR to stage it for tag deps/%s-%s.\n' \
+        "${PN}" "${TARGET_VER}"
 fi
 
 commit_staged_ebuild "${OVERLAY_DIR}" "${PN}" \
