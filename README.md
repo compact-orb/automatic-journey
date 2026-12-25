@@ -204,6 +204,10 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
     `net-vpn/glowing-computing-machine` ebuild hook tests.
   - `tests/test-lint.sh`: lint validators, `find_yaml_python`, and `lint.sh`
     CLI flags.
+  - `tests/test-mail-mcp-ebuild.sh`: `net-mail/mail-mcp` ebuild metadata and
+    hook tests.
+  - `tests/test-mcp-auth-proxy-ebuild.sh`: `net-proxy/mcp-auth-proxy` ebuild
+    metadata and hook tests.
   - `tests/test-mcpelauncher-ebuilds.sh`: `games-util/mcpelauncher` and
     `games-util/mcpelauncher-ui-qt` ebuild dependency tests.
   - `tests/test-nightcap-ebuild.sh`: `games-util/nightcap` ebuild metadata and
