@@ -516,6 +516,19 @@ count=$(( count + 1 ))
 printf '%d\n' "${count}" > "${GH_COUNT_FILE}"
 
 if [[ "${1:-}" == "api" ]]; then
+    if [[ "${2:-}" == "--method" && "${3:-}" == "DELETE" ]]; then
+        exit 0
+    fi
+    if [[ -n "${GH_API_JSON_AFTER_CREATE:-}" ]] &&
+        [[ -f "${GH_COUNT_FILE}.created" ]]; then
+        printf '%s\n' "${GH_API_JSON_AFTER_CREATE}"
+        exit 0
+    fi
+    if [[ -n "${GH_API_JSON_AFTER_UPLOAD:-}" ]] &&
+        [[ -f "${GH_COUNT_FILE}.uploaded" ]]; then
+        printf '%s\n' "${GH_API_JSON_AFTER_UPLOAD}"
+        exit 0
+    fi
     case "${GH_API_MODE:-ok}" in
         404)
             echo "gh: Not Found (HTTP 404)" >&2
@@ -542,6 +555,15 @@ if [[ "${1:-}" == "api" ]]; then
             exit 0
             ;;
     esac
+fi
+
+if [[ "${1:-}" == "release" && "${2:-}" == "create" ]]; then
+    if [[ "${GH_CREATE_FAIL_ONCE:-0}" == "1" ]] &&
+        [[ ! -f "${GH_COUNT_FILE}.created" ]]; then
+        : > "${GH_COUNT_FILE}.created"
+        echo "gh: release create timeout" >&2
+        exit 1
+    fi
 fi
 
 if [[ "${1:-}" == "release" && "${2:-}" == "upload" ]]; then
@@ -665,7 +687,7 @@ _test_publish_release_api() {
     local sha
     sha="$(sha256sum "${rel}/${asset}" | awk '{print $1}')"
 
-    # 404 stops retries immediately and creates the release.
+    # 404 stops retries immediately, creates release, then uploads asset.
     : > "${gh_log}"
     rm --force "${gh_cnt}"
     PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" GH_COUNT_FILE="${gh_cnt}" \
@@ -679,8 +701,32 @@ _test_publish_release_api() {
     assert_contains "$(cat "${gh_log}")" \
         "release create deps/demo-1.0 --notes" \
         "publish-release creates release on HTTP 404"
-    assert_eq "2" "$(cat "${gh_cnt}")" \
-        "publish-release does not retry HTTP 404 before create"
+    assert_not_contains "$(grep 'release create' "${gh_log}")" \
+        "${rel}/${asset}" \
+        "publish-release creates release without attaching asset"
+    assert_contains "$(cat "${gh_log}")" \
+        "release upload deps/demo-1.0 ${rel}/${asset}" \
+        "publish-release uploads asset after creating release"
+    assert_eq "3" "$(cat "${gh_cnt}")" \
+        "publish-release separates create and upload after HTTP 404"
+
+    # Failed create recovers if release already exists on re-query.
+    : > "${gh_log}"
+    rm --force "${gh_cnt}" "${gh_cnt}.created"
+    PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" GH_COUNT_FILE="${gh_cnt}" \
+    GH_API_MODE="404" GH_CREATE_FAIL_ONCE=1 \
+    GH_API_JSON_AFTER_CREATE='{"assets":[]}' \
+    GITHUB_REPOSITORY="org/repo" \
+    NET_GH_RETRIES=3 NET_RETRY_DELAY=0 NET_GH_TIMEOUT=0 \
+    TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}" \
+        run_under_ci_bash "${WORKFLOW_SCRIPT}" publish-release >/dev/null 2>&1
+    assert_eq "1" "$(grep --count 'release create' "${gh_log}")" \
+        "publish-release does not retry create once release exists"
+    assert_contains "$(cat "${gh_log}")" \
+        "release upload deps/demo-1.0 ${rel}/${asset}" \
+        "publish-release uploads asset after create recovery"
+    assert_eq "4" "$(cat "${gh_cnt}")" \
+        "publish-release recovers from failed create via re-query"
 
     # Fallback {owner}/{repo} when GITHUB_REPOSITORY is unset.
     : > "${gh_log}"
@@ -802,8 +848,136 @@ _test_publish_release_digests() {
     assert_contains "$(cat "${gh_log}")" \
         "release upload deps/demo-1.0 ${rel}/${asset}" \
         "publish-release uploads missing asset to existing release"
+    assert_eq "4" "$(cat "${gh_cnt}")" \
+        "publish-release re-fetches release state before retrying upload"
+
+    # Initial starter asset with null digest is deleted and re-uploaded.
+    : > "${gh_log}"
+    rm --force "${gh_cnt}"
+    local starter_json
+    starter_json="$(printf \
+        '{"assets":[{"id":42,"name":"%s","state":"starter","digest":null}]}' \
+        "${asset}")"
+    PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" GH_COUNT_FILE="${gh_cnt}" \
+    GH_API_MODE="ok" GH_API_JSON="${starter_json}" \
+    GITHUB_REPOSITORY="org/repo" \
+    NET_GH_RETRIES=2 NET_RETRY_DELAY=0 NET_GH_TIMEOUT=0 \
+    TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}" \
+        run_under_ci_bash "${WORKFLOW_SCRIPT}" publish-release >/dev/null 2>&1
+    assert_contains "$(cat "${gh_log}")" \
+        "api --method DELETE repos/org/repo/releases/assets/42" \
+        "publish-release deletes initial starter asset before upload"
+    assert_contains "$(cat "${gh_log}")" \
+        "release upload deps/demo-1.0 ${rel}/${asset}" \
+        "publish-release uploads after deleting starter asset"
+    assert_not_contains "$(cat "${gh_log}")" "--clobber" \
+        "publish-release never uses --clobber on upload"
     assert_eq "3" "$(cat "${gh_cnt}")" \
-        "publish-release retried failed upload once before succeeding"
+        "publish-release queries, deletes starter, and uploads"
+
+    # Interrupted upload leaving starter asset is cleaned up on retry.
+    : > "${gh_log}"
+    rm --force "${gh_cnt}" "${gh_cnt}.uploaded"
+    local retry_starter_json
+    retry_starter_json="$(printf \
+        '{"assets":[{"id":99,"name":"%s","state":"starter","digest":null}]}' \
+        "${asset}")"
+    PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" GH_COUNT_FILE="${gh_cnt}" \
+    GH_API_MODE="ok" GH_API_JSON='{"assets":[]}' GH_UPLOAD_FAIL_ONCE=1 \
+    GH_API_JSON_AFTER_UPLOAD="${retry_starter_json}" \
+    GITHUB_REPOSITORY="org/repo" \
+    NET_GH_RETRIES=2 NET_RETRY_DELAY=0 NET_GH_TIMEOUT=0 \
+    TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}" \
+        run_under_ci_bash "${WORKFLOW_SCRIPT}" publish-release >/dev/null 2>&1
+    assert_contains "$(cat "${gh_log}")" \
+        "api --method DELETE repos/org/repo/releases/assets/99" \
+        "publish-release deletes starter asset left by failed upload"
+    assert_not_contains "$(cat "${gh_log}")" "--clobber" \
+        "publish-release omits --clobber on starter retry"
+    assert_eq "5" "$(cat "${gh_cnt}")" \
+        "publish-release re-fetches, deletes starter, and re-uploads"
+
+    # Interrupted upload that succeeded server-side skips re-upload on retry.
+    : > "${gh_log}"
+    rm --force "${gh_cnt}" "${gh_cnt}.uploaded"
+    local uploaded_ok_json
+    uploaded_ok_json="$(printf \
+        '{"assets":[{"name":"%s","state":"uploaded","digest":"sha256:%s"}]}' \
+        "${asset}" "${sha}")"
+    local retry_out=""
+    retry_out="$(
+        PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" \
+        GH_COUNT_FILE="${gh_cnt}" GH_API_MODE="ok" \
+        GH_API_JSON='{"assets":[]}' GH_UPLOAD_FAIL_ONCE=1 \
+        GH_API_JSON_AFTER_UPLOAD="${uploaded_ok_json}" \
+        NET_GH_RETRIES=2 NET_RETRY_DELAY=0 NET_GH_TIMEOUT=0 \
+        TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}" \
+            run_under_ci_bash "${WORKFLOW_SCRIPT}" publish-release 2>&1
+    )"
+    assert_contains "${retry_out}" "skipping upload." \
+        "publish-release skips retry upload if server already has asset"
+    assert_eq "3" "$(cat "${gh_cnt}")" \
+        "publish-release stops after re-fetch sees matching digest"
+
+    # Uploaded asset with missing digest fails closed without retry or delete.
+    : > "${gh_log}"
+    rm --force "${gh_cnt}"
+    local uploaded_null_json
+    uploaded_null_json="$(printf \
+        '{"assets":[{"id":7,"name":"%s","state":"uploaded","digest":null}]}' \
+        "${asset}")"
+    _assert_publish_err "is missing a sha256 digest." \
+        "publish-release fails closed on uploaded asset with null digest" \
+        PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" \
+        GH_COUNT_FILE="${gh_cnt}" GH_API_MODE="ok" \
+        GH_API_JSON="${uploaded_null_json}" NET_GH_RETRIES=3 \
+        NET_RETRY_DELAY=0 NET_GH_TIMEOUT=0 \
+        TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}"
+    assert_not_contains "$(cat "${gh_log}")" "DELETE" \
+        "publish-release does not delete uploaded asset with null digest"
+    assert_eq "1" "$(cat "${gh_cnt}")" \
+        "publish-release does not retry missing-digest error"
+
+    # Uploaded asset with mismatched digest fails closed without retry.
+    : > "${gh_log}"
+    rm --force "${gh_cnt}"
+    local uploaded_bad_json
+    uploaded_bad_json="$(printf \
+        '{"assets":[{"id":8,"name":"%s","state":"uploaded","digest":"%s"}]}' \
+        "${asset}" "sha256:${other}")"
+    _assert_publish_err "local: ${sha}, remote: ${other}" \
+        "publish-release fails closed on uploaded asset digest mismatch" \
+        PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" \
+        GH_COUNT_FILE="${gh_cnt}" GH_API_MODE="ok" \
+        GH_API_JSON="${uploaded_bad_json}" NET_GH_RETRIES=3 \
+        NET_RETRY_DELAY=0 NET_GH_TIMEOUT=0 \
+        TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}"
+    assert_not_contains "$(cat "${gh_log}")" "DELETE" \
+        "publish-release does not delete mismatched uploaded asset"
+    assert_eq "1" "$(cat "${gh_cnt}")" \
+        "publish-release does not retry digest mismatch error"
+
+    # Starter asset with boolean or non-positive ID fails closed.
+    local bad_id bad_id_json
+    for bad_id in true 0; do
+        bad_id_json="$(printf \
+            '{"assets":[{"id":%s,"name":"%s","state":"starter"}]}' \
+            "${bad_id}" "${asset}")"
+        : > "${gh_log}"
+        rm --force "${gh_cnt}"
+        _assert_publish_err \
+            "Error: Invalid release API response for deps/demo-1.0." \
+            "publish-release rejects invalid starter asset id" \
+            PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" \
+            GH_COUNT_FILE="${gh_cnt}" GH_API_MODE="ok" \
+            GH_API_JSON="${bad_id_json}" NET_GH_RETRIES=2 \
+            NET_RETRY_DELAY=0 NET_GH_TIMEOUT=0 \
+            TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}"
+        assert_not_contains "$(cat "${gh_log}")" "DELETE" \
+            "publish-release does not delete starter with invalid id"
+        assert_eq "1" "$(cat "${gh_cnt}")" \
+            "publish-release does not retry invalid starter id"
+    done
 }
 
 test_publish_release() {
