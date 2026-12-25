@@ -50,6 +50,34 @@ parse_updater_args() {
     UPDATER_ARGS=("${@}")
 }
 
+validate_updater_version() {
+    local version="${1}"
+    local example_hint="${2:-v1.2.3}"
+    local format_hint="${3:-N.N[.N...] or vN.N[.N...]}"
+    local version_regex="${4:-^[0-9]+(\.[0-9]+)+$}"
+    local pkg_label="${5:-}"
+    local for_pkg=""
+
+    if [[ -n "${pkg_label}" ]]; then
+        for_pkg=" for ${pkg_label}"
+    fi
+
+    if [[ -z "${version}" ]]; then
+        printf 'Error: Could not determine version%s. ' "${for_pkg}" >&2
+        printf 'Pass an explicit tag or version (e.g. %s).\n' \
+            "${example_hint}" >&2
+        return 1
+    fi
+
+    if [[ ! "${version}" =~ ${version_regex} ]]; then
+        printf 'Error: Invalid version format%s: %s ' \
+            "${for_pkg}" "${version}" >&2
+        printf '(expected %s; pass an explicit tag or version).\n' \
+            "${format_hint}" >&2
+        return 1
+    fi
+}
+
 latest_git_tag() {
     local upstream_repo="${1}"
     local tag_regex="${2}"

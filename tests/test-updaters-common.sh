@@ -570,7 +570,139 @@ test_updater_validation_error_hints() {
         "update-mcpelauncher.sh empty version suggests explicit argument"
 }
 
+test_updaters_source_guard() {
+    local -a updaters=(
+        "update-amneziawg-modules.sh"
+        "update-mail-mcp.sh"
+        "update-mcp-auth-proxy.sh"
+        "update-mcpelauncher.sh"
+        "update-nightcap.sh"
+        "update-vaultwarden-web.sh"
+        "update-vaultwarden.sh"
+        "update-windscribe.sh"
+    )
+    local script
+    local guard_out
+
+    for script in "${updaters[@]}"; do
+        guard_out="$(
+            bash -c '
+                SCRIPT_DIR="/caller/scripts"
+                REPO_ROOT="/caller/repo"
+                source "'"${SCRIPT_DIR}/${script}"'"
+                printf "e=%s|nullglob=%s|trap=%s|sd=%s|rr=%s\n" \
+                    "$([[ $- == *e* ]] && echo on || echo off)" \
+                    "$(shopt -q nullglob && echo on || echo off)" \
+                    "$(trap -p EXIT)" \
+                    "${SCRIPT_DIR}" \
+                    "${REPO_ROOT}"
+            '
+        )"
+        assert_eq \
+            "e=off|nullglob=off|trap=|sd=/caller/scripts|rr=/caller/repo" \
+            "${guard_out}" \
+            "sourcing ${script} leaves options, trap, and caller vars intact"
+    done
+
+    guard_out="$(
+        bash -c '
+            source "'"${SCRIPT_DIR}"'/update-mcpelauncher.sh"
+            printf "%s\n" "${_UPDATE_MCPELAUNCHER_TMP_DIR}"
+        '
+    )"
+    assert_eq "" "${guard_out}" \
+        "sourcing update-mcpelauncher.sh does not run top-level mktemp"
+}
+
+test_updater_internal_helpers_direct() {
+    local work="${TMP_DIR}/direct-helpers"
+    local go_mod="${work}/go.mod"
+    local rust_stage="${work}/rust-stage/vaultwarden-2.0.0"
+    local rust_tar="${work}/vaultwarden-2.0.0.tar.gz"
+    local out
+    local rc=0
+
+    mkdir --parents "${work}" "${rust_stage}"
+
+    # Direct unit tests for update-mcp-auth-proxy.sh: extract_go_min_ver
+    cat << 'EOF' > "${go_mod}"
+module example.com/mcp-auth-proxy
+
+// go 1.19.0
+go 1.26.2
+toolchain go1.26.2
+EOF
+    out="$(
+        # shellcheck source=.scripts/update-mcp-auth-proxy.sh
+        source "${SCRIPT_DIR}/update-mcp-auth-proxy.sh"
+        extract_go_min_ver "${go_mod}"
+    )"
+    assert_eq "1.26.2" "${out}" \
+        "extract_go_min_ver parses go directive directly on sourced script"
+
+    # Direct unit tests for update-vaultwarden.sh:
+    # extract_rust_min_ver and latest_common_tag
+    printf '[workspace.package]\nrust-version = "1.99.0"\n' \
+        > "${rust_stage}/Cargo.toml"
+    tar --create --directory="${work}/rust-stage" \
+        --file="${rust_tar}" --gzip "vaultwarden-2.0.0"
+    out="$(
+        # shellcheck source=.scripts/update-vaultwarden.sh
+        source "${SCRIPT_DIR}/update-vaultwarden.sh"
+        extract_rust_min_ver "${rust_tar}" "2.0.0"
+    )"
+    assert_eq "1.99.0" "${out}" \
+        "extract_rust_min_ver parses Cargo.toml directly on sourced script"
+
+    out="$(
+        # shellcheck source=.scripts/update-vaultwarden.sh
+        source "${SCRIPT_DIR}/update-vaultwarden.sh"
+        net_git_ls_remote() {
+            local repo="${*: -1}"
+            if [[ "${repo}" == *"upstream"* ]]; then
+                printf '111\trefs/tags/1.9.0\n'
+                printf '222\trefs/tags/1.10.0\n'
+                printf '333\trefs/tags/1.11.0\n'
+            else
+                printf '111\trefs/tags/1.9.0\n'
+                printf '222\trefs/tags/1.10.0\n'
+            fi
+        }
+        latest_common_tag "https://example.invalid/upstream" \
+            "https://example.invalid/crates"
+    )"
+    assert_eq "1.10.0" "${out}" \
+        "latest_common_tag intersects tags directly on sourced script"
+
+    # Direct unit test for update-mail-mcp.sh: fetch_crate_dist path guard
+    rc=0
+    out="$(
+        # shellcheck source=.scripts/update-mail-mcp.sh
+        source "${SCRIPT_DIR}/update-mail-mcp.sh"
+        fetch_crate_dist "../escape" "1.0.0" "deadbeef" \
+            "${work}" "${work}/out.dist" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "fetch_crate_dist rejects path traversal"
+    assert_contains "${out}" "crate path escapes work dir" \
+        "fetch_crate_dist reports path escape error"
+
+    # Direct unit test for update-mcpelauncher.sh: stage_pkg without mktemp
+    rc=0
+    out="$(
+        # shellcheck source=.scripts/update-mcpelauncher.sh
+        source "${SCRIPT_DIR}/update-mcpelauncher.sh"
+        stage_pkg "mcpelauncher" "https://example.invalid/repo" "badver" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "stage_pkg returns 1 on invalid version when sourced"
+    assert_contains "${out}" \
+        "Error: Invalid version format for mcpelauncher: badver" \
+        "stage_pkg delegates validation to validate_updater_version"
+}
+
 test_scripts_help_flag
+test_updaters_source_guard
+test_updater_internal_helpers_direct
 test_pr_branch_skip_download_updaters
 test_pr_branch_orphaned_and_api_fail_download_updaters
 test_pr_branch_newer_version_and_manual_run
