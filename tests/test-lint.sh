@@ -985,6 +985,68 @@ EOF
     assert_not_contains "${output}" "lib-helper.sh" \
         "check_script_source_guards exempts non-executable library scripts"
 
+    local bad_opts_dir="${TMP_DIR}/guards-bad-opts"
+    local bad_var_dir="${TMP_DIR}/guards-bad-var"
+    local bad_tmp_dir="${TMP_DIR}/guards-bad-tmp"
+    mkdir --parents "${bad_opts_dir}" "${bad_var_dir}" "${bad_tmp_dir}"
+
+    cat > "${bad_opts_dir}/mutates-opts.sh" << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+main() { :; }
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "${@}"
+fi
+EOF
+    chmod +x "${bad_opts_dir}/mutates-opts.sh"
+
+    rc=0
+    output="$(check_script_source_guards "${bad_opts_dir}" 2>&1)" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_script_source_guards rejects top-level set -euo pipefail"
+    assert_contains "${output}" \
+        "ERROR: ${bad_opts_dir}/mutates-opts.sh: mutated shell flags" \
+        "check_script_source_guards reports shell flag mutation"
+    assert_contains "${output}" \
+        "ERROR: ${bad_opts_dir}/mutates-opts.sh: mutated pipefail" \
+        "check_script_source_guards reports pipefail mutation"
+
+    cat > "${bad_var_dir}/clobbers-script-dir.sh" << 'EOF'
+#!/usr/bin/env bash
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+main() { echo "${SCRIPT_DIR}"; }
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "${@}"
+fi
+EOF
+    chmod +x "${bad_var_dir}/clobbers-script-dir.sh"
+
+    rc=0
+    output="$(check_script_source_guards "${bad_var_dir}" 2>&1)" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_script_source_guards rejects unprefixed SCRIPT_DIR mutation"
+    assert_contains "${output}" \
+        "ERROR: ${bad_var_dir}/clobbers-script-dir.sh: mutated SCRIPT_DIR" \
+        "check_script_source_guards reports SCRIPT_DIR clobber"
+
+    cat > "${bad_tmp_dir}/leaks-tmp.sh" << 'EOF'
+#!/usr/bin/env bash
+mktemp "${TMPDIR}/leak.XXXXXX" >/dev/null
+main() { :; }
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "${@}"
+fi
+EOF
+    chmod +x "${bad_tmp_dir}/leaks-tmp.sh"
+
+    rc=0
+    output="$(check_script_source_guards "${bad_tmp_dir}" 2>&1)" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_script_source_guards rejects top-level TMPDIR writes"
+    assert_contains "${output}" \
+        "ERROR: ${bad_tmp_dir}/leaks-tmp.sh: sourcing created files in TMPDIR" \
+        "check_script_source_guards reports TMPDIR leak"
+
     rc=0
     output="$(
         check_script_source_guards "${REPO_ROOT}/.scripts" 2>&1

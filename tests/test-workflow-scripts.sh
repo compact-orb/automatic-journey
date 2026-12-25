@@ -1029,6 +1029,208 @@ test_publish_release() {
     _test_publish_release_digests
 }
 
+test_workflow_scripts_source_guard() {
+    local script=""
+    local name=""
+    local sub_tmp=""
+    local caller_dir=""
+    local guard_out=""
+    local expected=""
+
+    for script in "${WORKFLOW_SCRIPT}" "${INSTALL_SCRIPT}"; do
+        name="$(basename "${script}")"
+        sub_tmp="${TMP_DIR}/src-tmp-${name}"
+        caller_dir="${TMP_DIR}/src-cwd-${name}"
+        mkdir --parents "${sub_tmp}" "${caller_dir}"
+
+        guard_out="$(
+            TMPDIR="${sub_tmp}" bash --noprofile --norc -c '
+                cd "${2}" || exit 1
+                before_flags="$-"
+                SCRIPT_DIR="/caller/scripts"
+                REPO_ROOT="/caller/repo"
+                source "${1}"
+                same="$([[ "$-" == "${before_flags}" ]] && echo yes || echo no)"
+                printf "same=%s|pf=%s|ng=%s|trap=%s|sd=%s|rr=%s|pwd=%s\n" \
+                    "${same}" \
+                    "$(shopt -qo pipefail && echo on || echo off)" \
+                    "$(shopt -q nullglob && echo on || echo off)" \
+                    "$(trap -p EXIT)" \
+                    "${SCRIPT_DIR}" \
+                    "${REPO_ROOT}" \
+                    "${PWD}"
+            ' _ "${script}" "${caller_dir}"
+        )"
+        expected="same=yes|pf=off|ng=off|trap="
+        expected+="|sd=/caller/scripts|rr=/caller/repo|pwd=${caller_dir}"
+        assert_eq "${expected}" "${guard_out}" \
+            "sourcing ${name} leaves options, trap, vars, and cwd intact"
+        assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
+            "sourcing ${name} creates no temporary files"
+    done
+
+    local install_rc_out=""
+    install_rc_out="$(
+        bash --noprofile --norc -c '
+            source "${1}"
+            rc_help=0
+            main --help >/dev/null || rc_help="${?}"
+            rc_bad=0
+            main --unknown >/dev/null 2>&1 || rc_bad="${?}"
+            printf "help=%d|bad=%d|alive=yes\n" "${rc_help}" "${rc_bad}"
+        ' _ "${INSTALL_SCRIPT}"
+    )"
+    assert_eq "help=0|bad=1|alive=yes" "${install_rc_out}" \
+        "install-validation-tools.sh main returns without killing caller"
+}
+
+test_reusable_package_update_helpers_direct() {
+    local work="${TMP_DIR}/workflow-helpers-direct"
+    local valid_env="${work}/valid.env"
+    local bad_line_env="${work}/bad-line.env"
+    local dup_tag_env="${work}/dup-tag.env"
+    local unknown_key_env="${work}/unknown-key.env"
+    local rel_dir="${work}/release"
+    local out=""
+
+    mkdir --parents "${rel_dir}"
+
+    printf 'tag=deps/demo-1.2.3\nasset=demo-1.2.3-deps.tar.xz\n' \
+        > "${valid_env}"
+    printf 'not-a-kv-line\n' > "${bad_line_env}"
+    printf 'tag=deps/demo-1.0\ntag=deps/demo-2.0\n' > "${dup_tag_env}"
+    printf 'foo=bar\n' > "${unknown_key_env}"
+
+    # 1. Direct _parse_release_env tests (valid and error return without exit)
+    out="$(
+        bash --noprofile --norc -c '
+            source "${1}"
+            _parse_release_env "${2}"
+            printf "ok=%s|%s\n" "${_RELEASE_TAG}" "${_RELEASE_ASSET}"
+            rc1=0; _parse_release_env "${3}" 2>/dev/null || rc1="${?}"
+            rc2=0; _parse_release_env "${4}" 2>/dev/null || rc2="${?}"
+            rc3=0; _parse_release_env "${5}" 2>/dev/null || rc3="${?}"
+            printf "rc=%d,%d,%d|alive=yes\n" "${rc1}" "${rc2}" "${rc3}"
+        ' _ "${WORKFLOW_SCRIPT}" "${valid_env}" "${bad_line_env}" \
+            "${dup_tag_env}" "${unknown_key_env}"
+    )"
+    assert_contains "${out}" "ok=deps/demo-1.2.3|demo-1.2.3-deps.tar.xz" \
+        "_parse_release_env parses valid release.env directly"
+    assert_contains "${out}" "rc=1,1,1|alive=yes" \
+        "_parse_release_env returns 1 on errors without killing caller"
+
+    # 2. Direct _validate_release_meta tests
+    out="$(
+        bash --noprofile --norc -c '
+            source "${1}"
+            rc_ok=0
+            _validate_release_meta "app-misc/demo" \
+                "deps/demo-1.2.3" "demo-1.2.3-deps.tar.xz" || rc_ok="${?}"
+            rc_bad_tag=0
+            _validate_release_meta "app-misc/demo" \
+                "deps/other-1.2.3" "other-1.2.3-deps.tar.xz" \
+                2>/dev/null || rc_bad_tag="${?}"
+            rc_bad_asset=0
+            _validate_release_meta "app-misc/demo" \
+                "deps/demo-1.2.3" "wrong-deps.tar.xz" \
+                2>/dev/null || rc_bad_asset="${?}"
+            printf "ok=%d|tag=%d|asset=%d|alive=yes\n" \
+                "${rc_ok}" "${rc_bad_tag}" "${rc_bad_asset}"
+        ' _ "${WORKFLOW_SCRIPT}"
+    )"
+    assert_eq "ok=0|tag=1|asset=1|alive=yes" "${out}" \
+        "_validate_release_meta returns status without killing caller"
+
+    # 3. Direct _check_release_asset_digest tests
+    local sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    local alt="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    out="$(
+        bash --noprofile --norc -c '
+            source "${1}"
+            a="demo-1.0-deps.tar.xz"
+            s="${2}"
+            alt="${3}"
+            j_ok="{\"assets\":[{\"name\":\"${a}\","
+            j_ok+="\"digest\":\"sha256:${s}\"}]}"
+            j_mis="{\"assets\":[{\"name\":\"${a}\","
+            j_mis+="\"digest\":\"sha256:${alt}\"}]}"
+            j_nodig="{\"assets\":[{\"name\":\"${a}\",\"digest\":null}]}"
+            j_start="{\"assets\":[{\"name\":\"${a}\","
+            j_start+="\"state\":\"starter\",\"id\":42}]}"
+            j_empty="{\"assets\":[]}"
+            r_ok="$(_check_release_asset_digest "${a}" "${s}" "${j_ok}")"
+            r_mis="$(_check_release_asset_digest "${a}" "${s}" "${j_mis}")"
+            r_nd="$(_check_release_asset_digest "${a}" "${s}" "${j_nodig}")"
+            r_st="$(_check_release_asset_digest "${a}" "${s}" "${j_start}")"
+            r_em="$(_check_release_asset_digest "${a}" "${s}" "${j_empty}")"
+            printf "exists=%s\nmismatch=%s\nnodig=%s\nstarter=%s\n" \
+                "${r_ok}" "${r_mis}" "${r_nd}" "${r_st}"
+            printf "missing=%s\n" "${r_em}"
+            rc_bad=0
+            _check_release_asset_digest "${a}" "${s}" "not-json" \
+                >/dev/null || rc_bad="${?}"
+            printf "bad_rc=%d\n" "${rc_bad}"
+        ' _ "${WORKFLOW_SCRIPT}" "${sha}" "${alt}"
+    )"
+    assert_contains "${out}" "exists=exists" \
+        "_check_release_asset_digest detects matching digest"
+    assert_contains "${out}" "mismatch=mismatch ${alt}" \
+        "_check_release_asset_digest detects mismatched digest"
+    assert_contains "${out}" "nodig=missing-digest" \
+        "_check_release_asset_digest detects missing digest"
+    assert_contains "${out}" "starter=starter 42" \
+        "_check_release_asset_digest detects starter asset"
+    assert_contains "${out}" "missing=missing" \
+        "_check_release_asset_digest detects missing asset"
+    assert_contains "${out}" "bad_rc=1" \
+        "_check_release_asset_digest returns 1 on invalid JSON"
+
+    # 4. cmd_open_pr error return and select_latest_ebuild stub preservation
+    local stub_log="${work}/open-pr-stub.log"
+    out="$(
+        bash --noprofile --norc -c '
+            source "${1}"
+            rc_empty=0
+            TARGET="" cmd_open_pr 2>/dev/null || rc_empty="${?}"
+            select_latest_ebuild() {
+                printf "stub-select:%s:%s\n" "${1}" "${2}" >> "${STUB_LOG}"
+                return 1
+            }
+            rc_stub=0
+            STUB_LOG="${2}" TARGET="app-misc/demo" COMMIT_MESSAGE="" \
+                cmd_open_pr 2>/dev/null || rc_stub="${?}"
+            printf "empty=%d|stub=%d|alive=yes\n" "${rc_empty}" "${rc_stub}"
+        ' _ "${WORKFLOW_SCRIPT}" "${stub_log}"
+    )"
+    assert_eq "empty=1|stub=1|alive=yes" "${out}" \
+        "cmd_open_pr returns 1 on error without killing caller"
+    assert_eq "stub-select:app-misc/demo:demo" "$(cat "${stub_log}")" \
+        "cmd_open_pr preserves and invokes pre-defined select_latest_ebuild"
+
+    # 5. cmd_publish_release preserves pre-defined net_retry stub
+    printf 'tag=deps/demo-1.0\nasset=demo-1.0-deps.tar.xz\n' \
+        > "${rel_dir}/release.env"
+    printf 'payload\n' > "${rel_dir}/demo-1.0-deps.tar.xz"
+    out="$(
+        bash --noprofile --norc -c '
+            source "${1}"
+            net_retry() {
+                printf "stub-net-retry:%s\n" "${1}"
+                return 1
+            }
+            rc_pub=0
+            TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${2}" \
+                cmd_publish_release 2>/dev/null || rc_pub="${?}"
+            printf "pub_rc=%d|alive=yes\n" "${rc_pub}"
+            net_retry "still-stub" || true
+        ' _ "${WORKFLOW_SCRIPT}" "${rel_dir}"
+    )"
+    assert_contains "${out}" "pub_rc=1|alive=yes" \
+        "cmd_publish_release returns 1 without killing caller"
+    assert_contains "${out}" "stub-net-retry:still-stub" \
+        "cmd_publish_release preserves pre-defined net_retry stub"
+}
+
 test_validate_target
 test_run_update
 test_check_changes
@@ -1037,4 +1239,6 @@ test_publish_release
 test_open_pr
 test_cli_usage_and_errors
 test_install_validation_tools
+test_workflow_scripts_source_guard
+test_reusable_package_update_helpers_direct
 echo "All workflow script tests passed."

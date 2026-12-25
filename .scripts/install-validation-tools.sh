@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # Install python3-yaml and shellcheck for repository linting.
 
-set -euo pipefail
-
 usage() {
     printf '%s\n' \
         'Usage: install-validation-tools.sh [options]' \
@@ -14,21 +12,23 @@ usage() {
 }
 
 main() {
+    set -euo pipefail
+
     while (( ${#} > 0 )); do
         case "${1}" in
             -h|--help)
                 if (( ${#} > 1 )); then
                     echo "Error: Unexpected argument: ${2}" >&2
                     usage >&2
-                    exit 1
+                    return 1
                 fi
                 usage
-                exit 0
+                return 0
                 ;;
             *)
                 echo "Error: Unknown argument: ${1}" >&2
                 usage >&2
-                exit 1
+                return 1
                 ;;
         esac
     done
