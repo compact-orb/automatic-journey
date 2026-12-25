@@ -243,7 +243,7 @@ _sync_release_asset_attempt() {
     _ref_need_refetch=1
 
     if ! check_out="$(_check_release_asset_digest \
-        "${asset}" "${local_sha}" "${_ref_release_json}" 2>/dev/null)"; then
+        "${asset}" "${local_sha}" "${_ref_release_json}")"; then
         printf 'Error: Invalid release API response for %s.\n' "${tag}" >&2
         return 76
     fi
