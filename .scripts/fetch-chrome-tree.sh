@@ -17,12 +17,8 @@ fi
 
 _FETCH_CHROME_DEFAULT_MIRROR_DIR="/tmp/gentoo-mirror"
 _FETCH_CHROME_DEFAULT_REPO_URL="https://github.com/gentoo-mirror/gentoo.git"
-_FETCH_CHROME_MIRROR_DIR=""
-_FETCH_CHROME_MIRROR_PARENT=""
-_FETCH_CHROME_REPO_URL=""
 _FETCH_CHROME_VERIFY_GIT=""
 _FETCH_CHROME_GPG_DIR=""
-_FETCH_CHROME_TREE_OID=""
 
 usage() {
     cat << 'EOF'
@@ -45,19 +41,59 @@ Environment:
 EOF
 }
 
+parse_args() {
+    local -a positional_args=()
+
+    SHOW_HELP=0
+    MIRROR_ARG="${_FETCH_CHROME_DEFAULT_MIRROR_DIR}"
+    while (( ${#} > 0 )); do
+        case "${1}" in
+            -h|--help)
+                SHOW_HELP=1
+                return 0
+                ;;
+            --)
+                shift
+                positional_args+=("${@}")
+                break
+                ;;
+            -*)
+                echo "Error: Unknown option: ${1}" >&2
+                usage >&2
+                return 1
+                ;;
+            *)
+                positional_args+=("${1}")
+                shift
+                ;;
+        esac
+    done
+
+    MIRROR_ARG="${positional_args[0]:-${_FETCH_CHROME_DEFAULT_MIRROR_DIR}}"
+}
+
 _fallback_sparse_clone_attempt() {
-    cd "${_FETCH_CHROME_MIRROR_PARENT}" || return
-    rm --force --recursive -- "${_FETCH_CHROME_MIRROR_DIR}" || return
-    net_git clone \
-        --depth=1 \
-        --filter=blob:none \
-        --no-checkout \
-        --sparse \
-        "${_FETCH_CHROME_REPO_URL}" \
-        "${_FETCH_CHROME_MIRROR_DIR}" || return
-    cd "${_FETCH_CHROME_MIRROR_DIR}" || return
-    git sparse-checkout set www-client/google-chrome || return
-    net_git checkout || return
+    local mirror_dir="${1}"
+    local repo_url="${2}"
+    local mirror_parent=""
+    local target_dir=""
+
+    mirror_parent="$(cd "$(dirname "${mirror_dir}")" && pwd)" || return
+    target_dir="${mirror_parent}/$(basename "${mirror_dir}")"
+    (
+        cd "${mirror_parent}" || exit
+        rm --force --recursive -- "${target_dir}" || exit
+        net_git clone \
+            --depth=1 \
+            --filter=blob:none \
+            --no-checkout \
+            --sparse \
+            "${repo_url}" \
+            "${target_dir}" || exit
+        cd "${target_dir}" || exit
+        git sparse-checkout set www-client/google-chrome || exit
+        net_git checkout || exit
+    )
 }
 
 _cleanup_fetch_chrome_tmp() {
@@ -72,19 +108,24 @@ _cleanup_fetch_chrome_tmp() {
 }
 
 fallback_sparse_clone() {
-    local reason="${1:-GitHub API request failed}"
+    local mirror_dir="${1}"
+    local repo_url="${2}"
+    local reason="${3:-GitHub API request failed}"
+    local key_file="${4:-${_FETCH_CHROME_KEY_FILE}}"
+    local gpg_track_var="${5-_FETCH_CHROME_GPG_DIR}"
 
     printf 'Warning: %s; ' "${reason}" >&2
     printf 'falling back to sparse-checkout clone.\n' >&2
     NET_RETRY_LABEL="git sparse-clone" \
-        net_retry _fallback_sparse_clone_attempt
+        net_retry _fallback_sparse_clone_attempt \
+            "${mirror_dir}" "${repo_url}" || return
     if ! gpg_verify_pinned_commit \
-        "${_FETCH_CHROME_MIRROR_DIR}" \
+        "${mirror_dir}" \
         "HEAD" \
-        "${_FETCH_CHROME_KEY_FILE}" \
-        _FETCH_CHROME_GPG_DIR; then
+        "${key_file}" \
+        "${gpg_track_var}"; then
         rm --force --recursive -- \
-            "${_FETCH_CHROME_MIRROR_DIR}/www-client/google-chrome"
+            "${mirror_dir}/www-client/google-chrome"
         return 1
     fi
 }
@@ -142,13 +183,40 @@ resolve_verified_child_tree() {
     printf '%s\n' "${child_oid}"
 }
 
+# Walk root_tree -> www-client -> google-chrome via verified GitHub trees.
+# Propagates exit 2 on transient API errors and exit 1 on integrity failures.
+resolve_chrome_tree_oid() {
+    local root_tree="${1}"
+    local verify_git="${2:-${_FETCH_CHROME_VERIFY_GIT:-}}"
+    local current_oid="${root_tree}"
+    local child_name
+    local rc=0
+
+    for child_name in www-client google-chrome; do
+        rc=0
+        current_oid="$(
+            resolve_verified_child_tree \
+                "${current_oid}" "${child_name}" "${verify_git}"
+        )" || rc="${?}"
+        if (( rc != 0 )); then
+            return "${rc}"
+        fi
+    done
+
+    printf '%s\n' "${current_oid}"
+}
+
 # Fetch the verified tree OID directly into the partial mirror clone:
 # GIT_NO_LAZY_FETCH=1 disables implicit promisor fetches,
 # fetch.negotiationAlgorithm=noop skips ref negotiation for a raw OID,
 # and --no-filter ensures all tree objects and blobs are downloaded.
 _fetch_chrome_tree_oid() {
-    printf '%s\n' "${_FETCH_CHROME_TREE_OID}" |
+    local tree_oid="${1}"
+    local mirror_dir="${2:-.}"
+
+    printf '%s\n' "${tree_oid}" |
         GIT_NO_LAZY_FETCH=1 net_git \
+            -C "${mirror_dir}" \
             -c fetch.negotiationAlgorithm=noop fetch \
             --no-filter \
             --no-tags \
@@ -160,95 +228,63 @@ _fetch_chrome_tree_oid() {
 main() {
     set -euo pipefail
 
-    _FETCH_CHROME_MIRROR_DIR=""
-    _FETCH_CHROME_MIRROR_PARENT=""
-    _FETCH_CHROME_REPO_URL=""
     _FETCH_CHROME_VERIFY_GIT=""
     _FETCH_CHROME_GPG_DIR=""
-    _FETCH_CHROME_TREE_OID=""
 
-    local -a positional_args=()
-    while (( ${#} > 0 )); do
-        case "${1}" in
-            -h|--help)
-                usage
-                return 0
-                ;;
-            --)
-                shift
-                positional_args+=("${@}")
-                break
-                ;;
-            -*)
-                echo "Error: Unknown option: ${1}" >&2
-                usage >&2
-                return 1
-                ;;
-            *)
-                positional_args+=("${1}")
-                shift
-                ;;
-        esac
-    done
+    local SHOW_HELP=0
+    local MIRROR_ARG=""
+    parse_args "${@}" || return "${?}"
+    if (( SHOW_HELP == 1 )); then
+        usage
+        return 0
+    fi
 
-    local default_mirror="${_FETCH_CHROME_DEFAULT_MIRROR_DIR}"
-    local default_url="${_FETCH_CHROME_DEFAULT_REPO_URL}"
-    local mirror_arg="${positional_args[0]:-${default_mirror}}"
-    if [[ ! -d "${mirror_arg}" ]]; then
+    if [[ ! -d "${MIRROR_ARG}" ]]; then
         printf 'Error: Mirror directory does not exist: %s\n' \
-            "${mirror_arg}" >&2
+            "${MIRROR_ARG}" >&2
         return 1
     fi
-    _FETCH_CHROME_MIRROR_DIR="$(cd "${mirror_arg}" && pwd)"
-    _FETCH_CHROME_MIRROR_PARENT="$(dirname "${_FETCH_CHROME_MIRROR_DIR}")"
-    _FETCH_CHROME_REPO_URL="${GENTOO_MIRROR_URL:-${default_url}}"
+
+    local mirror_dir repo_url root_tree tree_oid
+    mirror_dir="$(cd "${MIRROR_ARG}" && pwd)"
+    repo_url="${GENTOO_MIRROR_URL:-${_FETCH_CHROME_DEFAULT_REPO_URL}}"
 
     _FETCH_CHROME_VERIFY_GIT="$(mktemp --directory)"
     trap _cleanup_fetch_chrome_tmp EXIT
     git init --bare --quiet "${_FETCH_CHROME_VERIFY_GIT}"
 
-    cd "${_FETCH_CHROME_MIRROR_DIR}"
-
-    local root_tree
-    root_tree="$(git cat-file -p HEAD | awk '$1 == "tree" { print $2; exit }')"
+    root_tree="$(
+        git -C "${mirror_dir}" cat-file -p HEAD |
+            awk '$1 == "tree" { print $2; exit }'
+    )"
     if [[ ! "${root_tree}" =~ ^[0-9a-f]{40}$ ]]; then
         echo "Error: Failed to read root tree OID from HEAD." >&2
         return 1
     fi
 
     local rc=0
-    local www_client_tree
-    www_client_tree="$(
-        resolve_verified_child_tree \
-            "${root_tree}" "www-client" "${_FETCH_CHROME_VERIFY_GIT}"
+    tree_oid="$(
+        resolve_chrome_tree_oid \
+            "${root_tree}" "${_FETCH_CHROME_VERIFY_GIT}"
     )" || rc="${?}"
     if (( rc == 2 )); then
-        fallback_sparse_clone
+        fallback_sparse_clone "${mirror_dir}" "${repo_url}"
         return 0
     elif (( rc != 0 )); then
         return "${rc}"
     fi
 
-    rc=0
-    _FETCH_CHROME_TREE_OID="$(
-        resolve_verified_child_tree \
-            "${www_client_tree}" "google-chrome" "${_FETCH_CHROME_VERIFY_GIT}"
-    )" || rc="${?}"
-    if (( rc == 2 )); then
-        fallback_sparse_clone
-        return 0
-    elif (( rc != 0 )); then
-        return "${rc}"
-    fi
-
-    if ! NET_RETRY_LABEL="git fetch" net_retry _fetch_chrome_tree_oid; then
-        fallback_sparse_clone "Tree OID fetch failed"
+    if ! NET_RETRY_LABEL="git fetch" \
+        net_retry _fetch_chrome_tree_oid "${tree_oid}" "${mirror_dir}"; then
+        fallback_sparse_clone \
+            "${mirror_dir}" "${repo_url}" "Tree OID fetch failed"
         return 0
     fi
 
-    mkdir --parents www-client/google-chrome
-    GIT_NO_LAZY_FETCH=1 git archive "${_FETCH_CHROME_TREE_OID}" |
-        tar -x -C www-client/google-chrome
+    local extract_dir="${mirror_dir}/www-client/google-chrome"
+    mkdir --parents "${extract_dir}"
+    GIT_NO_LAZY_FETCH=1 git -C "${mirror_dir}" archive "${tree_oid}" |
+        tar -x -C "${extract_dir}"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
