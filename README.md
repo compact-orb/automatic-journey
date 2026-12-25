@@ -212,13 +212,21 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
   - `tests/test-profile-bashrc.sh`: `profiles/features/optimize/profile.bashrc`
     and `lib-package-env.sh`.
   - `tests/test-sync-chrome.sh`: `.scripts/sync-chrome.sh`.
+  - `tests/test-update-amneziawg-modules.sh`:
+    `.scripts/update-amneziawg-modules.sh`.
   - `tests/test-update-chrome.sh`: `.scripts/update-chrome.sh`.
-  - `tests/test-updaters.sh`: package updater scripts (`update-windscribe.sh`,
-    `update-amneziawg-modules.sh`, `update-mcpelauncher.sh`,
-    `update-nightcap.sh`, `update-vaultwarden.sh`,
-    `update-vaultwarden-web.sh`, `update-mail-mcp.sh`, and
-    `update-mcp-auth-proxy.sh`) and `tests/test_git_crates.py` (unit tests
-    for `.scripts/git_crates.py`).
+  - `tests/test-update-mail-mcp.sh`: `.scripts/update-mail-mcp.sh` and
+    `tests/test_cargo_crates.py` (unit tests for `.scripts/cargo_crates.py`).
+  - `tests/test-update-mcp-auth-proxy.sh`: `.scripts/update-mcp-auth-proxy.sh`.
+  - `tests/test-update-mcpelauncher.sh`: `.scripts/update-mcpelauncher.sh`.
+  - `tests/test-update-nightcap.sh`: `.scripts/update-nightcap.sh`.
+  - `tests/test-update-vaultwarden-web.sh`:
+    `.scripts/update-vaultwarden-web.sh`.
+  - `tests/test-update-vaultwarden.sh`: `.scripts/update-vaultwarden.sh` and
+    `tests/test_git_crates.py` (unit tests for `.scripts/git_crates.py`).
+  - `tests/test-update-windscribe.sh`: `.scripts/update-windscribe.sh`.
+  - `tests/test-updaters-common.sh`: cross-updater CLI, PR-branch skip,
+    template selection, and validation contract tests.
   - `tests/test-vaultwarden-ebuild.sh`: `app-admin/vaultwarden` ebuild metadata
     and hook tests.
   - `tests/test-windscribe-bin-ebuild.sh`: `net-vpn/windscribe-bin` ebuild

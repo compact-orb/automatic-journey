@@ -38,223 +38,74 @@ Environment:
 EOF
 }
 
+fetch_crate_dist() {
+    local name="${1}" cver="${2}" expected_sha="${3}"
+    local out_dir="${4}" out_file="${5}"
+    local dist="${name}-${cver}.crate"
+    local url="https://static.crates.io/crates/${name}/${dist}"
+    local dest="${out_dir}/${dist}"
+    local entry actual_sha
+
+    if [[ "${dist}" == */* || "${dist}" == *..* ]]; then
+        printf 'Error: crate path escapes work dir: %s\n' "${dist}" >&2
+        return 1
+    fi
+    entry="$(dist_manifest_entry "${url}" "${dest}" "${dist}")" || {
+        rm --force "${dest}"
+        return 1
+    }
+    actual_sha="$(sha256sum "${dest}" | awk '{print $1}')"
+    rm --force "${dest}"
+    if [[ "${actual_sha}" != "${expected_sha}" ]]; then
+        printf 'Error: SHA-256 mismatch for %s: expected %s, got %s\n' \
+            "${dist}" "${expected_sha}" "${actual_sha}" >&2
+        return 1
+    fi
+    printf '%s\n' "${entry}" > "${out_file}"
+}
+
 sync_crates_and_manifest() {
-    local tarball="${1}"
-    local ver="${2}"
-    local src_entry="${3}"
-    local old_manifest="${4}"
-    local staged_ebuild="${5}"
-    local staged_manifest="${6}"
-    local work_dir="${7}"
+    local tarball="${1}" ver="${2}" src_entry="${3}"
+    local old_manifest="${4}" staged_ebuild="${5}"
+    local staged_manifest="${6}" work_dir="${7}"
+    local plan_json="${work_dir}/crates-plan.json"
+    local missing_tsv="${work_dir}/crates-missing.tsv"
+    local fetched="${work_dir}/crates-fetched.Manifest"
+    local fetch_dir="${work_dir}/crates"
+    local max_jobs=8 active=0 idx=0 failed=0 name cver sha
 
-    python3 - "${tarball}" "${ver}" "${src_entry}" "${old_manifest}" \
-        "${staged_ebuild}" "${staged_manifest}" "${work_dir}" << 'PYEOF'
-from concurrent.futures import ThreadPoolExecutor, as_completed
-import hashlib
-import os
-from pathlib import Path
-import re
-import subprocess
-import sys
-import tarfile
-import tomllib
+    mkdir --parents "${fetch_dir}"
+    python3 -B "${SCRIPT_DIR}/cargo_crates.py" plan \
+        "${tarball}" "${ver}" "${old_manifest}" \
+        "${plan_json}" "${missing_tsv}"
 
-REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
-CRATE_URL = "https://static.crates.io/crates/{name}/{name}-{ver}.crate"
-CRATE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
-_SEMVER_SEG = r"[0-9A-Za-z][0-9A-Za-z-]*(?:\.[0-9A-Za-z][0-9A-Za-z-]*)*"
-CRATE_VER_RE = re.compile(
-    rf"^\d+\.\d+\.\d+(?:-{_SEMVER_SEG})?(?:\+{_SEMVER_SEG})?$"
-)
-CRATES_ENTRY_RE = re.compile(
-    rf"^[A-Za-z][A-Za-z0-9_-]*@\d+\.\d+\.\d+"
-    rf"(?:-{_SEMVER_SEG})?(?:\+{_SEMVER_SEG})?$"
-)
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+    while IFS=$'\t' read -r name cver sha; do
+        [[ -n "${name}" ]] || continue
+        idx=$(( idx + 1 ))
+        fetch_crate_dist "${name}" "${cver}" "${sha}" \
+            "${fetch_dir}" "${fetch_dir}/${idx}.dist" &
+        active=$(( active + 1 ))
+        if (( active >= max_jobs )); then
+            wait -n || failed=1
+            active=$(( active - 1 ))
+        fi
+    done < "${missing_tsv}"
 
+    while (( active > 0 )); do
+        wait -n || failed=1
+        active=$(( active - 1 ))
+    done
+    if (( failed != 0 )); then
+        return 1
+    fi
 
-def load_existing_manifest(path: Path) -> dict[str, str]:
-    entries: dict[str, str] = {}
-    if not path.is_file():
-        return entries
-    for line in path.read_text(encoding="utf-8").splitlines():
-        parts = line.split()
-        if len(parts) >= 2 and parts[0] == "DIST":
-            entries[parts[1]] = line
-    return entries
-
-
-def normalize_rust_ver(raw: str) -> str:
-    if not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", raw):
-        raise SystemExit(f"Error: invalid rust-version: {raw!r}")
-    return f"{raw}.0" if raw.count(".") == 1 else raw
-
-
-def validate_crate_name(raw: object) -> str:
-    if not isinstance(raw, str) or not CRATE_NAME_RE.fullmatch(raw):
-        raise SystemExit(f"Error: invalid Cargo.lock crate name: {raw!r}")
-    return raw
-
-
-def validate_crate_ver(raw: object) -> str:
-    if (
-        not isinstance(raw, str)
-        or ".." in raw
-        or not CRATE_VER_RE.fullmatch(raw)
-    ):
-        raise SystemExit(f"Error: invalid Cargo.lock crate version: {raw!r}")
-    return raw
-
-
-def validate_checksum(raw: object, name: str, ver: str) -> str:
-    if not isinstance(raw, str) or not SHA256_RE.fullmatch(raw):
-        raise SystemExit(
-            f"Error: invalid or missing SHA-256 checksum for "
-            f"{name}@{ver}: {raw!r}"
-        )
-    return raw
-
-
-def fetch_crate(
-    item: tuple[str, str, str], work_dir: Path
-) -> tuple[str, str]:
-    name, ver, expected_sha256 = item
-    dist = f"{name}-{ver}.crate"
-    root = work_dir.resolve()
-    dest = (root / dist).resolve()
-    if dest.parent != root:
-        raise SystemExit(f"Error: crate path escapes work dir: {dist!r}")
-    url = CRATE_URL.format(name=name, ver=ver)
-    cmd = [
-        "curl",
-        "--connect-timeout", os.environ.get("NET_CONNECT_TIMEOUT", "15"),
-        "--fail",
-        "--location",
-        "--max-time", os.environ.get("NET_MAX_TIME", "120"),
-        "--output", str(dest),
-        "--proto", "=https",
-        "--proto-redir", "=https",
-        "--retry", os.environ.get("NET_CURL_RETRIES", "4"),
-        "--retry-all-errors",
-        "--retry-delay", os.environ.get("NET_RETRY_DELAY", "2"),
-        "--show-error",
-        "--silent",
-        "--tlsv1.2",
-        "--",
-        url,
-    ]
-    try:
-        subprocess.run(cmd, check=True)
-        data = dest.read_bytes()
-    finally:
-        dest.unlink(missing_ok=True)
-    actual_sha256 = hashlib.sha256(data).hexdigest()
-    if actual_sha256 != expected_sha256:
-        raise SystemExit(
-            f"Error: SHA-256 mismatch for {dist}: "
-            f"expected {expected_sha256}, got {actual_sha256}"
-        )
-    b2 = hashlib.blake2b(data).hexdigest()
-    sha512 = hashlib.sha512(data).hexdigest()
-    return dist, f"DIST {dist} {len(data)} BLAKE2B {b2} SHA512 {sha512}"
-
-
-def main() -> None:
-    tarball, ver, src_entry, old_manifest, ebuild_p, man_p, work_p = (
-        sys.argv[1:]
-    )
-    prefix = f"mail-mcp-{ver}"
-    with tarfile.open(tarball, "r:gz") as tf:
-        toml_f = tf.extractfile(f"{prefix}/Cargo.toml")
-        lock_f = tf.extractfile(f"{prefix}/Cargo.lock")
-        if toml_f is None or lock_f is None:
-            raise SystemExit(
-                f"Error: missing Cargo.toml or Cargo.lock in {prefix}"
-            )
-        cargo_toml = tomllib.loads(toml_f.read().decode("utf-8"))
-        cargo_lock = tomllib.loads(lock_f.read().decode("utf-8"))
-
-    raw_rv = cargo_toml.get("package", {}).get("rust-version", "")
-    rust_ver = normalize_rust_ver(str(raw_rv))
-
-    packages = cargo_lock.get("package", [])
-    if not isinstance(packages, list):
-        raise SystemExit("Error: invalid Cargo.lock package list")
-
-    crates: dict[str, tuple[str, str, str]] = {}
-    for pkg in packages:
-        if not isinstance(pkg, dict):
-            raise SystemExit(
-                f"Error: invalid Cargo.lock package entry: {pkg!r}"
-            )
-        name = validate_crate_name(pkg.get("name"))
-        pver = validate_crate_ver(pkg.get("version"))
-        src = pkg.get("source")
-        if src == REGISTRY:
-            checksum = validate_checksum(pkg.get("checksum"), name, pver)
-            crates[f"{name}@{pver}"] = (name, pver, checksum)
-        elif src is not None or name != "mail-mcp":
-            raise SystemExit(
-                f"Error: unsupported non-crates.io dep: {name}@{pver} ({src})"
-            )
-
-    existing = load_existing_manifest(Path(old_manifest))
-    manifest_lines = [src_entry]
-    missing: list[tuple[str, str, str]] = []
-    reused = 0
-    for key in sorted(crates, key=lambda s: s.encode("utf-8")):
-        name, pver, checksum = crates[key]
-        dist = f"{name}-{pver}.crate"
-        if dist in existing:
-            manifest_lines.append(existing[dist])
-            reused += 1
-        else:
-            missing.append((name, pver, checksum))
-
-    print(f"Crates: {len(crates)} total ({reused} reused, {len(missing)} new)")
-    work_dir = Path(work_p)
-    if missing:
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            futs = [
-                pool.submit(fetch_crate, item, work_dir)
-                for item in missing
-            ]
-            for fut in as_completed(futs):
-                _, line = fut.result()
-                manifest_lines.append(line)
-
-    sorted_keys = sorted(crates, key=lambda s: s.encode("utf-8"))
-    for key in sorted_keys:
-        if not CRATES_ENTRY_RE.fullmatch(key):
-            raise SystemExit(f"Error: invalid CRATES entry: {key!r}")
-    crates_block = (
-        'CRATES="\n' + "".join(f"\t{k}\n" for k in sorted_keys) + '"'
-    )
-
-    ebuild_path = Path(ebuild_p)
-    text = ebuild_path.read_text(encoding="utf-8")
-    text, n_crates = re.subn(
-        r'^CRATES="[^"]*"', lambda _: crates_block, text, flags=re.MULTILINE
-    )
-    if n_crates != 1:
-        raise SystemExit(f"Error: expected 1 CRATES block, found {n_crates}")
-    text, n_rv = re.subn(
-        r'^RUST_MIN_VER="[^"]*"',
-        lambda _: f'RUST_MIN_VER="{rust_ver}"',
-        text,
-        flags=re.MULTILINE,
-    )
-    if n_rv != 1:
-        raise SystemExit(f"Error: expected 1 RUST_MIN_VER line, found {n_rv}")
-    ebuild_path.write_text(text, encoding="utf-8")
-
-    manifest_lines.sort(key=lambda s: s.encode("utf-8"))
-    Path(man_p).write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
-    print(f"Set RUST_MIN_VER=\"{rust_ver}\"")
-
-
-main()
-PYEOF
+    : > "${fetched}"
+    if (( idx > 0 )); then
+        cat "${fetch_dir}"/*.dist > "${fetched}"
+    fi
+    python3 -B "${SCRIPT_DIR}/cargo_crates.py" apply \
+        "${plan_json}" "${src_entry}" "${fetched}" \
+        "${staged_ebuild}" "${staged_manifest}"
 }
 
 parse_updater_args usage "${@}"
