@@ -672,6 +672,181 @@ test_check_chrome_upstream_git_show_retries() {
         "check-chrome-upstream.sh leaves no temp files on failure"
 }
 
+test_check_chrome_upstream_source_guard() {
+    local sub_tmp="${TMP_DIR}/check-chrome-source-tmp"
+    local caller_dir="${TMP_DIR}/check-chrome-caller-cwd"
+    local guard_out
+
+    mkdir --parents "${sub_tmp}" "${caller_dir}"
+
+    guard_out="$(
+        TMPDIR="${sub_tmp}" bash -c '
+            cd "'"${caller_dir}"'"
+            SCRIPT_DIR="/caller/scripts"
+            REPO_ROOT="/caller/repo"
+            source "'"${SCRIPT_DIR}/check-chrome-upstream.sh"'"
+            printf "e=%s|nullglob=%s|trap=%s|sd=%s|rr=%s|pwd=%s\n" \
+                "$([[ $- == *e* ]] && echo on || echo off)" \
+                "$(shopt -q nullglob && echo on || echo off)" \
+                "$(trap -p EXIT)" \
+                "${SCRIPT_DIR}" \
+                "${REPO_ROOT}" \
+                "${PWD}"
+        '
+    )"
+    local expected="e=off|nullglob=off|trap="
+    expected+="|sd=/caller/scripts|rr=/caller/repo|pwd=${caller_dir}"
+    assert_eq "${expected}" "${guard_out}" \
+        "sourcing check-chrome-upstream.sh leaves state intact"
+    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
+        "sourcing check-chrome-upstream.sh creates no temporary files"
+
+    guard_out="$(
+        bash -c '
+            set -euo pipefail
+            widevine_manifest_entry() { printf "stub-wv\n"; }
+            net_retry() { printf "stub-net-retry\n"; }
+            source "'"${SCRIPT_DIR}/check-chrome-upstream.sh"'"
+            widevine_manifest_entry
+            net_retry
+        '
+    )"
+    assert_eq "$(printf 'stub-wv\nstub-net-retry')" "${guard_out}" \
+        "sourcing check-chrome-upstream.sh preserves pre-defined stubs"
+}
+
+test_check_chrome_upstream_helpers_direct() {
+    local work="${TMP_DIR}/check-chrome-direct"
+    local sub_tmp="${work}/tmp"
+    local gh_out="${work}/github_output"
+    local wv_line="DIST libwidevinecdm-0123456789abcdef.so 10 BLAKE2B aa"
+    local out=""
+    local rc=0
+
+    mkdir --parents "${sub_tmp}"
+
+    # 1. Direct unit tests for emit_should_update
+    out="$(
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        unset GITHUB_OUTPUT
+        emit_should_update "true"
+    )"
+    assert_eq "should_update=true" "${out}" \
+        "emit_should_update writes to stdout when GITHUB_OUTPUT is unset"
+
+    : > "${gh_out}"
+    out="$(
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        GITHUB_OUTPUT="${gh_out}" emit_should_update "false"
+    )"
+    assert_eq "" "${out}" \
+        "emit_should_update writes nothing to stdout with GITHUB_OUTPUT"
+    assert_eq "should_update=false" "$(cat "${gh_out}")" \
+        "emit_should_update appends to GITHUB_OUTPUT file"
+
+    # 2. Direct unit tests for widevine_is_up_to_date
+    rc=0
+    (
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        widevine_is_up_to_date ""
+    ) || rc="${?}"
+    assert_eq "2" "${rc}" \
+        "widevine_is_up_to_date returns 2 for empty recorded line"
+
+    rc=0
+    out="$(
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        WIDEVINE_URL="http://insecure.invalid/libwidevinecdm.so" \
+            widevine_is_up_to_date "${wv_line}" 2>&1
+    )" || rc="${?}"
+    assert_eq "3" "${rc}" \
+        "widevine_is_up_to_date returns 3 for non-HTTPS WIDEVINE_URL"
+    assert_contains "${out}" "WIDEVINE_URL must use https://" \
+        "widevine_is_up_to_date warns on non-HTTPS WIDEVINE_URL"
+
+    rc=0
+    (
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        widevine_manifest_entry() { printf '%s\n' "${wv_line}"; }
+        TMPDIR="${sub_tmp}" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            widevine_is_up_to_date "${wv_line}"
+    ) || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "widevine_is_up_to_date returns 0 when entry matches"
+    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
+        "widevine_is_up_to_date cleans temp dir on match"
+
+    rc=0
+    (
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        widevine_manifest_entry() { printf 'DIST different\n'; }
+        TMPDIR="${sub_tmp}" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            widevine_is_up_to_date "${wv_line}"
+    ) || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "widevine_is_up_to_date returns 1 when entry differs"
+
+    rc=0
+    out="$(
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        widevine_manifest_entry() { return 1; }
+        TMPDIR="${sub_tmp}" \
+        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
+            widevine_is_up_to_date "${wv_line}" 2>&1
+    )" || rc="${?}"
+    assert_eq "3" "${rc}" \
+        "widevine_is_up_to_date returns 3 when fetch fails"
+    assert_contains "${out}" "Warning: Failed to fetch" \
+        "widevine_is_up_to_date warns when fetch fails"
+    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
+        "widevine_is_up_to_date cleans temp dir on fetch failure"
+
+    # 3. Direct unit tests for check_widevine_manifest
+    local manifest_text
+    manifest_text="$(printf 'DIST other.tar.gz 1\n%s\n' "${wv_line}")"
+    local seen_file="${work}/seen-wv-line"
+    : > "${gh_out}"
+    out="$(
+        # shellcheck source=.scripts/check-chrome-upstream.sh
+        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+        widevine_is_up_to_date() {
+            printf '%s' "${1}" > "${seen_file}"
+            return 0
+        }
+        GITHUB_OUTPUT="${gh_out}" \
+            check_widevine_manifest "${manifest_text}" "origin/auto-update"
+    )"
+    assert_eq "${wv_line}" "$(cat "${seen_file}")" \
+        "check_widevine_manifest extracts Widevine DIST line"
+    assert_eq "should_update=false" "$(cat "${gh_out}")" \
+        "check_widevine_manifest emits false on up-to-date Widevine"
+    assert_contains "${out}" "already up to date on origin/auto-update" \
+        "check_widevine_manifest logs branch-scoped up-to-date message"
+
+    local case_rc
+    for case_rc in 1 2 3; do
+        : > "${gh_out}"
+        out="$(
+            # shellcheck source=.scripts/check-chrome-upstream.sh
+            source "${SCRIPT_DIR}/check-chrome-upstream.sh"
+            widevine_is_up_to_date() { return "${case_rc}"; }
+            GITHUB_OUTPUT="${gh_out}" \
+                check_widevine_manifest "${manifest_text}"
+        )"
+        assert_eq "should_update=true" "$(cat "${gh_out}")" \
+            "check_widevine_manifest emits true on wv_rc=${case_rc}"
+    done
+}
+
 test_check_chrome_upstream_help
 test_check_chrome_upstream_manual_and_fallbacks
 test_check_chrome_upstream_local_and_widevine_drift
@@ -680,4 +855,6 @@ test_check_chrome_upstream_widevine_errors_and_missing_manifest
 test_check_chrome_upstream_custom_pr_branch_normalization
 test_check_chrome_upstream_pr_branch_manifest_read_errors
 test_check_chrome_upstream_git_show_retries
+test_check_chrome_upstream_source_guard
+test_check_chrome_upstream_helpers_direct
 echo "All check-chrome-upstream tests passed."

@@ -1,24 +1,44 @@
 #!/usr/bin/env bash
 # Push package update changes to a dedicated branch and open or update a PR.
 
-set -euo pipefail
+_GITHUB_PR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if ! declare -F net_retry >/dev/null 2>&1; then
+    # shellcheck source=.scripts/lib-net.sh
+    source "${_GITHUB_PR_DIR}/lib-net.sh"
+fi
+if ! declare -F pr_branch_fetch >/dev/null 2>&1; then
+    # shellcheck source=.scripts/lib-pr-branch.sh
+    source "${_GITHUB_PR_DIR}/lib-pr-branch.sh"
+fi
 
-# shellcheck source=.scripts/lib-net.sh
-source "${SCRIPT_DIR}/lib-net.sh"
-# shellcheck source=.scripts/lib-pr-branch.sh
-source "${SCRIPT_DIR}/lib-pr-branch.sh"
+_GITHUB_PR_AUTHOR_NAME="github-actions[bot]"
+_GITHUB_PR_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+_GITHUB_PR_BODY_MAX_CHARS=60000
+_GITHUB_PR_MANIFEST_INLINE_MAX_LINES=50
+_GITHUB_PR_MANIFEST_INLINE_MAX_BYTES=16384
 
-BASE_BRANCH="${GITHUB_REF_NAME:-main}"
-PR_BRANCH=""
-COMMIT_MSG=""
-TARGET_DIR=""
-AUTHOR_NAME="github-actions[bot]"
-AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
-PR_BODY_MAX_CHARS=60000
-MANIFEST_INLINE_MAX_LINES=50
-MANIFEST_INLINE_MAX_BYTES=16384
+_GITHUB_PR_BASE_BRANCH=""
+_GITHUB_PR_BRANCH=""
+_GITHUB_PR_COMMIT_MSG=""
+_GITHUB_PR_TARGET_DIR=""
+_GITHUB_PR_REPO=""
+_GITHUB_PR_BASE_OID=""
+_GITHUB_PR_TREE_OID=""
+_GITHUB_PR_CONFLICT_PR=""
+_GITHUB_PR_TMP_INDEX=""
+_GITHUB_PR_TMP_BODY=""
+
+_cleanup_github_pr_tmp() {
+    if [[ -n "${_GITHUB_PR_TMP_INDEX:-}" ]]; then
+        rm --force "${_GITHUB_PR_TMP_INDEX}"
+        _GITHUB_PR_TMP_INDEX=""
+    fi
+    if [[ -n "${_GITHUB_PR_TMP_BODY:-}" ]]; then
+        rm --force "${_GITHUB_PR_TMP_BODY}"
+        _GITHUB_PR_TMP_BODY=""
+    fi
+}
 
 usage() {
     cat << 'EOF'
@@ -48,149 +68,42 @@ require_option_value() {
     if (( arg_count < 2 )) || [[ -z "${value}" ]]; then
         printf 'Error: Option %s requires a value.\n' "${option}" >&2
         usage >&2
-        exit 1
+        return 1
     fi
 }
-
-while (( ${#} > 0 )); do
-    case "${1}" in
-        --base)
-            require_option_value "${1}" "${#}" "${2:-}"
-            BASE_BRANCH="${2}"
-            shift 2
-            ;;
-        --branch)
-            require_option_value "${1}" "${#}" "${2:-}"
-            PR_BRANCH="${2}"
-            shift 2
-            ;;
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        --message)
-            require_option_value "${1}" "${#}" "${2:-}"
-            COMMIT_MSG="${2}"
-            shift 2
-            ;;
-        --target)
-            require_option_value "${1}" "${#}" "${2:-}"
-            TARGET_DIR="${2%/}"
-            shift 2
-            ;;
-        *)
-            printf 'Error: Unknown option: %s\n' "${1}" >&2
-            usage >&2
-            exit 1
-            ;;
-    esac
-done
-
-PR_BRANCH="$(_pr_branch_normalize "${PR_BRANCH}")"
-BASE_BRANCH="$(_pr_branch_normalize "${BASE_BRANCH}")"
-
-if [[ -z "${PR_BRANCH}" || -z "${COMMIT_MSG}" || -z "${TARGET_DIR}" ]]; then
-    printf 'Error: --branch, --message, and --target are required.\n' >&2
-    usage >&2
-    exit 1
-fi
-
-if [[ -z "${BASE_BRANCH}" ]]; then
-    printf 'Error: --base must specify a non-empty branch name.\n' >&2
-    usage >&2
-    exit 1
-fi
-
-if [[ "${PR_BRANCH}" == "main" || "${PR_BRANCH}" == "${BASE_BRANCH}" ]]; then
-    printf 'Error: Refusing to use protected branch %s as PR head.\n' \
-        "${PR_BRANCH}" >&2
-    exit 1
-fi
-
-status_output="$(git status --porcelain -- "${TARGET_DIR}")"
-if [[ -z "${status_output}" ]]; then
-    printf 'No changes in %s.\n' "${TARGET_DIR}"
-    exit 0
-fi
-
-REPO="$(_pr_branch_resolve_repo "." || true)"
-BASE_OID="$(git rev-parse HEAD)"
-
-if [[ -z "${REPO}" || -z "${BASE_OID}" ]]; then
-    printf 'Error: Missing repository or HEAD OID context. ' >&2
-    printf 'Set GITHUB_REPOSITORY, run gh auth login, ' >&2
-    printf 'or verify HEAD.\n' >&2
-    exit 1
-fi
-
-tmp_index="$(mktemp)"
-tmp_pr_body="$(mktemp)"
-cleanup() {
-    rm --force "${tmp_index}" "${tmp_pr_body}"
-}
-trap cleanup EXIT
-
-GIT_INDEX_FILE="${tmp_index}" git read-tree "${BASE_OID}"
-GIT_INDEX_FILE="${tmp_index}" git add --all -- "${TARGET_DIR}"
-TREE_OID="$(GIT_INDEX_FILE="${tmp_index}" git write-tree)"
-
-remote_ref="refs/remotes/origin/${PR_BRANCH}"
-remote_branch_exists=0
-pr_branch_fetch --no-blob-filter --no-open-pr-check --strict "." "${PR_BRANCH}"
-if [[ "${PR_BRANCH_FETCH_STATUS:-}" == "fetched" ]]; then
-    remote_branch_exists=1
-fi
-
-tree_unchanged=0
-if (( remote_branch_exists == 1 )); then
-    remote_tree="$(git rev-parse "${remote_ref}^{tree}")"
-    if [[ "${remote_tree}" == "${TREE_OID}" ]]; then
-        tree_unchanged=1
-    fi
-fi
-
-if (( tree_unchanged == 0 )); then
-    COMMIT_OID="$(
-        GIT_AUTHOR_NAME="${AUTHOR_NAME}" \
-        GIT_AUTHOR_EMAIL="${AUTHOR_EMAIL}" \
-        GIT_COMMITTER_NAME="${AUTHOR_NAME}" \
-        GIT_COMMITTER_EMAIL="${AUTHOR_EMAIL}" \
-        git commit-tree \
-            -m "${COMMIT_MSG}" \
-            -p "${BASE_OID}" \
-            "${TREE_OID}"
-    )"
-    printf 'Pushing update branch %s to %s...\n' "${PR_BRANCH}" "${REPO}"
-    net_retry pr_branch_git push --force origin \
-        "${COMMIT_OID}:refs/heads/${PR_BRANCH}"
-else
-    printf 'Remote branch %s already matches generated tree.\n' "${PR_BRANCH}"
-fi
 
 build_pr_body() {
+    local target_dir="${1:-${_GITHUB_PR_TARGET_DIR:-}}"
+    local base_branch="${2:-${_GITHUB_PR_BASE_BRANCH:-}}"
+    local base_oid="${3:-${_GITHUB_PR_BASE_OID:-}}"
+    local tree_oid="${4:-${_GITHUB_PR_TREE_OID:-}}"
+    local max_lines="${_GITHUB_PR_MANIFEST_INLINE_MAX_LINES}"
+    local max_bytes="${_GITHUB_PR_MANIFEST_INLINE_MAX_BYTES}"
+    max_lines="${MANIFEST_INLINE_MAX_LINES:-${max_lines}}"
+    max_bytes="${MANIFEST_INLINE_MAX_BYTES:-${max_bytes}}"
     local diff_out
     local change_type file_path
     local manifest_changed=0
 
     diff_out="$(
         git diff --name-status --no-renames \
-            "${BASE_OID}" "${TREE_OID}" -- "${TARGET_DIR}"
+            "${base_oid}" "${tree_oid}" -- "${target_dir}"
     )" || return 1
 
     printf 'Automated package update for `%s` targeting `%s`.\n\n' \
-        "${TARGET_DIR}" "${BASE_BRANCH}"
+        "${target_dir}" "${base_branch}"
     printf '### Changed Files\n\n'
     while IFS=$'\t' read -r change_type file_path; do
         [[ -z "${file_path}" ]] && continue
         printf -- '- `%s` `%s`\n' "${change_type}" "${file_path}"
-        if [[ "${file_path}" == "${TARGET_DIR}/Manifest" && \
+        if [[ "${file_path}" == "${target_dir}/Manifest" && \
             "${change_type}" != "D" ]]; then
             manifest_changed=1
         fi
     done <<< "${diff_out}"
 
-    if (( manifest_changed == 1 )) && [[ -f "${TARGET_DIR}/Manifest" ]]; then
-        local manifest_path="${TARGET_DIR}/Manifest"
+    if (( manifest_changed == 1 )) && [[ -f "${target_dir}/Manifest" ]]; then
+        local manifest_path="${target_dir}/Manifest"
         local manifest_lines=0
         local manifest_entries=0
         local manifest_bytes=0
@@ -202,8 +115,8 @@ build_pr_body() {
         )"
 
         printf '\n### Manifest Checksums\n\n'
-        if (( manifest_lines <= MANIFEST_INLINE_MAX_LINES &&
-            manifest_bytes <= MANIFEST_INLINE_MAX_BYTES )); then
+        if (( manifest_lines <= max_lines &&
+            manifest_bytes <= max_bytes )); then
             printf '```\n'
             cat "${manifest_path}"
             printf '```\n'
@@ -221,7 +134,7 @@ build_pr_body() {
     local egit_repo=""
     local egit_commit=""
     local has_egit_commit=0
-    for ebuild in "${TARGET_DIR}"/*.ebuild; do
+    for ebuild in "${target_dir}"/*.ebuild; do
         [[ -f "${ebuild}" ]] || continue
         egit_repo="$(awk -F'"' '/^EGIT_REPO_URI="/ { print $2; exit }' \
             "${ebuild}")"
@@ -240,36 +153,41 @@ build_pr_body() {
 
     if (( manifest_changed == 1 && has_egit_commit == 1 )); then
         printf '\nReview the upstream release diff, pinned commit, and '
-        printf 'checksums before merging into `%s`.\n' "${BASE_BRANCH}"
+        printf 'checksums before merging into `%s`.\n' "${base_branch}"
     elif (( manifest_changed == 1 )); then
         printf '\nReview the upstream release diff and checksums before '
-        printf 'merging into `%s`.\n' "${BASE_BRANCH}"
+        printf 'merging into `%s`.\n' "${base_branch}"
     elif (( has_egit_commit == 1 )); then
         printf '\nReview the upstream release diff and pinned commit '
-        printf 'before merging into `%s`.\n' "${BASE_BRANCH}"
+        printf 'before merging into `%s`.\n' "${base_branch}"
     else
         printf '\nReview the upstream release diff before '
-        printf 'merging into `%s`.\n' "${BASE_BRANCH}"
+        printf 'merging into `%s`.\n' "${base_branch}"
     fi
 }
 
 write_pr_body() {
     local out_file="${1}"
+    local max_chars="${PR_BODY_MAX_CHARS:-${_GITHUB_PR_BODY_MAX_CHARS}}"
     local body=""
     local notice=""
     local keep_chars=0
 
-    body="$(build_pr_body)" || return 1
-    if (( ${#body} > PR_BODY_MAX_CHARS )); then
+    body="$(
+        build_pr_body \
+            "${_GITHUB_PR_TARGET_DIR}" \
+            "${_GITHUB_PR_BASE_BRANCH}" \
+            "${_GITHUB_PR_BASE_OID}" \
+            "${_GITHUB_PR_TREE_OID}"
+    )" || return 1
+    if (( ${#body} > max_chars )); then
         notice=$'\n\n...(truncated to fit GitHub PR body limit; '
         notice+='see PR diff for full details)'
-        keep_chars=$(( PR_BODY_MAX_CHARS - ${#notice} ))
+        keep_chars=$(( max_chars - ${#notice} ))
         body="${body:0:keep_chars}${notice}"
     fi
     printf '%s\n' "${body}" > "${out_file}"
 }
-
-write_pr_body "${tmp_pr_body}"
 
 is_pr_permission_error() {
     case "${1}" in
@@ -291,11 +209,11 @@ create_pr_attempt() {
 
     if create_out="$(
         net_gh_once pr create \
-            --base "${BASE_BRANCH}" \
-            --body-file "${tmp_pr_body}" \
-            --head "${PR_BRANCH}" \
-            --repo "${REPO}" \
-            --title "${COMMIT_MSG}" 2>&1
+            --base "${_GITHUB_PR_BASE_BRANCH}" \
+            --body-file "${_GITHUB_PR_TMP_BODY}" \
+            --head "${_GITHUB_PR_BRANCH}" \
+            --repo "${_GITHUB_PR_REPO}" \
+            --title "${_GITHUB_PR_COMMIT_MSG}" 2>&1
     )"; then
         if [[ -n "${create_out}" ]]; then
             printf '%s\n' "${create_out}"
@@ -308,11 +226,13 @@ create_pr_attempt() {
     if [[ "${create_out}" == *"already exists"* ]]; then
         existing_pr="$(
             NET_GH_RETRIES=1 \
-                pr_branch_find_open_pr "${REPO}" "${PR_BRANCH}" \
-                    "${BASE_BRANCH}" || true
+                pr_branch_find_open_pr \
+                    "${_GITHUB_PR_REPO}" \
+                    "${_GITHUB_PR_BRANCH}" \
+                    "${_GITHUB_PR_BASE_BRANCH}" || true
         )"
         if [[ -n "${existing_pr}" ]]; then
-            CONFLICT_PR="${existing_pr}"
+            _GITHUB_PR_CONFLICT_PR="${existing_pr}"
             return 0
         fi
     fi
@@ -333,34 +253,188 @@ create_pr_attempt() {
     return "${rc}"
 }
 
-EXISTING_PR="$(
-    pr_branch_find_open_pr "${REPO}" "${PR_BRANCH}" "${BASE_BRANCH}"
-)"
+main() {
+    set -euo pipefail
 
-if [[ -n "${EXISTING_PR}" ]]; then
-    if (( tree_unchanged == 1 )); then
-        printf 'Existing PR #%s on %s is already up to date.\n' \
-            "${EXISTING_PR}" "${REPO}"
+    _GITHUB_PR_BASE_BRANCH="${GITHUB_REF_NAME:-main}"
+    _GITHUB_PR_BRANCH=""
+    _GITHUB_PR_COMMIT_MSG=""
+    _GITHUB_PR_TARGET_DIR=""
+    _GITHUB_PR_REPO=""
+    _GITHUB_PR_BASE_OID=""
+    _GITHUB_PR_TREE_OID=""
+    _GITHUB_PR_CONFLICT_PR=""
+    _GITHUB_PR_TMP_INDEX=""
+    _GITHUB_PR_TMP_BODY=""
+
+    while (( ${#} > 0 )); do
+        case "${1}" in
+            --base)
+                require_option_value "${1}" "${#}" "${2:-}" || return 1
+                _GITHUB_PR_BASE_BRANCH="${2}"
+                shift 2
+                ;;
+            --branch)
+                require_option_value "${1}" "${#}" "${2:-}" || return 1
+                _GITHUB_PR_BRANCH="${2}"
+                shift 2
+                ;;
+            -h|--help)
+                usage
+                return 0
+                ;;
+            --message)
+                require_option_value "${1}" "${#}" "${2:-}" || return 1
+                _GITHUB_PR_COMMIT_MSG="${2}"
+                shift 2
+                ;;
+            --target)
+                require_option_value "${1}" "${#}" "${2:-}" || return 1
+                _GITHUB_PR_TARGET_DIR="${2%/}"
+                shift 2
+                ;;
+            *)
+                printf 'Error: Unknown option: %s\n' "${1}" >&2
+                usage >&2
+                return 1
+                ;;
+        esac
+    done
+
+    _GITHUB_PR_BRANCH="$(_pr_branch_normalize "${_GITHUB_PR_BRANCH}")"
+    _GITHUB_PR_BASE_BRANCH="$(
+        _pr_branch_normalize "${_GITHUB_PR_BASE_BRANCH}"
+    )"
+
+    if [[ -z "${_GITHUB_PR_BRANCH}" || -z "${_GITHUB_PR_COMMIT_MSG}" ||
+        -z "${_GITHUB_PR_TARGET_DIR}" ]]; then
+        printf 'Error: --branch, --message, and --target are required.\n' >&2
+        usage >&2
+        return 1
+    fi
+
+    if [[ -z "${_GITHUB_PR_BASE_BRANCH}" ]]; then
+        printf 'Error: --base must specify a non-empty branch name.\n' >&2
+        usage >&2
+        return 1
+    fi
+
+    if [[ "${_GITHUB_PR_BRANCH}" == "main" ||
+        "${_GITHUB_PR_BRANCH}" == "${_GITHUB_PR_BASE_BRANCH}" ]]; then
+        printf 'Error: Refusing to use protected branch %s as PR head.\n' \
+            "${_GITHUB_PR_BRANCH}" >&2
+        return 1
+    fi
+
+    local status_output
+    status_output="$(git status --porcelain -- "${_GITHUB_PR_TARGET_DIR}")"
+    if [[ -z "${status_output}" ]]; then
+        printf 'No changes in %s.\n' "${_GITHUB_PR_TARGET_DIR}"
+        return 0
+    fi
+
+    _GITHUB_PR_REPO="$(_pr_branch_resolve_repo "." || true)"
+    _GITHUB_PR_BASE_OID="$(git rev-parse HEAD)"
+
+    if [[ -z "${_GITHUB_PR_REPO}" || -z "${_GITHUB_PR_BASE_OID}" ]]; then
+        printf 'Error: Missing repository or HEAD OID context. ' >&2
+        printf 'Set GITHUB_REPOSITORY, run gh auth login, ' >&2
+        printf 'or verify HEAD.\n' >&2
+        return 1
+    fi
+
+    _GITHUB_PR_TMP_INDEX="$(mktemp)"
+    _GITHUB_PR_TMP_BODY="$(mktemp)"
+    trap _cleanup_github_pr_tmp EXIT
+
+    GIT_INDEX_FILE="${_GITHUB_PR_TMP_INDEX}" \
+        git read-tree "${_GITHUB_PR_BASE_OID}"
+    GIT_INDEX_FILE="${_GITHUB_PR_TMP_INDEX}" \
+        git add --all -- "${_GITHUB_PR_TARGET_DIR}"
+    _GITHUB_PR_TREE_OID="$(
+        GIT_INDEX_FILE="${_GITHUB_PR_TMP_INDEX}" git write-tree
+    )"
+
+    local remote_ref="refs/remotes/origin/${_GITHUB_PR_BRANCH}"
+    local remote_branch_exists=0
+    pr_branch_fetch --no-blob-filter --no-open-pr-check --strict \
+        "." "${_GITHUB_PR_BRANCH}"
+    if [[ "${PR_BRANCH_FETCH_STATUS:-}" == "fetched" ]]; then
+        remote_branch_exists=1
+    fi
+
+    local tree_unchanged=0
+    local remote_tree
+    if (( remote_branch_exists == 1 )); then
+        remote_tree="$(git rev-parse "${remote_ref}^{tree}")"
+        if [[ "${remote_tree}" == "${_GITHUB_PR_TREE_OID}" ]]; then
+            tree_unchanged=1
+        fi
+    fi
+
+    local commit_oid
+    if (( tree_unchanged == 0 )); then
+        commit_oid="$(
+            GIT_AUTHOR_NAME="${_GITHUB_PR_AUTHOR_NAME}" \
+            GIT_AUTHOR_EMAIL="${_GITHUB_PR_AUTHOR_EMAIL}" \
+            GIT_COMMITTER_NAME="${_GITHUB_PR_AUTHOR_NAME}" \
+            GIT_COMMITTER_EMAIL="${_GITHUB_PR_AUTHOR_EMAIL}" \
+            git commit-tree \
+                -m "${_GITHUB_PR_COMMIT_MSG}" \
+                -p "${_GITHUB_PR_BASE_OID}" \
+                "${_GITHUB_PR_TREE_OID}"
+        )"
+        printf 'Pushing update branch %s to %s...\n' \
+            "${_GITHUB_PR_BRANCH}" "${_GITHUB_PR_REPO}"
+        net_retry pr_branch_git push --force origin \
+            "${commit_oid}:refs/heads/${_GITHUB_PR_BRANCH}"
     else
-        printf 'Updating existing PR #%s on %s.\n' "${EXISTING_PR}" "${REPO}"
-        net_gh pr edit "${EXISTING_PR}" \
-            --body-file "${tmp_pr_body}" \
-            --repo "${REPO}" \
-            --title "${COMMIT_MSG}"
+        printf 'Remote branch %s already matches generated tree.\n' \
+            "${_GITHUB_PR_BRANCH}"
     fi
-else
-    CONFLICT_PR=""
-    printf 'Opening new PR on %s (%s -> %s).\n' \
-        "${REPO}" "${PR_BRANCH}" "${BASE_BRANCH}"
-    NET_RETRY_ATTEMPTS="${NET_GH_RETRIES:-4}" \
-    NET_RETRY_LABEL="gh pr create" \
-        net_retry create_pr_attempt
-    if [[ -n "${CONFLICT_PR}" ]]; then
-        printf 'Updating existing PR #%s on %s.\n' \
-            "${CONFLICT_PR}" "${REPO}"
-        net_gh pr edit "${CONFLICT_PR}" \
-            --body-file "${tmp_pr_body}" \
-            --repo "${REPO}" \
-            --title "${COMMIT_MSG}"
+
+    write_pr_body "${_GITHUB_PR_TMP_BODY}"
+
+    local existing_pr
+    existing_pr="$(
+        pr_branch_find_open_pr \
+            "${_GITHUB_PR_REPO}" \
+            "${_GITHUB_PR_BRANCH}" \
+            "${_GITHUB_PR_BASE_BRANCH}"
+    )"
+
+    if [[ -n "${existing_pr}" ]]; then
+        if (( tree_unchanged == 1 )); then
+            printf 'Existing PR #%s on %s is already up to date.\n' \
+                "${existing_pr}" "${_GITHUB_PR_REPO}"
+        else
+            printf 'Updating existing PR #%s on %s.\n' \
+                "${existing_pr}" "${_GITHUB_PR_REPO}"
+            net_gh pr edit "${existing_pr}" \
+                --body-file "${_GITHUB_PR_TMP_BODY}" \
+                --repo "${_GITHUB_PR_REPO}" \
+                --title "${_GITHUB_PR_COMMIT_MSG}"
+        fi
+    else
+        _GITHUB_PR_CONFLICT_PR=""
+        printf 'Opening new PR on %s (%s -> %s).\n' \
+            "${_GITHUB_PR_REPO}" \
+            "${_GITHUB_PR_BRANCH}" \
+            "${_GITHUB_PR_BASE_BRANCH}"
+        NET_RETRY_ATTEMPTS="${NET_GH_RETRIES:-4}" \
+        NET_RETRY_LABEL="gh pr create" \
+            net_retry create_pr_attempt
+        if [[ -n "${_GITHUB_PR_CONFLICT_PR}" ]]; then
+            printf 'Updating existing PR #%s on %s.\n' \
+                "${_GITHUB_PR_CONFLICT_PR}" "${_GITHUB_PR_REPO}"
+            net_gh pr edit "${_GITHUB_PR_CONFLICT_PR}" \
+                --body-file "${_GITHUB_PR_TMP_BODY}" \
+                --repo "${_GITHUB_PR_REPO}" \
+                --title "${_GITHUB_PR_COMMIT_MSG}"
+        fi
     fi
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "${@}"
 fi

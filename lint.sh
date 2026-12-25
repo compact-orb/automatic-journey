@@ -19,6 +19,36 @@ check_line_length() {
     ' "$@"
 }
 
+# shellcheck disable=SC2120
+check_script_source_guards() {
+    local scripts_dir="${1:-.scripts}"
+    local had_nullglob=0
+    shopt -q nullglob && had_nullglob=1
+    shopt -s nullglob
+    local -a scripts=("${scripts_dir}"/*.sh)
+    (( had_nullglob )) || shopt -u nullglob
+
+    local failed=0
+    local script
+    local guard_re='^[[:space:]]*if[[:space:]]+\[\[.*BASH_SOURCE\[0\]'
+    guard_re+='.*==.*(\$\{0\}|\$0).*\]\]'
+    for script in "${scripts[@]}"; do
+        if [[ ! -x "${script}" ]]; then
+            continue
+        fi
+        if ! grep --quiet --extended-regexp "${guard_re}" "${script}"; then
+            printf 'ERROR: %s: executable script missing BASH_SOURCE[0] ' \
+                "${script}" >&2
+            printf 'source guard\n' >&2
+            failed=1
+        fi
+    done
+
+    if (( failed != 0 )); then
+        return 1
+    fi
+}
+
 check_shell_scripts() {
     shopt -s nullglob
     local -a scripts=(
@@ -45,6 +75,7 @@ check_shell_scripts() {
     fi
     shellcheck --severity=warning "${scripts[@]}"
     check_line_length "${scripts[@]}"
+    check_script_source_guards
     echo "Checked ${#scripts[@]} shell scripts."
 }
 

@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Check whether upstream Gentoo google-chrome ebuilds or Widevine changed.
 
-set -euo pipefail
+_CHECK_CHROME_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
-# shellcheck source=.scripts/ebuild-common.sh
-source "${SCRIPT_DIR}/ebuild-common.sh"
-# shellcheck source=.scripts/lib-net.sh
-source "${SCRIPT_DIR}/lib-net.sh"
-
-WIDEVINE_URL="${WIDEVINE_URL:-${DEFAULT_WV_URL}}"
+if ! declare -F widevine_manifest_entry >/dev/null 2>&1; then
+    # shellcheck source=.scripts/ebuild-common.sh
+    source "${_CHECK_CHROME_DIR}/ebuild-common.sh"
+fi
+if ! declare -F net_retry >/dev/null 2>&1; then
+    # shellcheck source=.scripts/lib-net.sh
+    source "${_CHECK_CHROME_DIR}/lib-net.sh"
+fi
 
 usage() {
     cat << 'EOF'
@@ -40,20 +40,6 @@ Environment:
 EOF
 }
 
-while (( ${#} > 0 )); do
-    case "${1}" in
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        *)
-            echo "Error: Unknown argument: ${1}" >&2
-            usage >&2
-            exit 1
-            ;;
-    esac
-done
-
 emit_should_update() {
     local value="${1}"
 
@@ -64,52 +50,18 @@ emit_should_update() {
     fi
 }
 
-event_name="${GITHUB_EVENT_NAME:-local}"
-if [[ "${event_name}" != "schedule" ]]; then
-    echo "Manual run (${event_name}); proceeding with full sync."
-    emit_should_update "true"
-    exit 0
-fi
-
-jq_filter='.[] | select(.type == "file" and '
-jq_filter+='(.name | test("^google-chrome-.*\\.ebuild$"))) | .name'
-
-if ! upstream_raw="$(
-    net_gh api \
-        --jq "${jq_filter}" \
-        repos/gentoo-mirror/gentoo/contents/www-client/google-chrome
-)"; then
-    echo "Warning: GitHub API request failed; falling back to full sync." >&2
-    emit_should_update "true"
-    exit 0
-fi
-
-if [[ -z "${upstream_raw}" ]]; then
-    printf 'Warning: No upstream google-chrome ebuilds returned by ' >&2
-    printf 'GitHub API; falling back to full sync.\n' >&2
-    emit_should_update "true"
-    exit 0
-fi
-
-upstream_ebuilds="$(printf '%s\n' "${upstream_raw}" | LC_ALL=C sort)"
-local_ebuilds="$(
-    shopt -s nullglob
-    for f in www-client/google-chrome/google-chrome-*.ebuild; do
-        basename "${f}"
-    done | LC_ALL=C sort
-)"
-
 widevine_is_up_to_date() {
     local recorded_line="${1}"
+    local widevine_url="${WIDEVINE_URL:-${DEFAULT_WV_URL:-}}"
     local current_line=""
 
     if [[ -z "${recorded_line}" ]]; then
         return 2
     fi
 
-    if [[ "${WIDEVINE_URL}" != https://* ]]; then
+    if [[ "${widevine_url}" != https://* ]]; then
         printf 'Warning: WIDEVINE_URL must use https://: %s; ' \
-            "${WIDEVINE_URL}" >&2
+            "${widevine_url}" >&2
         printf 'falling back to full sync.\n' >&2
         return 3
     fi
@@ -117,10 +69,10 @@ widevine_is_up_to_date() {
     if ! current_line="$(
         tmp_dir="$(mktemp --directory)" || exit 3
         trap 'rm --force --recursive "${tmp_dir}"' EXIT
-        widevine_manifest_entry "${WIDEVINE_URL}" \
+        widevine_manifest_entry "${widevine_url}" \
             "${tmp_dir}/libwidevinecdm.so"
     )"; then
-        printf 'Warning: Failed to fetch %s; ' "${WIDEVINE_URL}" >&2
+        printf 'Warning: Failed to fetch %s; ' "${widevine_url}" >&2
         printf 'falling back to full sync.\n' >&2
         return 3
     fi
@@ -192,47 +144,112 @@ check_widevine_manifest() {
     esac
 }
 
-if [[ "${upstream_ebuilds}" == "${local_ebuilds}" ]]; then
-    local_manifest=""
-    if [[ -f "www-client/google-chrome/Manifest" ]]; then
-        local_manifest="$(cat "www-client/google-chrome/Manifest")"
-    fi
-    check_widevine_manifest "${local_manifest}"
-else
-    pr_branch="$(
-        _pr_branch_normalize "${PR_BRANCH:-auto-update/google-chrome}"
-    )"
-    pr_ebuilds=""
-    if [[ -n "${pr_branch}" ]]; then
-        pr_ebuilds="$(
-            pr_branch_list_ebuilds \
-                "." \
-                "${pr_branch}" \
-                "www-client/google-chrome" \
-                "google-chrome" || true
-        )"
-    fi
-    if [[ -n "${pr_ebuilds}" && "${upstream_ebuilds}" == "${pr_ebuilds}" ]];
-    then
-        pr_ref="refs/remotes/origin/${pr_branch}"
-        show_rc=0
-        pr_manifest="$(
-            NET_RETRY_LABEL="git show" \
-                pr_branch_run_capture_stderr \
-                    net_retry pr_branch_git show \
-                        "${pr_ref}:www-client/google-chrome/Manifest"
-        )" || show_rc="${?}"
-        if (( show_rc != 0 )); then
-            printf 'Warning: failed to read Manifest on origin/%s ' \
-                "${pr_branch}" >&2
-            printf '(exit %d); falling back to full sync.\n' \
-                "${show_rc}" >&2
-            emit_should_update "true"
-        else
-            check_widevine_manifest "${pr_manifest}" "origin/${pr_branch}"
-        fi
-    else
-        echo "Upstream Chrome ebuild list changed; proceeding with full sync."
+main() {
+    set -euo pipefail
+
+    while (( ${#} > 0 )); do
+        case "${1}" in
+            -h|--help)
+                usage
+                return 0
+                ;;
+            *)
+                echo "Error: Unknown argument: ${1}" >&2
+                usage >&2
+                return 1
+                ;;
+        esac
+    done
+
+    local event_name="${GITHUB_EVENT_NAME:-local}"
+    if [[ "${event_name}" != "schedule" ]]; then
+        echo "Manual run (${event_name}); proceeding with full sync."
         emit_should_update "true"
+        return 0
     fi
+
+    local jq_filter='.[] | select(.type == "file" and '
+    jq_filter+='(.name | test("^google-chrome-.*\\.ebuild$"))) | .name'
+
+    local upstream_raw
+    if ! upstream_raw="$(
+        net_gh api \
+            --jq "${jq_filter}" \
+            repos/gentoo-mirror/gentoo/contents/www-client/google-chrome
+    )"; then
+        echo "Warning: GitHub API request failed; falling back to full sync." \
+            >&2
+        emit_should_update "true"
+        return 0
+    fi
+
+    if [[ -z "${upstream_raw}" ]]; then
+        printf 'Warning: No upstream google-chrome ebuilds returned by ' >&2
+        printf 'GitHub API; falling back to full sync.\n' >&2
+        emit_should_update "true"
+        return 0
+    fi
+
+    local upstream_ebuilds
+    upstream_ebuilds="$(printf '%s\n' "${upstream_raw}" | LC_ALL=C sort)"
+    local local_ebuilds
+    local_ebuilds="$(
+        shopt -s nullglob
+        for f in www-client/google-chrome/google-chrome-*.ebuild; do
+            basename "${f}"
+        done | LC_ALL=C sort
+    )"
+
+    if [[ "${upstream_ebuilds}" == "${local_ebuilds}" ]]; then
+        local local_manifest=""
+        if [[ -f "www-client/google-chrome/Manifest" ]]; then
+            local_manifest="$(cat "www-client/google-chrome/Manifest")"
+        fi
+        check_widevine_manifest "${local_manifest}"
+    else
+        local pr_branch
+        pr_branch="$(
+            _pr_branch_normalize "${PR_BRANCH:-auto-update/google-chrome}"
+        )"
+        local pr_ebuilds=""
+        if [[ -n "${pr_branch}" ]]; then
+            pr_ebuilds="$(
+                pr_branch_list_ebuilds \
+                    "." \
+                    "${pr_branch}" \
+                    "www-client/google-chrome" \
+                    "google-chrome" || true
+            )"
+        fi
+        if [[ -n "${pr_ebuilds}" &&
+            "${upstream_ebuilds}" == "${pr_ebuilds}" ]]; then
+            local pr_ref="refs/remotes/origin/${pr_branch}"
+            local show_rc=0
+            local pr_manifest
+            pr_manifest="$(
+                NET_RETRY_LABEL="git show" \
+                    pr_branch_run_capture_stderr \
+                        net_retry pr_branch_git show \
+                            "${pr_ref}:www-client/google-chrome/Manifest"
+            )" || show_rc="${?}"
+            if (( show_rc != 0 )); then
+                printf 'Warning: failed to read Manifest on origin/%s ' \
+                    "${pr_branch}" >&2
+                printf '(exit %d); falling back to full sync.\n' \
+                    "${show_rc}" >&2
+                emit_should_update "true"
+            else
+                check_widevine_manifest "${pr_manifest}" \
+                    "origin/${pr_branch}"
+            fi
+        else
+            printf 'Upstream Chrome ebuild list changed; '
+            printf 'proceeding with full sync.\n'
+            emit_should_update "true"
+        fi
+    fi
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "${@}"
 fi
