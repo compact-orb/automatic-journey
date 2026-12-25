@@ -240,12 +240,63 @@ test_vaultwarden_single_quoted_rust_version() {
         "single-quoted rust-version sets RUST_MIN_VER"
 }
 
+test_vaultwarden_decoy_table_and_two_part_rust_version() {
+    local work pkg_dir src_stage ebuild_content rc
+
+    work="${TMP_DIR}/vw-decoy-table"
+    pkg_dir="${work}/repo/app-admin/vaultwarden"
+    src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    setup_vaultwarden_work "${work}"
+    cat > "${src_stage}/Cargo.toml" << 'EOF'
+[workspace.metadata.tooling]
+rust-version = "1.70.0"
+
+[workspace.package]
+rust-version = "1.99.0"
+EOF
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
+
+    rc=0
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+        "${work}/repo/.scripts/update-vaultwarden.sh" "2.0.0" >/dev/null ||
+        rc="${?}"
+
+    assert_eq "0" "${rc}" "decoy table before [workspace.package] succeeds"
+    ebuild_content="$(cat "${pkg_dir}/vaultwarden-2.0.0.ebuild")"
+    assert_contains "${ebuild_content}" 'RUST_MIN_VER="1.99.0"' \
+        "decoy table rust-version is ignored in favor of [workspace.package]"
+
+    work="${TMP_DIR}/vw-two-part-ver"
+    pkg_dir="${work}/repo/app-admin/vaultwarden"
+    src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    setup_vaultwarden_work "${work}"
+    printf '[workspace.package]\nrust-version = "1.98"\n' \
+        > "${src_stage}/Cargo.toml"
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
+
+    rc=0
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+        "${work}/repo/.scripts/update-vaultwarden.sh" "2.0.0" >/dev/null ||
+        rc="${?}"
+
+    assert_eq "0" "${rc}" "two-part rust-version updates successfully"
+    ebuild_content="$(cat "${pkg_dir}/vaultwarden-2.0.0.ebuild")"
+    assert_contains "${ebuild_content}" 'RUST_MIN_VER="1.98.0"' \
+        "two-part rust-version 1.98 normalizes to 1.98.0"
+}
+
 test_vaultwarden_rust_version_and_template_failures_atomic() {
     local work src_stage
     local extract_err="Error: Failed to extract rust-version"
     extract_err+=" from vaultwarden-2.0.0.tar.gz."
-    local invalid_err="Error: Invalid or missing rust-version"
-    invalid_err+=" in vaultwarden-2.0.0.tar.gz:"
     local template_err="Error: Failed to update RUST_MIN_VER"
     template_err+=" in vaultwarden-2.0.0.ebuild."
 
@@ -273,7 +324,7 @@ test_vaultwarden_rust_version_and_template_failures_atomic() {
     tar --create --directory="${work}/src-stage" \
         --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
     assert_vaultwarden_update_fails_atomic "${work}" "missing rust-version" \
-        "${invalid_err} ''"
+        "Error: missing rust-version in Cargo.toml"
 
     work="${TMP_DIR}/vw-bad-rust-ver"
     setup_vaultwarden_work "${work}"
@@ -283,7 +334,18 @@ test_vaultwarden_rust_version_and_template_failures_atomic() {
     tar --create --directory="${work}/src-stage" \
         --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
     assert_vaultwarden_update_fails_atomic "${work}" "malformed rust-version" \
-        "${invalid_err} nightly"
+        "Error: invalid rust-version: 'nightly'"
+
+    work="${TMP_DIR}/vw-four-part-rust-ver"
+    setup_vaultwarden_work "${work}"
+    src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    printf '[workspace.package]\nrust-version = "1.98.0.1"\n' \
+        > "${src_stage}/Cargo.toml"
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/2.0.0.tar.gz" --gzip "vaultwarden-2.0.0"
+    assert_vaultwarden_update_fails_atomic "${work}" \
+        "four-part rust-version" \
+        "Error: invalid rust-version: '1.98.0.1'"
 
     work="${TMP_DIR}/vw-missing-rust-min-var"
     setup_vaultwarden_work "${work}"
@@ -671,6 +733,7 @@ test_vaultwarden_happy_path_and_intersection
 test_vaultwarden_download_failure_atomic
 test_vaultwarden_pr_branch_and_local_skip
 test_vaultwarden_single_quoted_rust_version
+test_vaultwarden_decoy_table_and_two_part_rust_version
 test_vaultwarden_rust_version_and_template_failures_atomic
 test_vaultwarden_empty_tag_intersection
 test_vaultwarden_git_crates_update_and_dedup

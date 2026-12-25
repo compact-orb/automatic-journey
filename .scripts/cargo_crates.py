@@ -58,11 +58,73 @@ def load_existing_manifest(path: Path) -> dict[str, str]:
     return entries
 
 
-def normalize_rust_ver(raw: str) -> str:
+def normalize_rust_ver(raw: object) -> str:
     """Validate and normalize Cargo rust-version to X.Y.Z format."""
-    if not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", raw):
+    if not isinstance(raw, str) or not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", raw):
         raise CargoCratesError(f"invalid rust-version: {raw!r}")
     return f"{raw}.0" if raw.count(".") == 1 else raw
+
+
+def extract_rust_version(cargo_toml: dict[str, object]) -> str:
+    """Extract and normalize rust-version from parsed Cargo.toml data."""
+    pkg_table = cargo_toml.get("package")
+    if pkg_table is not None:
+        if not isinstance(pkg_table, dict):
+            raise CargoCratesError("invalid [package] table in Cargo.toml")
+        if "rust-version" in pkg_table:
+            pkg_rv = pkg_table["rust-version"]
+            if isinstance(pkg_rv, str):
+                return normalize_rust_ver(pkg_rv)
+            if (
+                isinstance(pkg_rv, dict)
+                and len(pkg_rv) == 1
+                and pkg_rv.get("workspace") is True
+            ):
+                pass
+            else:
+                raise CargoCratesError(f"invalid rust-version: {pkg_rv!r}")
+
+    workspace = cargo_toml.get("workspace")
+    if workspace is None:
+        raise CargoCratesError("missing rust-version in Cargo.toml")
+    if not isinstance(workspace, dict):
+        raise CargoCratesError("invalid [workspace] table in Cargo.toml")
+    ws_pkg = workspace.get("package")
+    if ws_pkg is None:
+        raise CargoCratesError("missing rust-version in Cargo.toml")
+    if not isinstance(ws_pkg, dict):
+        raise CargoCratesError(
+            "invalid [workspace.package] table in Cargo.toml"
+        )
+    if "rust-version" not in ws_pkg:
+        raise CargoCratesError("missing rust-version in Cargo.toml")
+    return normalize_rust_ver(ws_pkg["rust-version"])
+
+
+def extract_tarball_rust_version(
+    tarball: Path,
+    ver: str,
+    pkg_name: str = "mail-mcp",
+) -> str:
+    """Extract and normalize rust-version from a source tarball Cargo.toml."""
+    prefix = f"{pkg_name}-{ver}"
+    try:
+        with tarfile.open(tarball, "r:gz") as tf:
+            toml_bytes = _read_tar_member(tf, f"{prefix}/Cargo.toml")
+    except (OSError, tarfile.TarError) as exc:
+        raise CargoCratesError(
+            f"failed to read tarball {tarball}: {exc}"
+        ) from exc
+
+    if toml_bytes is None:
+        raise CargoCratesError(f"missing Cargo.toml in {prefix}")
+
+    try:
+        cargo_toml = tomllib.loads(toml_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise CargoCratesError(f"invalid TOML in Cargo.toml: {exc}") from exc
+
+    return extract_rust_version(cargo_toml)
 
 
 def validate_crate_name(raw: object) -> str:
@@ -220,11 +282,7 @@ def plan_crates(
             f"invalid TOML in Cargo.toml or Cargo.lock: {exc}"
         ) from exc
 
-    pkg_table = cargo_toml.get("package", {})
-    if not isinstance(pkg_table, dict):
-        raise CargoCratesError("invalid [package] table in Cargo.toml")
-    raw_rv = pkg_table.get("rust-version", "")
-    rust_ver = normalize_rust_ver(str(raw_rv))
+    rust_ver = extract_rust_version(cargo_toml)
 
     packages = cargo_lock.get("package", [])
     if not isinstance(packages, list):
@@ -369,6 +427,18 @@ def build_parser() -> argparse.ArgumentParser:
     apply_p.add_argument("staged_ebuild", help="Staged ebuild to rewrite")
     apply_p.add_argument("staged_manifest", help="Output staged Manifest path")
 
+    rv_p = sub.add_parser(
+        "rust-version",
+        help="Extract normalized rust-version from tarball Cargo.toml",
+    )
+    rv_p.add_argument("tarball", help="Path to upstream source tarball")
+    rv_p.add_argument("ver", help="Upstream package version")
+    rv_p.add_argument(
+        "--pkg-name",
+        default="mail-mcp",
+        help="Package directory prefix in tarball (default: mail-mcp)",
+    )
+
     return parser
 
 
@@ -388,6 +458,14 @@ def main(argv: list[str]) -> int:
                 f"Crates: {len(plan.crates)} total "
                 f"({len(plan.reused_lines)} reused, {len(plan.missing)} new)"
             )
+            return 0
+        if args.command == "rust-version":
+            rust_ver = extract_tarball_rust_version(
+                Path(args.tarball),
+                args.ver,
+                pkg_name=args.pkg_name,
+            )
+            print(rust_ver)
             return 0
         rust_ver = apply_plan(
             Path(args.plan_json),

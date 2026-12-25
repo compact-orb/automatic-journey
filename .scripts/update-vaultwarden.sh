@@ -67,28 +67,9 @@ latest_common_tag() {
 extract_rust_min_ver() {
     local tarball="${1}"
     local ver="${2}"
-    local cargo_toml
 
-    cargo_toml="$(
-        tar --extract --file="${tarball}" --gzip --to-stdout \
-            "vaultwarden-${ver}/Cargo.toml"
-    )" || return
-
-    awk '
-        /^[[:space:]]*rust-version[[:space:]]*=/ {
-            line = $0
-            sub(/^[[:space:]]*rust-version[[:space:]]*=[[:space:]]*/, "", line)
-            quote = substr(line, 1, 1)
-            if (quote == "\"" || quote == "\047") {
-                rest = substr(line, 2)
-                idx = index(rest, quote)
-                if (idx > 0) {
-                    print substr(rest, 1, idx - 1)
-                }
-            }
-            exit
-        }
-    ' <<< "${cargo_toml}"
+    python3 -B "${SCRIPT_DIR}/cargo_crates.py" rust-version \
+        --pkg-name vaultwarden "${tarball}" "${ver}"
 }
 
 sync_git_crates() {
@@ -170,7 +151,7 @@ if ! rust_ver="$(extract_rust_min_ver "${src_path}" "${TARGET_VER}")"; then
         "${src_dist}" >&2
     exit 1
 fi
-if [[ -z "${rust_ver}" || ! "${rust_ver}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+if [[ -z "${rust_ver}" || ! "${rust_ver}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     printf 'Error: Invalid or missing rust-version in %s: %q\n' \
         "${src_dist}" "${rust_ver}" >&2
     exit 1
