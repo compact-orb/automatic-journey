@@ -26,8 +26,8 @@ SHA_B = "b" * 64
 def _make_tarball(
     path: Path,
     prefix: str,
-    cargo_toml: str | None = None,
-    cargo_lock: str | None = None,
+    cargo_toml: str | bytes | None = None,
+    cargo_lock: str | bytes | None = None,
 ) -> Path:
     with tarfile.open(path, "w:gz") as tf:
         for name, content in (
@@ -36,7 +36,11 @@ def _make_tarball(
         ):
             if content is None:
                 continue
-            data = content.encode("utf-8")
+            data = (
+                content.encode("utf-8")
+                if isinstance(content, str)
+                else content
+            )
             info = tarfile.TarInfo(f"{prefix}/{name}")
             info.size = len(data)
             tf.addfile(info, io.BytesIO(data))
@@ -366,6 +370,203 @@ class TestCratesBlockParsing(unittest.TestCase):
             cargo_crates.extract_ebuild_cargo_crate_dists(ebuild)
         self.assertEqual(ctx.exception.lineno, 4)
         self.assertIn("malformed CRATES declaration", str(ctx.exception))
+
+
+class TestRustVersionExtraction(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_dir = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_package_and_workspace_package(self) -> None:
+        self.assertEqual(
+            cargo_crates.extract_rust_version(
+                {"package": {"rust-version": "1.98"}}
+            ),
+            "1.98.0",
+        )
+        self.assertEqual(
+            cargo_crates.extract_rust_version(
+                {"workspace": {"package": {"rust-version": "1.99.0"}}}
+            ),
+            "1.99.0",
+        )
+        self.assertEqual(
+            cargo_crates.extract_rust_version(
+                {"workspace": {"package": {"rust-version": "1.98"}}}
+            ),
+            "1.98.0",
+        )
+
+    def test_workspace_inheritance(self) -> None:
+        doc = {
+            "package": {"name": "demo", "rust-version": {"workspace": True}},
+            "workspace": {"package": {"rust-version": "1.98"}},
+        }
+        self.assertEqual(cargo_crates.extract_rust_version(doc), "1.98.0")
+
+    def test_decoy_tables_ignored(self) -> None:
+        tar_path = _make_tarball(
+            self.tmp_dir / "decoy.tar.gz",
+            "vaultwarden-2.0.0",
+            cargo_toml=(
+                '[workspace.metadata.tooling]\nrust-version = "1.70.0"\n\n'
+                '[workspace.package]\nrust-version = "1.99.0"\n'
+            ),
+        )
+        self.assertEqual(
+            cargo_crates.extract_tarball_rust_version(
+                tar_path, "2.0.0", pkg_name="vaultwarden"
+            ),
+            "1.99.0",
+        )
+
+        decoy_only = _make_tarball(
+            self.tmp_dir / "decoy-only.tar.gz",
+            "vaultwarden-2.0.0",
+            cargo_toml=(
+                '[workspace.metadata.tooling]\nrust-version = "1.70.0"\n'
+            ),
+        )
+        with self.assertRaises(cargo_crates.CargoCratesError) as ctx:
+            cargo_crates.extract_tarball_rust_version(
+                decoy_only, "2.0.0", pkg_name="vaultwarden"
+            )
+        self.assertIn("missing rust-version", str(ctx.exception))
+
+    def test_invalid_versions_and_non_strings_rejected(self) -> None:
+        bad_docs = [
+            {"package": {"rust-version": "1.98.0.1"}},
+            {"workspace": {"package": {"rust-version": "1.98.0.1"}}},
+            {"package": {"rust-version": True}},
+            {"package": {"rust-version": False}},
+            {"package": {"rust-version": 198}},
+            {"package": {"rust-version": ["1.98"]}},
+            {"package": {"rust-version": {"workspace": False}}},
+            {"package": {"rust-version": {"workspace": "true"}}},
+            {"package": {"rust-version": {"workspace": True, "extra": 1}}},
+            {"package": {"rust-version": {"other": "1.98"}}},
+            {"workspace": {"package": {"rust-version": True}}},
+            {
+                "workspace": {
+                    "package": {"rust-version": {"workspace": True}}
+                }
+            },
+            {"package": "not-a-table"},
+            {"workspace": "not-a-table"},
+            {"workspace": {"package": "not-a-table"}},
+        ]
+        for doc in bad_docs:
+            with self.assertRaises(cargo_crates.CargoCratesError):
+                cargo_crates.extract_rust_version(doc)
+
+        with self.assertRaises(cargo_crates.CargoCratesError):
+            cargo_crates.extract_rust_version(
+                {"package": {"rust-version": {"workspace": True}}}
+            )
+
+    def test_tarball_errors(self) -> None:
+        with self.assertRaises(cargo_crates.CargoCratesError) as ctx:
+            cargo_crates.extract_tarball_rust_version(
+                self.tmp_dir / "missing.tar.gz", "1.0.0"
+            )
+        self.assertIn("failed to read tarball", str(ctx.exception))
+
+        no_toml = _make_tarball(
+            self.tmp_dir / "no-toml.tar.gz",
+            "vaultwarden-2.0.0",
+            cargo_toml=None,
+            cargo_lock='[[package]]\nname = "vaultwarden"\nversion = "2.0.0"\n',
+        )
+        with self.assertRaises(cargo_crates.CargoCratesError) as ctx:
+            cargo_crates.extract_tarball_rust_version(
+                no_toml, "2.0.0", pkg_name="vaultwarden"
+            )
+        self.assertIn("missing Cargo.toml", str(ctx.exception))
+
+        bad_utf8 = _make_tarball(
+            self.tmp_dir / "bad-utf8.tar.gz",
+            "vaultwarden-2.0.0",
+            cargo_toml=b"\xff\xfe",
+        )
+        with self.assertRaises(cargo_crates.CargoCratesError) as ctx:
+            cargo_crates.extract_tarball_rust_version(
+                bad_utf8, "2.0.0", pkg_name="vaultwarden"
+            )
+        self.assertIn("invalid TOML in Cargo.toml", str(ctx.exception))
+
+        bad_toml = _make_tarball(
+            self.tmp_dir / "bad-toml.tar.gz",
+            "vaultwarden-2.0.0",
+            cargo_toml="[workspace.package\nrust-version = 1.98\n",
+        )
+        with self.assertRaises(cargo_crates.CargoCratesError) as ctx:
+            cargo_crates.extract_tarball_rust_version(
+                bad_toml, "2.0.0", pkg_name="vaultwarden"
+            )
+        self.assertIn("invalid TOML in Cargo.toml", str(ctx.exception))
+
+    def test_plan_crates_workspace_inheritance(self) -> None:
+        tar_path = _make_tarball(
+            self.tmp_dir / "ws.tar.gz",
+            "mail-mcp-0.7.5",
+            cargo_toml=(
+                '[package]\nname = "mail-mcp"\n'
+                "rust-version = { workspace = true }\n\n"
+                '[workspace.package]\nrust-version = "1.98"\n'
+            ),
+            cargo_lock=(
+                '[[package]]\nname = "mail-mcp"\nversion = "0.7.5"\n'
+            ),
+        )
+        plan = cargo_crates.plan_crates(
+            tar_path, "0.7.5", self.tmp_dir / "Manifest"
+        )
+        self.assertEqual(plan.rust_ver, "1.98.0")
+
+    def test_rust_version_cli_subcommand(self) -> None:
+        tar_path = _make_tarball(
+            self.tmp_dir / "vw.tar.gz",
+            "vaultwarden-2.0.0",
+            cargo_toml=(
+                '[workspace.metadata.tooling]\nrust-version = "1.70.0"\n\n'
+                '[workspace.package]\nrust-version = "1.98"\n'
+            ),
+        )
+        ok_proc = subprocess.run(
+            [
+                sys.executable, "-B", str(SCRIPTS_DIR / "cargo_crates.py"),
+                "rust-version", "--pkg-name", "vaultwarden",
+                str(tar_path), "2.0.0",
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(ok_proc.returncode, 0)
+        self.assertEqual(ok_proc.stdout.strip(), "1.98.0")
+
+        bad_tar = _make_tarball(
+            self.tmp_dir / "vw-bad.tar.gz",
+            "vaultwarden-2.0.0",
+            cargo_toml='[workspace.package]\nrust-version = "1.98.0.1"\n',
+        )
+        err_proc = subprocess.run(
+            [
+                sys.executable, "-B", str(SCRIPTS_DIR / "cargo_crates.py"),
+                "rust-version", "--pkg-name", "vaultwarden",
+                str(bad_tar), "2.0.0",
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertNotEqual(err_proc.returncode, 0)
+        self.assertIn("Error: invalid rust-version: '1.98.0.1'",
+                      err_proc.stderr)
+        self.assertNotIn("Traceback", err_proc.stderr)
 
 
 if __name__ == "__main__":
