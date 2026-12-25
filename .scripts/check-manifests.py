@@ -7,6 +7,7 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
+import cargo_crates
 import git_crates
 
 LINE_RE = re.compile(
@@ -29,6 +30,25 @@ def check_ebuild_git_crates(
                     f"ERROR: {manifest}: missing DIST entry "
                     f"{dist_name} required by {ebuild.name} "
                     f"GIT_CRATES[{crate}]"
+                )
+
+
+def check_ebuild_cargo_crates(
+    manifest: Path, seen: set[tuple[str, str]]
+) -> None:
+    for ebuild in sorted(manifest.parent.glob("*.ebuild")):
+        try:
+            expected_dists = cargo_crates.extract_ebuild_cargo_crate_dists(
+                ebuild
+            )
+        except cargo_crates.CargoCratesParseError as exc:
+            sys.exit(f"ERROR: {ebuild}:{exc.lineno}: {exc}")
+        for crate, dist_name in expected_dists:
+            if ("DIST", dist_name) not in seen:
+                sys.exit(
+                    f"ERROR: {manifest}: missing DIST entry "
+                    f"{dist_name} required by {ebuild.name} "
+                    f"CRATES ({crate})"
                 )
 
 
@@ -78,6 +98,7 @@ def main(argv: list[str]) -> int:
                 )
             seen.add(key)
         check_ebuild_git_crates(manifest, seen)
+        check_ebuild_cargo_crates(manifest, seen)
 
     print(f"Validated {len(manifests)} Manifest files.")
     return 0

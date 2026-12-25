@@ -234,5 +234,139 @@ class TestPlanAndApply(unittest.TestCase):
         self.assertNotIn("Traceback", err_proc.stderr)
 
 
+class TestCratesBlockParsing(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_dir = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _write_ebuild(self, content: str) -> Path:
+        ebuild = self.tmp_dir / "demo-1.0.0.ebuild"
+        ebuild.write_text(content, encoding="utf-8")
+        return ebuild
+
+    def test_multiline_double_and_single_quotes_and_semver_metadata(
+        self,
+    ) -> None:
+        ebuild = self._write_ebuild(
+            'EAPI=8\n'
+            '# CRATES="ignored@bad"\n'
+            'CRATES="\n'
+            '\tadler2@2.0.1\n'
+            '\n'
+            '\tserde@1.0.219 serde_json@1.0.140\n'
+            '\ttoml_datetime@1.1.3+spec-1.1.0\n'
+            '\twasi@0.11.1+wasi-snapshot-preview1\n'
+            '\tfoo-bar@0.2.0-rc.1+build.7\n'
+            '"\n'
+            "CRATES='\n"
+            "\tsingle-crate@3.4.5\n"
+            "'\n"
+        )
+        self.assertEqual(
+            cargo_crates.extract_ebuild_cargo_crate_dists(ebuild),
+            [
+                ("adler2@2.0.1", "adler2-2.0.1.crate"),
+                ("serde@1.0.219", "serde-1.0.219.crate"),
+                ("serde_json@1.0.140", "serde_json-1.0.140.crate"),
+                (
+                    "toml_datetime@1.1.3+spec-1.1.0",
+                    "toml_datetime-1.1.3+spec-1.1.0.crate",
+                ),
+                (
+                    "wasi@0.11.1+wasi-snapshot-preview1",
+                    "wasi-0.11.1+wasi-snapshot-preview1.crate",
+                ),
+                (
+                    "foo-bar@0.2.0-rc.1+build.7",
+                    "foo-bar-0.2.0-rc.1+build.7.crate",
+                ),
+                ("single-crate@3.4.5", "single-crate-3.4.5.crate"),
+            ],
+        )
+
+    def test_single_line_and_empty_crates_blocks(self) -> None:
+        ebuild = self._write_ebuild(
+            'EAPI=8\n'
+            'CRATES=""\n'
+            "CRATES='' # empty\n"
+            'CRATES="\n\n"\n'
+            'CRATES="alpha@1.0.0 beta@2.0.0" # inline\n'
+            "CRATES='gamma@3.0.0-alpha.1'\n"
+        )
+        self.assertEqual(
+            cargo_crates.extract_ebuild_cargo_crate_dists(ebuild),
+            [
+                ("alpha@1.0.0", "alpha-1.0.0.crate"),
+                ("beta@2.0.0", "beta-2.0.0.crate"),
+                ("gamma@3.0.0-alpha.1", "gamma-3.0.0-alpha.1.crate"),
+            ],
+        )
+
+    def test_no_crates_block_returns_empty(self) -> None:
+        ebuild = self._write_ebuild('EAPI=8\nDESCRIPTION="no crates"\n')
+        self.assertEqual(
+            cargo_crates.extract_ebuild_cargo_crate_dists(ebuild), []
+        )
+
+    def test_malformed_entry_raises_with_exact_lineno(self) -> None:
+        ebuild = self._write_ebuild(
+            'EAPI=8\n'
+            'CRATES="\n'
+            '\tadler2@2.0.1\n'
+            '\tbad-entry-without-version\n'
+            '"\n'
+        )
+        with self.assertRaises(cargo_crates.CargoCratesParseError) as ctx:
+            cargo_crates.extract_ebuild_cargo_crate_dists(ebuild)
+        self.assertEqual(ctx.exception.lineno, 4)
+        self.assertIn("malformed CRATES entry", str(ctx.exception))
+
+    def test_path_traversal_raises_with_exact_lineno(self) -> None:
+        for bad in ("../evil@1.0.0", "adler2@1.0.0-alpha..1"):
+            ebuild = self._write_ebuild(
+                'EAPI=8\n'
+                'CRATES="\n'
+                f'\t{bad}\n'
+                '"\n'
+            )
+            with self.assertRaises(cargo_crates.CargoCratesParseError) as ctx:
+                cargo_crates.extract_ebuild_cargo_crate_dists(ebuild)
+            self.assertEqual(ctx.exception.lineno, 3)
+            self.assertIn("malformed CRATES entry", str(ctx.exception))
+
+    def test_unterminated_crates_block_raises_with_start_lineno(self) -> None:
+        for quote in ('"', "'"):
+            ebuild = self._write_ebuild(
+                'EAPI=8\n'
+                f'CRATES={quote}\n'
+                '\tadler2@2.0.1\n'
+            )
+            with self.assertRaises(cargo_crates.CargoCratesParseError) as ctx:
+                cargo_crates.extract_ebuild_cargo_crate_dists(ebuild)
+            self.assertEqual(ctx.exception.lineno, 2)
+            self.assertIn("unterminated CRATES declaration", str(ctx.exception))
+
+    def test_trailing_junk_after_closing_quote_raises(self) -> None:
+        ebuild = self._write_ebuild('EAPI=8\nCRATES="adler2@2.0.1" extra\n')
+        with self.assertRaises(cargo_crates.CargoCratesParseError) as ctx:
+            cargo_crates.extract_ebuild_cargo_crate_dists(ebuild)
+        self.assertEqual(ctx.exception.lineno, 2)
+        self.assertIn("malformed CRATES declaration", str(ctx.exception))
+
+        ebuild = self._write_ebuild(
+            'EAPI=8\n'
+            'CRATES="\n'
+            '\tadler2@2.0.1\n'
+            '" trailing\n'
+        )
+        with self.assertRaises(cargo_crates.CargoCratesParseError) as ctx:
+            cargo_crates.extract_ebuild_cargo_crate_dists(ebuild)
+        self.assertEqual(ctx.exception.lineno, 4)
+        self.assertIn("malformed CRATES declaration", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

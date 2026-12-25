@@ -21,10 +21,19 @@ CRATES_ENTRY_RE = re.compile(
     rf"(?:-{_SEMVER_SEG})?(?:\+{_SEMVER_SEG})?$"
 )
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+CRATES_START_RE = re.compile(r"^\s*CRATES=([\"'])(.*)$")
 
 
 class CargoCratesError(ValueError):
     """Error raised when planning or applying Cargo crate updates."""
+
+
+class CargoCratesParseError(CargoCratesError):
+    """Error raised when an ebuild CRATES declaration is malformed."""
+
+    def __init__(self, message: str, *, lineno: int) -> None:
+        super().__init__(message)
+        self.lineno = lineno
 
 
 @dataclass(frozen=True)
@@ -81,6 +90,93 @@ def validate_checksum(raw: object, name: str, ver: str) -> str:
             f"invalid or missing SHA-256 checksum for {name}@{ver}: {raw!r}"
         )
     return raw
+
+
+def _parse_crate_entry(token: str, lineno: int) -> tuple[str, str]:
+    if ".." in token or not CRATES_ENTRY_RE.fullmatch(token):
+        raise CargoCratesParseError(
+            f"malformed CRATES entry: {token!r}",
+            lineno=lineno,
+        )
+    name, _, ver = token.partition("@")
+    try:
+        validate_crate_name(name)
+        validate_crate_ver(ver)
+    except CargoCratesError as exc:
+        raise CargoCratesParseError(
+            f"malformed CRATES entry: {token!r}",
+            lineno=lineno,
+        ) from exc
+    return (token, f"{name}-{ver}.crate")
+
+
+def _parse_crates_segment(
+    segment: str, lineno: int, out: list[tuple[str, str]]
+) -> None:
+    for token in segment.split():
+        out.append(_parse_crate_entry(token, lineno))
+
+
+def parse_cargo_crates_lines(lines: list[str]) -> list[tuple[str, str]]:
+    """Parse CRATES declarations in ebuild lines into (entry, dist) pairs."""
+    expected: list[tuple[str, str]] = []
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        if line.lstrip().startswith("#"):
+            idx += 1
+            continue
+        start_match = CRATES_START_RE.match(line)
+        if not start_match:
+            idx += 1
+            continue
+        start_lineno = idx + 1
+        quote = start_match.group(1)
+        rest = start_match.group(2)
+        if quote in rest:
+            before, _, after = rest.partition(quote)
+            trailing = after.strip()
+            if trailing and not trailing.startswith("#"):
+                raise CargoCratesParseError(
+                    f"malformed CRATES declaration: {line!r}",
+                    lineno=start_lineno,
+                )
+            _parse_crates_segment(before, start_lineno, expected)
+            idx += 1
+            continue
+        _parse_crates_segment(rest, start_lineno, expected)
+        idx += 1
+        closed = False
+        while idx < len(lines):
+            entry_line = lines[idx]
+            lineno = idx + 1
+            idx += 1
+            if quote in entry_line:
+                before, _, after = entry_line.partition(quote)
+                trailing = after.strip()
+                if trailing and not trailing.startswith("#"):
+                    raise CargoCratesParseError(
+                        f"malformed CRATES declaration: {entry_line!r}",
+                        lineno=lineno,
+                    )
+                _parse_crates_segment(before, lineno, expected)
+                closed = True
+                break
+            _parse_crates_segment(entry_line, lineno, expected)
+        if not closed:
+            raise CargoCratesParseError(
+                "unterminated CRATES declaration",
+                lineno=start_lineno,
+            )
+    return expected
+
+
+def extract_ebuild_cargo_crate_dists(
+    ebuild_path: Path,
+) -> list[tuple[str, str]]:
+    """Return (crate_entry, dist_name) pairs from CRATES blocks in ebuild."""
+    lines = ebuild_path.read_text(encoding="utf-8").splitlines()
+    return parse_cargo_crates_lines(lines)
 
 
 def _read_tar_member(tf: tarfile.TarFile, member: str) -> bytes | None:
