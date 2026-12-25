@@ -148,12 +148,12 @@ The overlay maintains 16 packages across 10 categories:
   - `games-util/mcpelauncher-ui-qt`: Minecraft Bedrock Launcher for Linux (UI).
   - `games-util/nightcap`: Android x86-64 Roblox compatibility runtime.
 - **`net-mail`**:
-  - `net-mail/mail-mcp`: IMAP/SMTP/EWS/Graph API MCP server in Rust (`0.7.5`,
-    with `mail-mcp.service` loading `/etc/mail-mcp/config.toml` via
+  - `net-mail/mail-mcp`: IMAP/SMTP/EWS/Graph API MCP server in Rust (with
+    `mail-mcp.service` loading `/etc/mail-mcp/config.toml` via
     `LoadCredential=` and non-secret transport vars from `mail-mcp.env`).
 - **`net-proxy`**:
   - `net-proxy/mcp-auth-proxy`: OAuth/auth reverse proxy for MCP servers
-    (`2.11.5`, pre-vendored Go module deps release tarball).
+    (pre-vendored Go module deps release tarball).
 - **`net-vpn`**:
   - `net-vpn/amneziawg-modules`: AmneziaWG Linux kernel module.
   - `net-vpn/glowing-computing-machine`: Windscribe WireGuard split-tunneler,
@@ -195,7 +195,8 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
   - `tests/test-apparmor-d-ebuild.sh`: `sec-policy/apparmor-d` ebuild hook
     tests.
   - `tests/test-check-chrome-upstream.sh`: `.scripts/check-chrome-upstream.sh`.
-  - `tests/test-doc-consistency.sh`: `README.md` test inventory parity check.
+  - `tests/test-doc-consistency.sh`: `README.md` test inventory parity and
+    package version checks.
   - `tests/test-ebuild-common.sh`: `ebuild-common.sh` and `lib-net.sh` helpers.
   - `tests/test-fetch-chrome-tree.sh`: `.scripts/fetch-chrome-tree.sh`.
   - `tests/test-github-pr.sh`: `.scripts/github-pr.sh` PR helpers.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline parity check and fixture tests for README.md test suite inventory.
+# Offline consistency checks and fixture tests for README.md.
 
 set -euo pipefail
 
@@ -129,6 +129,63 @@ check_readme_test_parity() {
     fi
 
     return "${failed}"
+}
+
+check_readme_no_pinned_package_versions() {
+    local readme_file="${1}"
+
+    if [[ ! -f "${readme_file}" ]]; then
+        printf 'ERROR: README file not found: %s\n' "${readme_file}" >&2
+        return 1
+    fi
+
+    local raw_matches=""
+    local awk_rc=0
+    raw_matches="$(
+        awk '
+            BEGIN {
+                semver = "(^|[^0-9A-Za-z._-])v?[0-9]+\\.[0-9]+\\.[0-9]+" \
+                    "([_-][0-9A-Za-z.-]+)?($|[^0-9A-Za-z._-])"
+            }
+            /^## Packages[[:space:]]*$/ {
+                found = 1
+                in_section = 1
+                next
+            }
+            in_section && /^## / {
+                in_section = 0
+            }
+            in_section && $0 ~ semver {
+                printf "%d:%s\n", NR, $0
+            }
+            END {
+                if (!found) {
+                    exit 2
+                }
+            }
+        ' "${readme_file}"
+    )" || awk_rc="${?}"
+
+    if (( awk_rc == 2 )); then
+        printf 'ERROR: %s is missing "## Packages" section\n' \
+            "${readme_file}" >&2
+        return 1
+    elif (( awk_rc != 0 )); then
+        printf 'ERROR: Failed to parse %s\n' "${readme_file}" >&2
+        return 1
+    fi
+
+    if [[ -n "${raw_matches}" ]]; then
+        printf 'ERROR: Pinned package version(s) in %s "## Packages":\n' \
+            "${readme_file}" >&2
+        local line
+        while IFS= read -r line; do
+            printf '  %s\n' "${line}" >&2
+        done <<< "${raw_matches}"
+        return 1
+    fi
+
+    return 0
 }
 
 test_repo_readme_test_parity() {
@@ -264,6 +321,109 @@ EOF
         "bidirectional drift reports stale test"
 }
 
+test_repo_readme_no_pinned_package_versions() {
+    local output=""
+    local rc=0
+    output="$(
+        check_readme_no_pinned_package_versions \
+            "${REPO_ROOT}/README.md" 2>&1
+    )" || rc="${?}"
+    assert_eq "0" "${rc}" "repository README.md pins no package versions"
+    assert_eq "" "${output}" "repository package version check has no errors"
+}
+
+test_package_versions_pass_fixture() {
+    local root="${TMP_DIR}/pkg-pass"
+    mkdir --parents "${root}"
+
+    cat > "${root}/README.md" <<'EOF'
+# Demo
+
+## Overview
+
+Mentions version 1.2.3 outside Packages.
+
+## Packages
+
+- **`net-mail`**:
+  - `net-mail/mail-mcp`: IMAP/SMTP/EWS/Graph API MCP server in Rust (with
+    `mail-mcp.service` loading `/etc/mail-mcp/config.toml`).
+- **`net-proxy`**:
+  - `net-proxy/mcp-auth-proxy`: OAuth/auth reverse proxy for MCP servers
+    (pre-vendored Go module deps release tarball).
+- **`games-util`**:
+  - `games-util/nightcap`: Android x86-64 Roblox compatibility runtime.
+
+## Validation and Testing
+
+Mentions v2.3.4 outside Packages.
+EOF
+
+    local output=""
+    local rc=0
+    output="$(
+        check_readme_no_pinned_package_versions "${root}/README.md" 2>&1
+    )" || rc="${?}"
+    assert_eq "0" "${rc}" "version-free Packages fixture passes"
+    assert_eq "" "${output}" "version-free Packages fixture has no errors"
+}
+
+test_package_versions_pinned_fixture() {
+    local root="${TMP_DIR}/pkg-pinned"
+    mkdir --parents "${root}"
+
+    cat > "${root}/README.md" <<'EOF'
+# Demo
+
+## Packages
+
+- **`net-mail`**:
+  - `net-mail/mail-mcp`: MCP server in Rust (`0.7.5`, with systemd unit).
+- **`net-proxy`**:
+  - `net-proxy/mcp-auth-proxy`: OAuth reverse proxy
+    (`2.11.5`, pre-vendored Go module deps release tarball).
+EOF
+
+    local output=""
+    local rc=0
+    output="$(
+        check_readme_no_pinned_package_versions "${root}/README.md" 2>&1
+    )" || rc="${?}"
+    if (( rc == 0 )); then
+        fail "pinned package versions should fail check"
+    fi
+    assert_contains "${output}" "Pinned package version(s)" \
+        "pinned check prints actionable header"
+    assert_contains "${output}" "0.7.5" \
+        "pinned check reports version on bullet line"
+    assert_contains "${output}" "2.11.5" \
+        "pinned check reports version on continuation line"
+}
+
+test_package_versions_missing_section_fixture() {
+    local root="${TMP_DIR}/pkg-missing"
+    mkdir --parents "${root}"
+
+    cat > "${root}/README.md" <<'EOF'
+# Demo
+
+## Overview
+
+No Packages section here.
+EOF
+
+    local output=""
+    local rc=0
+    output="$(
+        check_readme_no_pinned_package_versions "${root}/README.md" 2>&1
+    )" || rc="${?}"
+    if (( rc == 0 )); then
+        fail "missing Packages section should fail check"
+    fi
+    assert_contains "${output}" 'missing "## Packages" section' \
+        "missing Packages section prints actionable error"
+}
+
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     TMP_DIR="$(mktemp --directory)"
     trap 'rm --force --recursive "${TMP_DIR}"' EXIT
@@ -273,5 +433,9 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     test_parity_missing_from_readme_fixture
     test_parity_stale_in_readme_fixture
     test_parity_both_directions_fixture
+    test_repo_readme_no_pinned_package_versions
+    test_package_versions_pass_fixture
+    test_package_versions_pinned_fixture
+    test_package_versions_missing_section_fixture
     echo "All doc consistency tests passed."
 fi
