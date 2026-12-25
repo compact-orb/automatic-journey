@@ -977,11 +977,141 @@ test_github_pr_create_conflict_edit_failure() {
     ) || rc="${?}"
 
     assert_eq "5" "${rc}" \
-        "create_pr_attempt returns net_gh pr edit failure status"
-    assert_eq "2" "$(cat "${state_dir}/pr_create")" \
-        "create_pr_attempt retries after failed pr edit"
+        "conflict pr edit failure propagates exact gh pr edit exit status"
+    assert_eq "1" "$(cat "${state_dir}/pr_create")" \
+        "conflict exits create retry loop without re-running gh pr create"
+    assert_eq "2" "$(cat "${state_dir}/pr_list")" \
+        "conflict performs one initial and one conflict gh pr list call"
+    assert_eq "2" "$(cat "${state_dir}/pr_edit")" \
+        "conflict retries gh pr edit with a single retry layer"
     assert_contains "$(cat "${gh_log}")" "pr edit 88" \
-        "create_pr_attempt attempts to edit existing PR #88"
+        "conflict attempts to edit existing PR #88"
+}
+
+test_github_pr_create_conflict_edit_recovery() {
+    local work="${TMP_DIR}/pr-conflict-edit-recover"
+    local gh_log="${work}/gh.log"
+    local state_dir="${work}/state"
+    local rc=0
+
+    setup_pr_repo "${work}"
+    mkdir --parents "${state_dir}"
+    install_mock_gh "${work}/bin"
+    printf 'EAPI=8\n# conflict edit recovery\n' \
+        > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+
+    (
+        cd "${work}/repo"
+        GH_LOG="${gh_log}" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_CREATE_CONFLICT=1 \
+        MOCK_GH_PR_EDIT_FAIL_ONCE=1 \
+        MOCK_GH_PR_OUT_AFTER_FIRST="88" \
+        MOCK_GH_STATE_DIR="${state_dir}" \
+        NET_GH_RETRIES=2 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/windscribe-bin" \
+                --message "net-vpn/windscribe-bin: update to 1.0.4" \
+                --target "net-vpn/windscribe-bin" >/dev/null 2>&1
+    ) || rc="${?}"
+
+    assert_eq "0" "${rc}" \
+        "conflict recovers from transient gh pr edit failure"
+    assert_eq "1" "$(cat "${state_dir}/pr_create")" \
+        "transient conflict edit failure does not re-run gh pr create"
+    assert_eq "2" "$(cat "${state_dir}/pr_list")" \
+        "transient conflict edit recovery performs two gh pr list calls"
+    assert_eq "2" "$(cat "${state_dir}/pr_edit")" \
+        "transient conflict edit failure retries gh pr edit once"
+    assert_contains "$(cat "${gh_log}")" "pr edit 88" \
+        "transient conflict edit recovery updates existing PR #88"
+}
+
+test_github_pr_create_conflict_single_attempt_list() {
+    local work="${TMP_DIR}/pr-conflict-single-list"
+    local bin_dir="${work}/bin"
+    local gh_log="${work}/gh.log"
+    local state_dir="${work}/state"
+    local stderr_log="${work}/stderr.log"
+    local stderr_out=""
+    local rc=0
+
+    setup_pr_repo "${work}"
+    mkdir --parents "${bin_dir}" "${state_dir}"
+    cat << 'EOF' > "${bin_dir}/gh"
+#!/usr/bin/env bash
+set -euo pipefail
+
+sub="${1:-}_${2:-}"
+printf '%s\n' "${*}" >> "${GH_LOG}"
+
+count=0
+if [[ -f "${MOCK_GH_STATE_DIR}/${sub}" ]]; then
+    count="$(cat "${MOCK_GH_STATE_DIR}/${sub}")"
+fi
+count=$(( count + 1 ))
+printf '%s\n' "${count}" > "${MOCK_GH_STATE_DIR}/${sub}"
+
+case "${sub}" in
+    pr_list)
+        if (( count == 1 )); then
+            exit 0
+        fi
+        if (( count == 2 )); then
+            printf 'HTTP 502 Bad Gateway\n' >&2
+            exit 1
+        fi
+        printf '88\n'
+        exit 0
+        ;;
+    pr_create)
+        printf 'a pull request for branch already exists\n' >&2
+        exit 1
+        ;;
+    pr_edit)
+        exit 0
+        ;;
+esac
+exit 1
+EOF
+    chmod +x "${bin_dir}/gh"
+    printf 'EAPI=8\n# conflict single-attempt list\n' \
+        > "${work}/repo/net-vpn/windscribe-bin/windscribe-bin-1.0.0.ebuild"
+
+    (
+        cd "${work}/repo"
+        GH_LOG="${gh_log}" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_STATE_DIR="${state_dir}" \
+        NET_GH_RETRIES=2 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/windscribe-bin" \
+                --message "net-vpn/windscribe-bin: update to 1.0.5" \
+                --target "net-vpn/windscribe-bin" \
+                >/dev/null 2>"${stderr_log}"
+    ) || rc="${?}"
+
+    stderr_out="$(cat "${stderr_log}")"
+    assert_eq "0" "${rc}" \
+        "outer retry recovers when conflict gh pr list fails once"
+    assert_eq "2" "$(cat "${state_dir}/pr_create")" \
+        "outer net_retry retries gh pr create after single-attempt list fail"
+    assert_eq "3" "$(cat "${state_dir}/pr_list")" \
+        "conflict lookup runs one gh pr list per outer attempt"
+    assert_eq "1" "$(cat "${state_dir}/pr_edit")" \
+        "conflict runs gh pr edit once after outer recovery"
+    assert_not_contains "${stderr_out}" "Warning: gh pr list failed" \
+        "conflict lookup does not run nested gh pr list retries"
+    assert_contains "${stderr_out}" "Warning: gh pr create failed" \
+        "outer net_retry handles retry after conflict lookup failure"
+    assert_contains "$(cat "${gh_log}")" "pr edit 88" \
+        "conflict single-attempt lookup recovers and edits PR #88"
 }
 
 test_github_pr_base64_failure_aborts_git() {
@@ -1382,6 +1512,8 @@ test_github_pr_fetch_warning_diagnostics
 test_github_pr_missing_context_error
 test_github_pr_body_sections
 test_github_pr_create_conflict_edit_failure
+test_github_pr_create_conflict_edit_recovery
+test_github_pr_create_conflict_single_attempt_list
 test_github_pr_base64_failure_aborts_git
 test_github_pr_permission_error_fail_fast
 test_github_pr_transient_errors_exhaust_retries

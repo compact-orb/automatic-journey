@@ -307,17 +307,13 @@ create_pr_attempt() {
 
     if [[ "${create_out}" == *"already exists"* ]]; then
         existing_pr="$(
-            pr_branch_find_open_pr "${REPO}" "${PR_BRANCH}" "${BASE_BRANCH}" ||
-                true
+            NET_GH_RETRIES=1 \
+                pr_branch_find_open_pr "${REPO}" "${PR_BRANCH}" \
+                    "${BASE_BRANCH}" || true
         )"
         if [[ -n "${existing_pr}" ]]; then
-            printf 'Updating existing PR #%s on %s.\n' \
-                "${existing_pr}" "${REPO}"
-            net_gh pr edit "${existing_pr}" \
-                --body-file "${tmp_pr_body}" \
-                --repo "${REPO}" \
-                --title "${COMMIT_MSG}"
-            return "${?}"
+            CONFLICT_PR="${existing_pr}"
+            return 0
         fi
     fi
 
@@ -353,9 +349,18 @@ if [[ -n "${EXISTING_PR}" ]]; then
             --title "${COMMIT_MSG}"
     fi
 else
+    CONFLICT_PR=""
     printf 'Opening new PR on %s (%s -> %s).\n' \
         "${REPO}" "${PR_BRANCH}" "${BASE_BRANCH}"
     NET_RETRY_ATTEMPTS="${NET_GH_RETRIES:-4}" \
     NET_RETRY_LABEL="gh pr create" \
         net_retry create_pr_attempt
+    if [[ -n "${CONFLICT_PR}" ]]; then
+        printf 'Updating existing PR #%s on %s.\n' \
+            "${CONFLICT_PR}" "${REPO}"
+        net_gh pr edit "${CONFLICT_PR}" \
+            --body-file "${tmp_pr_body}" \
+            --repo "${REPO}" \
+            --title "${COMMIT_MSG}"
+    fi
 fi
