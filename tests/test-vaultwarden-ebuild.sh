@@ -213,10 +213,79 @@ test_git_crates_manifest_coverage() {
     done <<< "${out}"
 }
 
+test_vaultwarden_web_keywords_accepted() {
+    local profile_dir="${REPO_ROOT}/profiles/features/optimize"
+    local keywords_file="${profile_dir}/package.accept_keywords"
+    local use_file="${profile_dir}/package.use"
+    local iuse="" rc=0 flag has_plus_web=0
+    local -a iuse_flags=()
+
+    iuse="$(
+        set +euo pipefail
+        export PN="vaultwarden" PV="${EBUILD_PV}" P="${EBUILD_P}"
+        export FILESDIR="${EBUILD_DIR}/files"
+        inherit() { :; }
+        # shellcheck disable=SC1090
+        source "${EBUILD}"
+        printf '%s\n' "${IUSE-}"
+    )" || rc="${?}"
+
+    assert_eq "0" "${rc}" "sourcing ebuild to inspect IUSE succeeds"
+
+    read -r -a iuse_flags <<< "${iuse}"
+    for flag in "${iuse_flags[@]}"; do
+        if [[ "${flag}" == "+web" ]]; then
+            has_plus_web=1
+            break
+        fi
+    done
+
+    if (( has_plus_web == 0 )); then
+        return 0
+    fi
+
+    if [[ -f "${use_file}" ]] && awk '
+        /^[[:space:]]*(#|$)/ { next }
+        $1 ~ /^([<>]=?|=|~)?app-admin\/vaultwarden(-[0-9]|[:]|$)/ {
+            for (i = 2; i <= NF; i++) {
+                if ($i ~ /^#/) break
+                if ($i == "-web") disabled = 1
+                else if ($i == "web") disabled = 0
+            }
+        }
+        END { exit (disabled ? 0 : 1) }
+    ' "${use_file}"; then
+        return 0
+    fi
+
+    if [[ ! -f "${keywords_file}" ]]; then
+        fail "missing package.accept_keywords at ${keywords_file}"
+    fi
+
+    if ! awk '
+        /^[[:space:]]*(#|$)/ { next }
+        $1 ~ /^www-apps\/vaultwarden-web([:]|$)/ {
+            for (i = 2; i <= NF; i++) {
+                if ($i ~ /^#/) break
+                if ($i == "~amd64") has_amd64 = 1
+                else if ($i == "-~amd64") has_amd64 = 0
+                else if ($i == "~arm64") has_arm64 = 1
+                else if ($i == "-~arm64") has_arm64 = 0
+            }
+        }
+        END { exit (has_amd64 && has_arm64 ? 0 : 1) }
+    ' "${keywords_file}"; then
+        local msg="${keywords_file} must accept ~amd64 and ~arm64"
+        msg+=" for www-apps/vaultwarden-web when +web is enabled"
+        fail "${msg}"
+    fi
+}
+
 test_rust_min_ver_before_inherit_cargo
 test_vaultwarden_dependencies_and_pkg_setup
 test_src_prepare_dies_when_db_conf_write_fails
 test_filesdir_entries_exist
 test_metadata_maintainer
 test_git_crates_manifest_coverage
+test_vaultwarden_web_keywords_accepted
 echo "All vaultwarden ebuild tests passed."
