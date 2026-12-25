@@ -19,10 +19,109 @@ check_line_length() {
     ' "$@"
 }
 
+_verify_source_probe_invariants() {
+    local before_flags="${1}"
+    local before_pf="${2}"
+    local before_ng="${3}"
+    local before_trap="${4}"
+    local before_pwd="${5}"
+    local ok_marker="${6}"
+    local bad=0
+    local after_flags="$-"
+    local after_pf=""
+    local after_ng=""
+    local after_trap=""
+
+    after_pf="$(shopt -qo pipefail && echo on || echo off)"
+    after_ng="$(shopt -q nullglob && echo on || echo off)"
+    after_trap="$(trap -p EXIT)"
+
+    if [[ "${after_flags}" != "${before_flags}" ]]; then
+        printf 'mutated shell flags ($-: %s -> %s)\n' \
+            "${before_flags}" "${after_flags}" >&2
+        bad=1
+    fi
+    if [[ "${after_pf}" != "${before_pf}" ]]; then
+        printf 'mutated pipefail (%s -> %s)\n' \
+            "${before_pf}" "${after_pf}" >&2
+        bad=1
+    fi
+    if [[ "${after_ng}" != "${before_ng}" ]]; then
+        printf 'mutated nullglob (%s -> %s)\n' \
+            "${before_ng}" "${after_ng}" >&2
+        bad=1
+    fi
+    if [[ "${after_trap}" != "${before_trap}" ]]; then
+        printf 'mutated EXIT trap (%s -> %s)\n' \
+            "${before_trap:-none}" "${after_trap:-none}" >&2
+        bad=1
+    fi
+    if [[ "${SCRIPT_DIR+x}" != "x" ||
+        "${SCRIPT_DIR}" != "/sentinel/script-dir" ]]; then
+        printf 'mutated SCRIPT_DIR (%s)\n' \
+            "${SCRIPT_DIR:-<unset>}" >&2
+        bad=1
+    fi
+    if [[ "${REPO_ROOT+x}" != "x" ||
+        "${REPO_ROOT}" != "/sentinel/repo-root" ]]; then
+        printf 'mutated REPO_ROOT (%s)\n' \
+            "${REPO_ROOT:-<unset>}" >&2
+        bad=1
+    fi
+    if [[ "${PWD}" != "${before_pwd}" ]]; then
+        printf 'mutated PWD (%s -> %s)\n' \
+            "${before_pwd}" "${PWD}" >&2
+        bad=1
+    fi
+    if (( bad == 0 )); then
+        : > "${ok_marker}"
+    fi
+    return "${bad}"
+}
+
+_report_source_probe_result() {
+    local script="${1}"
+    local rc="${2}"
+    local err_file="${3}"
+    local ok_marker="${4}"
+    local sub_tmp="${5}"
+    local failed=0
+    local line=""
+    local tmp_leaks=""
+
+    if (( rc != 0 )); then
+        if [[ -s "${err_file}" ]]; then
+            while IFS= read -r line; do
+                [[ -n "${line}" ]] || continue
+                printf 'ERROR: %s: %s\n' "${script}" "${line}" >&2
+            done < "${err_file}"
+        else
+            printf 'ERROR: %s: sourcing exited with status %d\n' \
+                "${script}" "${rc}" >&2
+        fi
+        failed=1
+    elif [[ ! -f "${ok_marker}" ]]; then
+        printf 'ERROR: %s: sourcing terminated caller shell early\n' \
+            "${script}" >&2
+        failed=1
+    fi
+
+    tmp_leaks="$(find "${sub_tmp}" -mindepth 1 -print -quit)"
+    if [[ -n "${tmp_leaks}" ]]; then
+        printf 'ERROR: %s: sourcing created files in TMPDIR (%s)\n' \
+            "${script}" "${tmp_leaks}" >&2
+        failed=1
+    fi
+
+    return "${failed}"
+}
+
 _probe_script_source_safety() {
     local script="${1}"
     local script_abs=""
+    local probe_fn=""
     script_abs="$(cd "$(dirname "${script}")" && pwd)/$(basename "${script}")"
+    probe_fn="$(declare -f _verify_source_probe_invariants)"
 
     (
         probe_tmp="$(mktemp --directory)"
@@ -34,7 +133,8 @@ _probe_script_source_safety() {
         mkdir --parents "${sub_tmp}" "${caller_dir}"
 
         rc=0
-        TMPDIR="${sub_tmp}" bash --noprofile --norc -c '
+        TMPDIR="${sub_tmp}" bash --noprofile --norc -c \
+            "${probe_fn}"$'\n''
             cd "${2}" || exit 1
             before_flags="$-"
             before_pf="$(shopt -qo pipefail && echo on || echo off)"
@@ -51,81 +151,14 @@ _probe_script_source_safety() {
                 exit 1
             fi
 
-            bad=0
-            after_flags="$-"
-            after_pf="$(shopt -qo pipefail && echo on || echo off)"
-            after_ng="$(shopt -q nullglob && echo on || echo off)"
-            after_trap="$(trap -p EXIT)"
-            if [[ "${after_flags}" != "${before_flags}" ]]; then
-                printf "mutated shell flags ($-: %s -> %s)\n" \
-                    "${before_flags}" "${after_flags}" >&2
-                bad=1
-            fi
-            if [[ "${after_pf}" != "${before_pf}" ]]; then
-                printf "mutated pipefail (%s -> %s)\n" \
-                    "${before_pf}" "${after_pf}" >&2
-                bad=1
-            fi
-            if [[ "${after_ng}" != "${before_ng}" ]]; then
-                printf "mutated nullglob (%s -> %s)\n" \
-                    "${before_ng}" "${after_ng}" >&2
-                bad=1
-            fi
-            if [[ "${after_trap}" != "${before_trap}" ]]; then
-                printf "mutated EXIT trap (%s -> %s)\n" \
-                    "${before_trap:-none}" "${after_trap:-none}" >&2
-                bad=1
-            fi
-            if [[ "${SCRIPT_DIR+x}" != "x" ||
-                "${SCRIPT_DIR}" != "/sentinel/script-dir" ]]; then
-                printf "mutated SCRIPT_DIR (%s)\n" \
-                    "${SCRIPT_DIR:-<unset>}" >&2
-                bad=1
-            fi
-            if [[ "${REPO_ROOT+x}" != "x" ||
-                "${REPO_ROOT}" != "/sentinel/repo-root" ]]; then
-                printf "mutated REPO_ROOT (%s)\n" \
-                    "${REPO_ROOT:-<unset>}" >&2
-                bad=1
-            fi
-            if [[ "${PWD}" != "${before_pwd}" ]]; then
-                printf "mutated PWD (%s -> %s)\n" \
-                    "${before_pwd}" "${PWD}" >&2
-                bad=1
-            fi
-            if (( bad == 0 )); then
-                : > "${3}"
-            fi
-            exit "${bad}"
+            _verify_source_probe_invariants \
+                "${before_flags}" "${before_pf}" "${before_ng}" \
+                "${before_trap}" "${before_pwd}" "${3}"
         ' _ "${script_abs}" "${caller_dir}" "${ok_marker}" \
             >/dev/null 2>"${err_file}" || rc="${?}"
 
-        failed=0
-        if (( rc != 0 )); then
-            if [[ -s "${err_file}" ]]; then
-                while IFS= read -r line; do
-                    [[ -n "${line}" ]] || continue
-                    printf 'ERROR: %s: %s\n' "${script}" "${line}" >&2
-                done < "${err_file}"
-            else
-                printf 'ERROR: %s: sourcing exited with status %d\n' \
-                    "${script}" "${rc}" >&2
-            fi
-            failed=1
-        elif [[ ! -f "${ok_marker}" ]]; then
-            printf 'ERROR: %s: sourcing terminated caller shell early\n' \
-                "${script}" >&2
-            failed=1
-        fi
-
-        tmp_leaks="$(find "${sub_tmp}" -mindepth 1 -print -quit)"
-        if [[ -n "${tmp_leaks}" ]]; then
-            printf 'ERROR: %s: sourcing created files in TMPDIR (%s)\n' \
-                "${script}" "${tmp_leaks}" >&2
-            failed=1
-        fi
-
-        exit "${failed}"
+        _report_source_probe_result \
+            "${script}" "${rc}" "${err_file}" "${ok_marker}" "${sub_tmp}"
     )
 }
 
@@ -164,8 +197,10 @@ check_script_source_guards() {
 }
 
 check_shell_scripts() {
+    local had_nullglob=0
+    shopt -q nullglob && had_nullglob=1
     shopt -s nullglob
-    local -a scripts=(
+    local -a candidates=(
         lint.sh
         .scripts/*.sh
         profiles/features/optimize/env/*.conf
@@ -174,31 +209,41 @@ check_shell_scripts() {
         tests/*.sh
         tests/lib/*.sh
     )
+    (( had_nullglob )) || shopt -u nullglob
+    local -a scripts=()
+    local script
+    for script in "${candidates[@]}"; do
+        if [[ -f "${script}" ]]; then
+            scripts+=("${script}")
+        fi
+    done
     if (( ${#scripts[@]} == 0 )); then
         echo "ERROR: No shell scripts found" >&2
-        exit 1
+        return 1
     fi
 
-    local script
     for script in "${scripts[@]}"; do
-        bash -n "${script}"
+        bash -n "${script}" || return 1
     done
     if ! command -v shellcheck >/dev/null 2>&1; then
         echo "ERROR: shellcheck is required" >&2
         return 1
     fi
-    shellcheck --severity=warning "${scripts[@]}"
-    check_line_length "${scripts[@]}"
-    check_script_source_guards
+    shellcheck --severity=warning "${scripts[@]}" || return 1
+    check_line_length "${scripts[@]}" || return 1
+    check_script_source_guards || return 1
     echo "Checked ${#scripts[@]} shell scripts."
 }
 
 check_python_scripts() {
+    local had_nullglob=0
+    shopt -q nullglob && had_nullglob=1
     shopt -s nullglob
     local -a py_scripts=(.scripts/*.py tests/*.py)
+    (( had_nullglob )) || shopt -u nullglob
     if (( ${#py_scripts[@]} == 0 )); then
         echo "ERROR: No Python scripts found in .scripts/ or tests/" >&2
-        exit 1
+        return 1
     fi
 
     (
@@ -206,8 +251,8 @@ check_python_scripts() {
         trap 'rm --force --recursive "${pycache_dir}"' EXIT
         PYTHONPYCACHEPREFIX="${pycache_dir}" \
             python3 -m py_compile "${py_scripts[@]}"
-    ) || exit 1
-    check_line_length "${py_scripts[@]}"
+    ) || return 1
+    check_line_length "${py_scripts[@]}" || return 1
     echo "Checked ${#py_scripts[@]} Python scripts."
 }
 
@@ -292,12 +337,12 @@ check_ebuild_syntax() {
     local count=0
     local ebuild
     while IFS= read -r -d '' ebuild; do
-        bash -n "${ebuild}"
+        bash -n "${ebuild}" || return 1
         count=$(( count + 1 ))
     done < <(find . -name '*.ebuild' -not -path './.git/*' -print0)
     if (( count == 0 )); then
         echo "ERROR: No .ebuild files found" >&2
-        exit 1
+        return 1
     fi
     echo "Checked ${count} ebuild files."
 }
@@ -306,9 +351,7 @@ check_manifests() {
     python3 .scripts/check-manifests.py
 }
 
-# shellcheck disable=SC2120
-run_offline_tests() {
-    local tests_dir="${1:-tests}"
+_resolve_lint_jobs() {
     local jobs=""
     if [[ -n "${LINT_JOBS+x}" ]]; then
         jobs="${LINT_JOBS}"
@@ -325,6 +368,13 @@ run_offline_tests() {
             jobs=1
         fi
     fi
+    printf '%s\n' "${jobs}"
+}
+
+_schedule_offline_tests() {
+    local tests_dir="${1}"
+    local -n _out_scripts="${2}"
+    local -n _out_schedule="${3}"
 
     local had_nullglob=0
     shopt -q nullglob && had_nullglob=1
@@ -337,74 +387,102 @@ run_offline_tests() {
         return 1
     fi
 
-    local -a test_scripts=()
-    mapfile -t test_scripts < <(
+    _out_scripts=()
+    mapfile -t _out_scripts < <(
         printf '%s\n' "${discovered[@]}" | LC_ALL=C sort
     )
+
+    # Schedule largest test scripts first using file size as a runtime proxy
+    # to cut tail latency; logs are replayed below in LC_ALL=C order.
+    _out_schedule=()
+    local idx
+    local size
+    while IFS=' ' read -r _ idx; do
+        _out_schedule+=("${idx}")
+    done < <(
+        for idx in "${!_out_scripts[@]}"; do
+            size="$(stat --format=%s "${_out_scripts[${idx}]}")"
+            printf '%s %d\n' "${size}" "${idx}"
+        done | LC_ALL=C sort --key=1,1nr --key=2,2n
+    )
+}
+
+_execute_offline_tests() {
+    local log_dir="${1}"
+    local jobs="${2}"
+    local -n _exec_scripts="${3}"
+    shift 3
+
+    local active=0
+    local i
+    local script
+    for i in "$@"; do
+        script="${_exec_scripts[${i}]}"
+        (
+            rc=0
+            "${script}" \
+                >"${log_dir}/${i}.out" \
+                2>"${log_dir}/${i}.err" || rc="${?}"
+            printf '%d\n' "${rc}" >"${log_dir}/${i}.rc"
+        ) &
+        active=$(( active + 1 ))
+        if (( active >= jobs )); then
+            wait -n || true
+            active=$(( active - 1 ))
+        fi
+    done
+
+    wait || true
+}
+
+_replay_offline_test_logs() {
+    local log_dir="${1}"
+    local total="${2}"
+    local failed=0
+    local i
+    local suite_rc
+
+    for (( i = 0; i < total; i++ )); do
+        if [[ -s "${log_dir}/${i}.out" ]]; then
+            cat "${log_dir}/${i}.out"
+        fi
+        if [[ -s "${log_dir}/${i}.err" ]]; then
+            cat "${log_dir}/${i}.err" >&2
+        fi
+        suite_rc=1
+        if [[ -f "${log_dir}/${i}.rc" ]]; then
+            suite_rc="$(cat "${log_dir}/${i}.rc")"
+        fi
+        if (( suite_rc != 0 )); then
+            failed=1
+        fi
+    done
+
+    return "${failed}"
+}
+
+# shellcheck disable=SC2120
+run_offline_tests() {
+    local tests_dir="${1:-tests}"
+    local jobs=""
+    jobs="$(_resolve_lint_jobs)" || return 1
+
+    local -a test_scripts=()
+    local -a schedule_indices=()
+    _schedule_offline_tests \
+        "${tests_dir}" test_scripts schedule_indices || return 1
 
     local total="${#test_scripts[@]}"
     if (( jobs > total )); then
         jobs="${total}"
     fi
 
-    # Schedule largest test scripts first using file size as a runtime proxy
-    # to cut tail latency; logs are replayed below in LC_ALL=C order.
-    local -a schedule_indices=()
-    local idx
-    local size
-    while IFS=' ' read -r _ idx; do
-        schedule_indices+=("${idx}")
-    done < <(
-        for idx in "${!test_scripts[@]}"; do
-            size="$(stat --format=%s "${test_scripts[${idx}]}")"
-            printf '%s %d\n' "${size}" "${idx}"
-        done | LC_ALL=C sort --key=1,1nr --key=2,2n
-    )
-
     (
         log_dir="$(mktemp --directory)"
         trap 'rm --force --recursive "${log_dir}"' EXIT
-
-        local active=0
-        local i
-        local script
-        for i in "${schedule_indices[@]}"; do
-            script="${test_scripts[${i}]}"
-            (
-                rc=0
-                "${script}" \
-                    >"${log_dir}/${i}.out" \
-                    2>"${log_dir}/${i}.err" || rc="${?}"
-                printf '%d\n' "${rc}" >"${log_dir}/${i}.rc"
-            ) &
-            active=$(( active + 1 ))
-            if (( active >= jobs )); then
-                wait -n || true
-                active=$(( active - 1 ))
-            fi
-        done
-
-        wait || true
-
-        local failed=0
-        local suite_rc
-        for i in "${!test_scripts[@]}"; do
-            if [[ -s "${log_dir}/${i}.out" ]]; then
-                cat "${log_dir}/${i}.out"
-            fi
-            if [[ -s "${log_dir}/${i}.err" ]]; then
-                cat "${log_dir}/${i}.err" >&2
-            fi
-            suite_rc=1
-            if [[ -f "${log_dir}/${i}.rc" ]]; then
-                suite_rc="$(cat "${log_dir}/${i}.rc")"
-            fi
-            if (( suite_rc != 0 )); then
-                failed=1
-            fi
-        done
-
-        exit "${failed}"
+        _execute_offline_tests \
+            "${log_dir}" "${jobs}" test_scripts "${schedule_indices[@]}"
+        _replay_offline_test_logs "${log_dir}" "${total}"
     )
 }
 
