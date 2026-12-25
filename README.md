@@ -179,8 +179,11 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
 
 - Shell syntax (`bash -n`), `shellcheck --severity=warning`, and 80-column
   limits across `lint.sh`, `.scripts/*.sh`, `env/*.conf`, `lib-package-env.sh`,
-  `profile.bashrc`, and `tests/`, plus `BASH_SOURCE[0]` source-guard checks on
-  executable `.scripts/*.sh` files.
+  `profile.bashrc`, and `tests/`, plus `BASH_SOURCE[0]` source-guard checks and
+  a runtime subshell probe (`_probe_script_source_safety`) on executable
+  `.scripts/*.sh` files verifying that sourcing them in an isolated subshell
+  does not exit early, write to `TMPDIR`, or mutate shell flags (`$-`),
+  `pipefail`, `nullglob`, `EXIT` traps, `SCRIPT_DIR`, `REPO_ROOT`, or `PWD`.
 - Python syntax (`py_compile`) and 80-column limits across `.scripts/*.py` and
   `tests/*.py`.
 - Profile `package.env` atom syntax and target resolution under
@@ -203,8 +206,9 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
   - `tests/test-github-pr.sh`: `.scripts/github-pr.sh` PR helpers.
   - `tests/test-glowing-computing-machine-ebuild.sh`:
     `net-vpn/glowing-computing-machine` ebuild hook tests.
-  - `tests/test-lint.sh`: lint validators, `find_yaml_python`, and `lint.sh`
-    CLI flags.
+  - `tests/test-lint.sh`: lint validators, `find_yaml_python`, `lint.sh` CLI
+    flags, and `tests/test_check_workflow_yaml.py` (unit tests for
+    `.scripts/check-workflow-yaml.py`).
   - `tests/test-mail-mcp-ebuild.sh`: `net-mail/mail-mcp` ebuild metadata and
     hook tests.
   - `tests/test-mcp-auth-proxy-ebuild.sh`: `net-proxy/mcp-auth-proxy` ebuild
