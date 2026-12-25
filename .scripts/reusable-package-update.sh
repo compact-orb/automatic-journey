@@ -330,6 +330,16 @@ for entry in assets:
     if not isinstance(entry, dict):
         continue
     if entry.get("name") == name:
+        if entry.get("state") == "starter":
+            asset_id = entry.get("id")
+            if (
+                isinstance(asset_id, bool)
+                or not isinstance(asset_id, int)
+                or asset_id <= 0
+            ):
+                sys.exit(1)
+            print(f"starter {asset_id}")
+            sys.exit(0)
         digest = entry.get("digest")
         if not isinstance(digest, str) or not digest.startswith("sha256:"):
             print("missing-digest")
@@ -346,50 +356,127 @@ print("missing")
 EOF
 }
 
-_sync_existing_release_asset() {
+_release_create_attempt() {
+    local tag="${1}"
+    local rc=0
+    local lookup_rc=0
+    local fetched=""
+
+    if NET_GH_TIMEOUT="${NET_GH_TIMEOUT:-300}" \
+        net_gh_once release create "${tag}" \
+            --notes "Go module dependency cache for ${tag#deps/}" \
+            --title "${tag}"; then
+        _CREATED_RELEASE_JSON='{"assets":[]}'
+        return 0
+    else
+        rc="${?}"
+    fi
+
+    fetched="$(_fetch_release_json "${tag}")" || lookup_rc="${?}"
+    if (( lookup_rc == 0 )); then
+        _CREATED_RELEASE_JSON="${fetched}"
+        return 0
+    fi
+    return "${rc}"
+}
+
+_sync_release_asset_attempt() {
     local tag="${1}"
     local asset="${2}"
     local asset_path="${3}"
-    local release_json="${4}"
-    local local_sha="" check_out="" status="" remote_sha=""
+    local local_sha="${4}"
+    local repo="${5}"
+    local check_out="" status="" detail="" rc=0
 
-    local_sha="$(sha256sum "${asset_path}" | awk '{print $1}')"
-    if ! check_out="$(_check_release_asset_digest \
-        "${asset}" "${local_sha}" "${release_json}")"; then
-        printf 'Error: Invalid release API response for %s.\n' "${tag}" >&2
-        exit 1
+    if (( _SYNC_NEED_REFETCH )); then
+        _SYNC_RELEASE_JSON="$(_fetch_release_json "${tag}")" || return 1
     fi
-    IFS=' ' read -r status remote_sha <<< "${check_out}"
+    _SYNC_NEED_REFETCH=1
+
+    if ! check_out="$(_check_release_asset_digest \
+        "${asset}" "${local_sha}" "${_SYNC_RELEASE_JSON}")"; then
+        printf 'Error: Invalid release API response for %s.\n' "${tag}" >&2
+        return 76
+    fi
+    IFS=' ' read -r status detail <<< "${check_out}"
     case "${status}" in
         exists)
             printf 'Release %s already contains %s; skipping upload.\n' \
                 "${tag}" "${asset}"
+            return 0
+            ;;
+        starter)
+            printf 'Deleting starter asset %s (id %s) on %s...\n' \
+                "${asset}" "${detail}" "${tag}"
+            net_gh_once api --method DELETE \
+                "repos/${repo}/releases/assets/${detail}" || rc="${?}"
+            if (( rc != 0 )); then
+                if (( rc == 76 )); then
+                    return 1
+                fi
+                return "${rc}"
+            fi
+            printf 'Uploading %s to release %s...\n' "${asset}" "${tag}"
+            NET_GH_TIMEOUT="${NET_GH_TIMEOUT:-300}" \
+                net_gh_once release upload "${tag}" "${asset_path}" \
+                || rc="${?}"
+            if (( rc == 76 )); then
+                return 1
+            fi
+            return "${rc}"
             ;;
         missing)
-            printf 'Uploading %s to existing release %s...\n' \
-                "${asset}" "${tag}"
+            printf 'Uploading %s to release %s...\n' "${asset}" "${tag}"
             NET_GH_TIMEOUT="${NET_GH_TIMEOUT:-300}" \
-                net_gh release upload "${tag}" "${asset_path}"
+                net_gh_once release upload "${tag}" "${asset_path}" \
+                || rc="${?}"
+            if (( rc == 76 )); then
+                return 1
+            fi
+            return "${rc}"
             ;;
         mismatch)
             printf 'Error: Release %s already has %s with different ' \
                 "${tag}" "${asset}" >&2
             printf 'sha256 digest (local: %s, remote: %s).\n' \
-                "${local_sha}" "${remote_sha}" >&2
-            exit 1
+                "${local_sha}" "${detail}" >&2
+            return 76
             ;;
         missing-digest)
             printf 'Error: Release %s asset %s is missing a sha256 ' \
                 "${tag}" "${asset}" >&2
             echo "digest." >&2
-            exit 1
+            return 76
             ;;
         *)
             printf 'Error: Unexpected release asset check status: %s\n' \
                 "${status}" >&2
-            exit 1
+            return 76
             ;;
     esac
+}
+
+_sync_existing_release_asset() {
+    local tag="${1}"
+    local asset="${2}"
+    local asset_path="${3}"
+    local release_json="${4}"
+    local local_sha=""
+    local repo="{owner}/{repo}"
+    if [[ -n "${GITHUB_REPOSITORY:-}" ]]; then
+        repo="${GITHUB_REPOSITORY}"
+    fi
+    local _SYNC_RELEASE_JSON="${release_json}"
+    local _SYNC_NEED_REFETCH=0
+
+    local_sha="$(sha256sum "${asset_path}" | awk '{print $1}')"
+    if ! NET_RETRY_ATTEMPTS="${NET_GH_RETRIES:-4}" \
+        NET_RETRY_LABEL="gh release upload" \
+        NET_RETRY_STOP_RC=76 \
+        net_retry _sync_release_asset_attempt \
+            "${tag}" "${asset}" "${asset_path}" "${local_sha}" "${repo}"; then
+        exit 1
+    fi
 }
 
 cmd_publish_release() {
@@ -400,7 +487,7 @@ cmd_publish_release() {
     local meta_file=""
     local _RELEASE_TAG="" _RELEASE_ASSET=""
     local tag="" asset="" asset_path=""
-    local release_json="" rc=0
+    local release_json="" _CREATED_RELEASE_JSON="" rc=0
 
     if [[ -z "${target}" ]]; then
         echo "Error: TARGET is required." >&2
@@ -443,15 +530,14 @@ cmd_publish_release() {
 
     release_json="$(_fetch_release_json "${tag}")" || rc="${?}"
     if (( rc == 75 )); then
-        echo "Creating release ${tag} with asset ${asset}..."
-        NET_GH_TIMEOUT="${NET_GH_TIMEOUT:-300}" \
-            net_gh release create "${tag}" \
-                --notes "Go module dependency cache for ${tag#deps/}" \
-                --title "${tag}" \
-                "${asset_path}"
-        return 0
-    fi
-    if (( rc != 0 )); then
+        echo "Creating release ${tag}..."
+        if ! NET_RETRY_ATTEMPTS="${NET_GH_RETRIES:-4}" \
+            NET_RETRY_LABEL="gh release create" \
+            net_retry _release_create_attempt "${tag}"; then
+            exit 1
+        fi
+        release_json="${_CREATED_RELEASE_JSON}"
+    elif (( rc != 0 )); then
         exit 1
     fi
 
