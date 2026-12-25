@@ -222,6 +222,9 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
   - `tests/test-pr-branch.sh`: `.scripts/lib-pr-branch.sh` helpers.
   - `tests/test-profile-bashrc.sh`: `profiles/features/optimize/profile.bashrc`
     and `lib-package-env.sh`.
+  - `tests/test-publish-release.sh`: `.scripts/publish-release.sh` and
+    `tests/test_release_asset_digest.py` (unit tests for
+    `.scripts/release_asset_digest.py`).
   - `tests/test-sync-chrome.sh`: `.scripts/sync-chrome.sh`.
   - `tests/test-update-amneziawg-modules.sh`:
     `.scripts/update-amneziawg-modules.sh`.
