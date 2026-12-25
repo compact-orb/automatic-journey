@@ -1,6 +1,11 @@
 # shellcheck shell=bash
 # Shared network retry helpers for overlay updater scripts.
 
+if [[ -n "${_LIB_NET_LOADED:-}" ]]; then
+    return 0
+fi
+_LIB_NET_LOADED=1
+
 net_curl() {
     curl \
         --connect-timeout "${NET_CONNECT_TIMEOUT:-15}" \

@@ -4,27 +4,11 @@
 _UPDATE_CHROME_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _UPDATE_CHROME_REPO_ROOT="$(cd "${_UPDATE_CHROME_DIR}/.." && pwd)"
 
-if ! declare -F net_curl >/dev/null 2>&1; then
-    # shellcheck source=.scripts/lib-net.sh
-    source "${_UPDATE_CHROME_DIR}/lib-net.sh"
-fi
-if ! declare -F dist_manifest_entry >/dev/null 2>&1 ||
-    ! declare -F widevine_manifest_entry >/dev/null 2>&1 ||
-    ! declare -F extract_version >/dev/null 2>&1; then
-    # shellcheck source=.scripts/ebuild-common.sh
-    source "${_UPDATE_CHROME_DIR}/ebuild-common.sh"
-fi
+# shellcheck source=.scripts/ebuild-common.sh
+source "${_UPDATE_CHROME_DIR}/ebuild-common.sh"
 
 DEFAULT_UPSTREAM="/tmp/gentoo-mirror/www-client/google-chrome"
 DEFAULT_OVERLAY="${_UPDATE_CHROME_REPO_ROOT}/www-client/google-chrome"
-
-_UPDATE_CHROME_TMP_DIR=""
-
-_cleanup_update_chrome_tmp() {
-    if [[ -n "${_UPDATE_CHROME_TMP_DIR:-}" ]]; then
-        rm --force --recursive "${_UPDATE_CHROME_TMP_DIR}"
-    fi
-}
 
 usage() {
     cat << 'EOF'
@@ -530,9 +514,8 @@ main() {
         return 1
     fi
 
-    _UPDATE_CHROME_TMP_DIR="$(mktemp --directory)"
-    trap _cleanup_update_chrome_tmp EXIT
-    local tmp_dir="${_UPDATE_CHROME_TMP_DIR}"
+    create_updater_tmp_dir
+    local tmp_dir="${UPDATER_TMP_DIR}"
 
     stage_metadata "${UPSTREAM_DIR}" "${tmp_dir}" || return 1
 

@@ -5,29 +5,9 @@ _UPDATE_MCPELAUNCHER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _UPDATE_MCPELAUNCHER_REPO_ROOT="$(
     cd "${_UPDATE_MCPELAUNCHER_DIR}/.." && pwd
 )"
-_UPDATE_MCPELAUNCHER_TMP_DIR=""
 
-if ! declare -F net_curl >/dev/null 2>&1 ||
-    ! declare -F net_git_ls_remote >/dev/null 2>&1; then
-    # shellcheck source=.scripts/lib-net.sh
-    source "${_UPDATE_MCPELAUNCHER_DIR}/lib-net.sh"
-fi
-if ! declare -F parse_updater_args >/dev/null 2>&1 ||
-    ! declare -F validate_updater_version >/dev/null 2>&1 ||
-    ! declare -F commit_staged_ebuild >/dev/null 2>&1; then
-    # shellcheck source=.scripts/ebuild-common.sh
-    source "${_UPDATE_MCPELAUNCHER_DIR}/ebuild-common.sh"
-fi
-if ! declare -F pr_branch_has_ebuild_version >/dev/null 2>&1; then
-    # shellcheck source=.scripts/lib-pr-branch.sh
-    source "${_UPDATE_MCPELAUNCHER_DIR}/lib-pr-branch.sh"
-fi
-
-_cleanup_update_mcpelauncher_tmp() {
-    if [[ -n "${_UPDATE_MCPELAUNCHER_TMP_DIR:-}" ]]; then
-        rm --force --recursive "${_UPDATE_MCPELAUNCHER_TMP_DIR}"
-    fi
-}
+# shellcheck source=.scripts/ebuild-common.sh
+source "${_UPDATE_MCPELAUNCHER_DIR}/ebuild-common.sh"
 
 usage() {
     cat << 'EOF'
@@ -60,7 +40,7 @@ stage_pkg() {
     local pkg_name="${1}"
     local upstream_repo="${2}"
     local target_tag="${3:-}"
-    local stage_root="${4:-${_UPDATE_MCPELAUNCHER_TMP_DIR:-}}"
+    local stage_root="${4:-${UPDATER_TMP_DIR:-}}"
     local repo_root="${5:-${_UPDATE_MCPELAUNCHER_REPO_ROOT}}"
     local overlay_dir="${repo_root}/games-util/${pkg_name}"
     local tag="${target_tag}"
@@ -159,9 +139,8 @@ main() {
             ;;
     esac
 
-    _UPDATE_MCPELAUNCHER_TMP_DIR="$(mktemp --directory)"
-    trap _cleanup_update_mcpelauncher_tmp EXIT
-    local tmp_dir="${_UPDATE_MCPELAUNCHER_TMP_DIR}"
+    create_updater_tmp_dir
+    local tmp_dir="${UPDATER_TMP_DIR}"
 
     STAGED_PKGS=()
     STAGED_VERS=()

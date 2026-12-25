@@ -3,29 +3,9 @@
 
 _UPDATE_MAIL_MCP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _UPDATE_MAIL_MCP_REPO_ROOT="$(cd "${_UPDATE_MAIL_MCP_DIR}/.." && pwd)"
-_UPDATE_MAIL_MCP_TMP_DIR=""
 
-if ! declare -F net_curl >/dev/null 2>&1 ||
-    ! declare -F net_git_ls_remote >/dev/null 2>&1; then
-    # shellcheck source=.scripts/lib-net.sh
-    source "${_UPDATE_MAIL_MCP_DIR}/lib-net.sh"
-fi
-if ! declare -F parse_updater_args >/dev/null 2>&1 ||
-    ! declare -F validate_updater_version >/dev/null 2>&1 ||
-    ! declare -F commit_staged_ebuild >/dev/null 2>&1; then
-    # shellcheck source=.scripts/ebuild-common.sh
-    source "${_UPDATE_MAIL_MCP_DIR}/ebuild-common.sh"
-fi
-if ! declare -F pr_branch_has_ebuild_version >/dev/null 2>&1; then
-    # shellcheck source=.scripts/lib-pr-branch.sh
-    source "${_UPDATE_MAIL_MCP_DIR}/lib-pr-branch.sh"
-fi
-
-_cleanup_update_mail_mcp_tmp() {
-    if [[ -n "${_UPDATE_MAIL_MCP_TMP_DIR:-}" ]]; then
-        rm --force --recursive "${_UPDATE_MAIL_MCP_TMP_DIR}"
-    fi
-}
+# shellcheck source=.scripts/ebuild-common.sh
+source "${_UPDATE_MAIL_MCP_DIR}/ebuild-common.sh"
 
 usage() {
     cat << 'EOF'
@@ -159,9 +139,8 @@ main() {
         return 0
     fi
 
-    _UPDATE_MAIL_MCP_TMP_DIR="$(mktemp --directory)"
-    trap _cleanup_update_mail_mcp_tmp EXIT
-    local tmp_dir="${_UPDATE_MAIL_MCP_TMP_DIR}"
+    create_updater_tmp_dir
+    local tmp_dir="${UPDATER_TMP_DIR}"
 
     local staged_ebuild="${tmp_dir}/mail-mcp-${target_ver}.ebuild"
     local staged_manifest="${tmp_dir}/Manifest"

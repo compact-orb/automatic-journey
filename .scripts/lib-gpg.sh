@@ -1,6 +1,11 @@
 # shellcheck shell=bash
 # Shared helpers for isolated GnuPG commit signature verification.
 
+if [[ -n "${_LIB_GPG_LOADED:-}" ]]; then
+    return 0
+fi
+_LIB_GPG_LOADED=1
+
 gpg_cleanup_homedir() {
     local gpg_dir="${1:-}"
 

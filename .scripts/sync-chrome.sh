@@ -4,16 +4,10 @@
 _SYNC_CHROME_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _SYNC_CHROME_REPO_ROOT="$(cd "${_SYNC_CHROME_DIR}/.." && pwd)"
 
-if ! declare -F net_git >/dev/null 2>&1 ||
-    ! declare -F net_retry >/dev/null 2>&1; then
-    # shellcheck source=.scripts/lib-net.sh
-    source "${_SYNC_CHROME_DIR}/lib-net.sh"
-fi
-if ! declare -F gpg_verify_pinned_commit >/dev/null 2>&1 ||
-    ! declare -F gpg_cleanup_homedir >/dev/null 2>&1; then
-    # shellcheck source=.scripts/lib-gpg.sh
-    source "${_SYNC_CHROME_DIR}/lib-gpg.sh"
-fi
+# shellcheck source=.scripts/lib-net.sh
+source "${_SYNC_CHROME_DIR}/lib-net.sh"
+# shellcheck source=.scripts/lib-gpg.sh
+source "${_SYNC_CHROME_DIR}/lib-gpg.sh"
 
 _SYNC_CHROME_DEFAULT_MIRROR="/tmp/gentoo-mirror"
 _SYNC_CHROME_DEFAULT_URL="https://github.com/gentoo-mirror/gentoo.git"

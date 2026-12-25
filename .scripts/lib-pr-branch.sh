@@ -1,12 +1,13 @@
 # shellcheck shell=bash
 # Shared helpers for remote PR branch checks and ephemeral GH_TOKEN Git auth.
 
-if ! declare -F net_git >/dev/null 2>&1 ||
-    ! declare -F net_gh >/dev/null 2>&1 ||
-    ! declare -F net_retry >/dev/null 2>&1; then
-    # shellcheck source=.scripts/lib-net.sh
-    source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-net.sh"
+if [[ -n "${_LIB_PR_BRANCH_LOADED:-}" ]]; then
+    return 0
 fi
+_LIB_PR_BRANCH_LOADED=1
+
+# shellcheck source=.scripts/lib-net.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-net.sh"
 
 _pr_branch_normalize() {
     local branch="${1}"
