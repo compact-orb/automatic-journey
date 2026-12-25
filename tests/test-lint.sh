@@ -1055,6 +1055,52 @@ EOF
         "check_script_source_guards passes on repository .scripts/"
 }
 
+test_check_functions_return_without_exiting() {
+    local empty_dir="${TMP_DIR}/empty-repo"
+    local bad_py_dir="${TMP_DIR}/bad-py-repo"
+    local stdout_file="${TMP_DIR}/check-empty.out"
+    local stderr_file="${TMP_DIR}/check-empty.err"
+    local saved_pwd="${PWD}"
+    local rc=0
+
+    mkdir --parents "${empty_dir}" "${bad_py_dir}/.scripts"
+    cd "${empty_dir}"
+
+    rc=0
+    check_shell_scripts >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_shell_scripts returns 1 in empty directory"
+    assert_contains "$(cat "${stderr_file}")" \
+        "ERROR: No shell scripts found" \
+        "check_shell_scripts reports missing shell scripts"
+
+    rc=0
+    check_python_scripts >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_python_scripts returns 1 in empty directory"
+    assert_contains "$(cat "${stderr_file}")" \
+        "ERROR: No Python scripts found in .scripts/ or tests/" \
+        "check_python_scripts reports missing Python scripts"
+
+    rc=0
+    check_ebuild_syntax >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_ebuild_syntax returns 1 in empty directory"
+    assert_contains "$(cat "${stderr_file}")" \
+        "ERROR: No .ebuild files found" \
+        "check_ebuild_syntax reports missing ebuild files"
+
+    printf 'def broken(:\n' > "${bad_py_dir}/.scripts/bad.py"
+    cd "${bad_py_dir}"
+
+    rc=0
+    check_python_scripts >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_python_scripts returns 1 on syntax error without exiting"
+
+    cd "${saved_pwd}"
+}
+
 test_check_workflow_yaml_unit_tests() {
     local py_bin
     py_bin="$(find_yaml_python)"
@@ -1074,6 +1120,7 @@ test_check_profile_env_valid_and_ifs
 test_check_profile_env_errors
 test_lint_cli_flags
 test_lint_missing_shellcheck
+test_check_functions_return_without_exiting
 test_check_script_source_guards
 test_run_offline_tests_parallel_and_sorted
 test_run_offline_tests_serial
