@@ -25,7 +25,10 @@ check_readme_test_parity() {
     local had_nullglob=0
     shopt -q nullglob && had_nullglob=1
     shopt -s nullglob
-    local -a discovered=("${tests_dir}"/test-*.sh)
+    local -a discovered=(
+        "${tests_dir}"/test-*.sh
+        "${tests_dir}"/test_*.py
+    )
     (( had_nullglob )) || shopt -u nullglob
 
     local -a disk_tests=()
@@ -47,6 +50,7 @@ check_readme_test_parity() {
             BEGIN {
                 bullet = "^[[:space:]]*-[[:space:]]+`?"
                 path = "tests/test-[A-Za-z0-9._-]+\\.sh"
+                py_path = "tests/test_[A-Za-z0-9._-]+\\.py"
                 end_bound = "(`|:|[[:space:]]|$)"
             }
             /^## Validation and Testing[[:space:]]*$/ {
@@ -60,6 +64,21 @@ check_readme_test_parity() {
             in_section && $0 ~ (bullet path end_bound) {
                 if (match($0, path)) {
                     print substr($0, RSTART, RLENGTH)
+                }
+            }
+            in_section {
+                rest = $0
+                prev = ""
+                while (match(rest, py_path)) {
+                    cand = substr(rest, RSTART, RLENGTH)
+                    before = (RSTART > 1) ? substr(rest, RSTART - 1, 1) : prev
+                    after = substr(rest, RSTART + RLENGTH)
+                    if (before !~ /[A-Za-z0-9._\/-]/ &&
+                        after !~ /^([A-Za-z0-9_\/-]|\.[A-Za-z0-9._\/-])/) {
+                        print cand
+                    }
+                    prev = substr(cand, length(cand), 1)
+                    rest = after
                 }
             }
             END {
@@ -195,7 +214,8 @@ test_repo_readme_test_parity() {
         check_readme_test_parity \
             "${REPO_ROOT}/README.md" "${REPO_ROOT}/tests" 2>&1
     )" || rc="${?}"
-    assert_eq "0" "${rc}" "repository README.md matches tests/test-*.sh"
+    assert_eq "0" "${rc}" \
+        "repository README.md matches tests/test-*.sh and tests/test_*.py"
     assert_eq "" "${output}" "repository parity check produces no errors"
 }
 
@@ -321,6 +341,129 @@ EOF
         "bidirectional drift reports stale test"
 }
 
+test_parity_python_pass_fixture() {
+    local root="${TMP_DIR}/py-pass"
+    mkdir --parents "${root}/tests"
+    : > "${root}/tests/test-alpha.sh"
+    : > "${root}/tests/test_inline.py"
+    : > "${root}/tests/test_bullet.py"
+    : > "${root}/tests/test_multi_a.py"
+    : > "${root}/tests/test_multi_b.py"
+    : > "${root}/tests/helper.py"
+
+    cat > "${root}/README.md" <<'EOF'
+# Demo
+
+## Overview
+
+- `tests/test_outside.py`: Mentioned outside Validation and Testing.
+
+## Validation and Testing
+
+- Python syntax across `tests/*.py` and `tests/test_*.py`.
+- Ignore partial paths: `foo/tests/test_prefix.py`, `tests/test_suffix.pyc`,
+  `tests/test_suffix.py.bak`, and `tests/test_a.pytests/test_b.py`.
+- Ignore non-test helpers: `tests/helper.py` and `.scripts/helper.py`.
+- Offline unit test suites (`tests/test-*.sh`):
+  - `tests/test-alpha.sh`: Alpha tests and `tests/test_inline.py` (duplicate
+    mention of `tests/test_inline.py`).
+  - `tests/test_bullet.py`: Standalone Python test bullet.
+  - Covers `tests/test_multi_a.py` and tests/test_multi_b.py.
+
+## License
+
+Mentions `tests/test_after.py` outside Validation and Testing.
+EOF
+
+    local output=""
+    local rc=0
+    output="$(
+        check_readme_test_parity "${root}/README.md" "${root}/tests" 2>&1
+    )" || rc="${?}"
+    assert_eq "0" "${rc}" "matching Python parity fixture passes"
+    assert_eq "" "${output}" "matching Python parity fixture has no errors"
+}
+
+test_parity_python_only_pass_fixture() {
+    local root="${TMP_DIR}/py-only"
+    mkdir --parents "${root}/tests"
+    : > "${root}/tests/test_only.py"
+
+    cat > "${root}/README.md" <<'EOF'
+# Demo
+
+## Validation and Testing
+
+- `tests/test_only.py`: Only Python test module on disk.
+EOF
+
+    local output=""
+    local rc=0
+    output="$(
+        check_readme_test_parity "${root}/README.md" "${root}/tests" 2>&1
+    )" || rc="${?}"
+    assert_eq "0" "${rc}" "Python-only parity fixture passes under nullglob"
+    assert_eq "" "${output}" "Python-only parity fixture has no errors"
+}
+
+test_parity_python_missing_fixture() {
+    local root="${TMP_DIR}/py-missing"
+    mkdir --parents "${root}/tests"
+    : > "${root}/tests/test-alpha.sh"
+    : > "${root}/tests/test_documented.py"
+    : > "${root}/tests/test_undocumented.py"
+
+    cat > "${root}/README.md" <<'EOF'
+# Demo
+
+## Validation and Testing
+
+- Offline unit test suites (`tests/test-*.sh`):
+  - `tests/test-alpha.sh`: Alpha tests and `tests/test_documented.py`.
+EOF
+
+    local output=""
+    local rc=0
+    output="$(
+        check_readme_test_parity "${root}/README.md" "${root}/tests" 2>&1
+    )" || rc="${?}"
+    if (( rc == 0 )); then
+        fail "undocumented Python test module should fail parity check"
+    fi
+    assert_contains "${output}" "Test scripts on disk missing from" \
+        "missing Python test prints actionable header"
+    assert_contains "${output}" "tests/test_undocumented.py" \
+        "missing Python test prints undocumented path"
+}
+
+test_parity_python_stale_fixture() {
+    local root="${TMP_DIR}/py-stale"
+    mkdir --parents "${root}/tests"
+    : > "${root}/tests/test-alpha.sh"
+
+    cat > "${root}/README.md" <<'EOF'
+# Demo
+
+## Validation and Testing
+
+- Offline unit test suites (`tests/test-*.sh`):
+  - `tests/test-alpha.sh`: Alpha tests and `tests/test_deleted.py`.
+EOF
+
+    local output=""
+    local rc=0
+    output="$(
+        check_readme_test_parity "${root}/README.md" "${root}/tests" 2>&1
+    )" || rc="${?}"
+    if (( rc == 0 )); then
+        fail "stale Python test entry should fail parity check"
+    fi
+    assert_contains "${output}" "Stale test scripts in" \
+        "stale Python test prints actionable header"
+    assert_contains "${output}" "tests/test_deleted.py" \
+        "stale Python test prints deleted path"
+}
+
 test_repo_readme_no_pinned_package_versions() {
     local output=""
     local rc=0
@@ -433,6 +576,10 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     test_parity_missing_from_readme_fixture
     test_parity_stale_in_readme_fixture
     test_parity_both_directions_fixture
+    test_parity_python_pass_fixture
+    test_parity_python_only_pass_fixture
+    test_parity_python_missing_fixture
+    test_parity_python_stale_fixture
     test_repo_readme_no_pinned_package_versions
     test_package_versions_pass_fixture
     test_package_versions_pinned_fixture
