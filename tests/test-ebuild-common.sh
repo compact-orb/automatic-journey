@@ -119,6 +119,35 @@ test_pin_egit_commit() {
     fi
 }
 
+test_local_dist_manifest_entry() {
+    local sample_path="${TMP_DIR}/local-sample-1.0.tar.xz"
+    local actual_dist
+    local expected_dist
+
+    printf 'local-sample-payload' > "${sample_path}"
+
+    actual_dist="$(
+        local_dist_manifest_entry "${sample_path}" "custom-1.0.tar.xz"
+    )"
+    expected_dist="$(
+        expected_dist_line "${sample_path}" "custom-1.0.tar.xz"
+    )"
+    assert_eq "${expected_dist}" "${actual_dist}" \
+        "local_dist_manifest_entry explicit dist name"
+
+    actual_dist="$(local_dist_manifest_entry "${sample_path}")"
+    expected_dist="$(
+        expected_dist_line "${sample_path}" "local-sample-1.0.tar.xz"
+    )"
+    assert_eq "${expected_dist}" "${actual_dist}" \
+        "local_dist_manifest_entry default basename"
+
+    if local_dist_manifest_entry "${TMP_DIR}/missing-local.tar.xz" \
+        "missing-local.tar.xz" >/dev/null 2>&1; then
+        fail "local_dist_manifest_entry should fail for missing file"
+    fi
+}
+
 test_dist_manifest_entry() {
     local bin_dir="${TMP_DIR}/bin-dist"
     local sample_path="${TMP_DIR}/sample-1.0.tar.gz"
@@ -339,6 +368,103 @@ test_net_git_and_net_gh() {
     PATH="${bin_dir}:${PATH}" \
         net_gh_once api repos/example/repo >/dev/null 2>&1 || rc="${?}"
     assert_eq "124" "${rc}" "net_gh_once enforces NET_GH_TIMEOUT"
+}
+
+test_net_go() {
+    local bin_dir="${TMP_DIR}/bin-net-go"
+    local go_state="${TMP_DIR}/go-attempts"
+    local out rc=0
+
+    mkdir --parents "${bin_dir}"
+    cat << 'EOF' > "${bin_dir}/go"
+#!/usr/bin/env bash
+set -euo pipefail
+count=0
+if [[ -n "${MOCK_GO_COUNT_FILE:-}" ]]; then
+    if [[ -f "${MOCK_GO_COUNT_FILE}" ]]; then
+        count="$(cat "${MOCK_GO_COUNT_FILE}")"
+    fi
+    count=$(( count + 1 ))
+    printf '%s\n' "${count}" > "${MOCK_GO_COUNT_FILE}"
+fi
+if [[ "${MOCK_GO_MODE:-}" == "hang" ]]; then
+    sleep 5
+    exit 0
+fi
+if [[ -n "${MOCK_GO_FAIL_BELOW:-}" ]] &&
+    (( count < MOCK_GO_FAIL_BELOW )); then
+    exit 1
+fi
+printf 'go-ok-%d\n' "${count}"
+EOF
+    chmod +x "${bin_dir}/go"
+
+    rm --force "${go_state}"
+    out="$(
+        MOCK_GO_COUNT_FILE="${go_state}" \
+        MOCK_GO_FAIL_BELOW=2 \
+        NET_GO_RETRIES=3 \
+        NET_GO_TIMEOUT=5 \
+        NET_RETRY_DELAY=0 \
+        PATH="${bin_dir}:${PATH}" \
+            net_go mod download 2>/dev/null
+    )"
+    assert_eq "go-ok-2" "${out}" "net_go recovers after transient failure"
+    assert_eq "2" "$(cat "${go_state}")" "net_go retries once"
+
+    rm --force "${go_state}"
+    rc=0
+    MOCK_GO_COUNT_FILE="${go_state}" \
+    MOCK_GO_FAIL_BELOW=3 \
+    NET_GO_RETRIES=2 \
+    NET_GO_TIMEOUT=5 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+        net_go mod download >/dev/null 2>&1 || rc="${?}"
+    assert_eq "1" "${rc}" "net_go returns exit code on retry exhaustion"
+    assert_eq "2" "$(cat "${go_state}")" \
+        "net_go stops after NET_GO_RETRIES attempts"
+
+    rm --force "${go_state}"
+    rc=0
+    MOCK_GO_COUNT_FILE="${go_state}" \
+    MOCK_GO_MODE="hang" \
+    NET_GO_RETRIES=1 \
+    NET_GO_TIMEOUT=1 \
+    NET_RETRY_DELAY=0 \
+    PATH="${bin_dir}:${PATH}" \
+        net_go mod download >/dev/null 2>&1 || rc="${?}"
+    assert_eq "124" "${rc}" "net_go enforces per-attempt timeout"
+
+    rm --force "${go_state}"
+    rc=0
+    MOCK_GO_COUNT_FILE="${go_state}" \
+    MOCK_GO_FAIL_BELOW=2 \
+    NET_GO_TIMEOUT=5 \
+    PATH="${bin_dir}:${PATH}" \
+        net_go_once mod download >/dev/null 2>&1 || rc="${?}"
+    assert_eq "1" "${rc}" "net_go_once returns single-attempt failure"
+    assert_eq "1" "$(cat "${go_state}")" \
+        "net_go_once runs go only once without retrying"
+
+    rm --force "${go_state}"
+    rc=0
+    MOCK_GO_COUNT_FILE="${go_state}" \
+    MOCK_GO_MODE="hang" \
+    NET_GO_TIMEOUT=1 \
+    PATH="${bin_dir}:${PATH}" \
+        net_go_once mod download >/dev/null 2>&1 || rc="${?}"
+    assert_eq "124" "${rc}" "net_go_once enforces NET_GO_TIMEOUT"
+
+    rm --force "${go_state}"
+    out="$(
+        MOCK_GO_COUNT_FILE="${go_state}" \
+        NET_GO_TIMEOUT=0 \
+        PATH="${bin_dir}:${PATH}" \
+            net_go_once mod download
+    )"
+    assert_eq "go-ok-1" "${out}" \
+        "net_go_once succeeds with NET_GO_TIMEOUT=0"
 }
 
 test_select_latest_ebuild() {
@@ -726,6 +852,7 @@ test_package_is_up_to_date
 test_commit_staged_ebuild
 test_resolve_tag_commit
 test_pin_egit_commit
+test_local_dist_manifest_entry
 test_dist_manifest_entry
 test_widevine_manifest_entry
 test_extract_version
@@ -733,5 +860,6 @@ test_select_latest_ebuild
 test_net_curl_flags_and_http_rejection
 test_net_git_ls_remote_retry
 test_net_git_and_net_gh
+test_net_go
 test_net_retry
 echo "All ebuild-common tests passed."

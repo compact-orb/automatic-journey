@@ -42,23 +42,22 @@ Environment:
 EOF
 }
 
-local_dist_entry() {
-    local file_path="${1}"
-    local dist_name="${2}"
-    local size b2 sha512
-
-    size="$(stat --format=%s "${file_path}")" || return
-    b2="$(b2sum "${file_path}" | awk '{print $1}')" || return
-    sha512="$(sha512sum "${file_path}" | awk '{print $1}')" || return
-
-    printf 'DIST %s %s BLAKE2B %s SHA512 %s\n' \
-        "${dist_name}" "${size}" "${b2}" "${sha512}"
-}
-
 extract_go_min_ver() {
     local go_mod="${1}"
 
     awk '/^go[[:space:]]+[0-9]+(\.[0-9]+)+$/ { print $2; exit }' "${go_mod}"
+}
+
+_download_go_mods_attempt() {
+    local src_dir="${1}"
+    local cache_root="${2}"
+
+    rm --force --recursive "${cache_root}/go-mod" || return
+    (
+        cd "${src_dir}" || exit
+        GOMODCACHE="${cache_root}/go-mod" GOTOOLCHAIN=local \
+            net_go_once mod download -modcacherw
+    )
 }
 
 build_deps_tarball() {
@@ -66,11 +65,9 @@ build_deps_tarball() {
     local deps_path="${2}"
     local cache_root="${3}"
 
-    (
-        cd "${src_dir}"
-        GOMODCACHE="${cache_root}/go-mod" GOTOOLCHAIN=local \
-            go mod download -modcacherw
-    )
+    NET_RETRY_ATTEMPTS="${NET_GO_RETRIES:-4}" \
+    NET_RETRY_LABEL="go mod download" \
+        net_retry _download_go_mods_attempt "${src_dir}" "${cache_root}"
     XZ_OPT='-9 --threads=1' tar \
         --auto-compress \
         --create \
@@ -176,7 +173,7 @@ echo "Downloading Go modules and creating ${deps_dist}..."
 cache_root="${tmp_dir}/cache"
 mkdir --parents "${cache_root}"
 build_deps_tarball "${src_dir}" "${deps_path}" "${cache_root}"
-deps_entry="$(local_dist_entry "${deps_path}" "${deps_dist}")"
+deps_entry="$(local_dist_manifest_entry "${deps_path}" "${deps_dist}")"
 
 printf '%s\n%s\n' "${src_entry}" "${deps_entry}" |
     LC_ALL=C sort > "${staged_manifest}"
