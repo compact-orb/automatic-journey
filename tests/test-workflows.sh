@@ -151,6 +151,7 @@ assert (
 assert u_steps["Run Update Script"]["env"].get("GH_TOKEN") == (
     "${{ secrets.GITHUB_TOKEN }}"
 )
+assert u_steps["Run Update Script"]["env"].get("GOTOOLCHAIN") == "local"
 assert u_steps["Run Update Script"]["run"].strip() == (
     "./.scripts/reusable-package-update.sh run-update"
 )
