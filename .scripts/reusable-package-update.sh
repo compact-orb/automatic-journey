@@ -268,6 +268,7 @@ _release_lookup_attempt() {
 
 _fetch_release_json() {
     local tag="${1}"
+    local attempts="${2:-${NET_GH_RETRIES:-4}}"
     local repo="{owner}/{repo}"
     if [[ -n "${GITHUB_REPOSITORY:-}" ]]; then
         repo="${GITHUB_REPOSITORY}"
@@ -281,7 +282,7 @@ _fetch_release_json() {
         err_file="${tmp_dir}/stderr"
         rc=0
 
-        if NET_RETRY_ATTEMPTS="${NET_GH_RETRIES:-4}" \
+        if NET_RETRY_ATTEMPTS="${attempts}" \
             NET_RETRY_LABEL="gh api ${endpoint}" \
             NET_RETRY_STOP_RC=75 \
             net_retry _release_lookup_attempt \
@@ -372,7 +373,7 @@ _release_create_attempt() {
         rc="${?}"
     fi
 
-    fetched="$(_fetch_release_json "${tag}")" || lookup_rc="${?}"
+    fetched="$(_fetch_release_json "${tag}" 1)" || lookup_rc="${?}"
     if (( lookup_rc == 0 )); then
         _CREATED_RELEASE_JSON="${fetched}"
         return 0
@@ -389,7 +390,7 @@ _sync_release_asset_attempt() {
     local check_out="" status="" detail="" rc=0
 
     if (( _SYNC_NEED_REFETCH )); then
-        _SYNC_RELEASE_JSON="$(_fetch_release_json "${tag}")" || return 1
+        _SYNC_RELEASE_JSON="$(_fetch_release_json "${tag}" 1)" || return 1
     fi
     _SYNC_NEED_REFETCH=1
 
