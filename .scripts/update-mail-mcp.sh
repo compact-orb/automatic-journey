@@ -61,6 +61,16 @@ import tomllib
 
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 CRATE_URL = "https://static.crates.io/crates/{name}/{name}-{ver}.crate"
+CRATE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
+_SEMVER_SEG = r"[0-9A-Za-z][0-9A-Za-z-]*(?:\.[0-9A-Za-z][0-9A-Za-z-]*)*"
+CRATE_VER_RE = re.compile(
+    rf"^\d+\.\d+\.\d+(?:-{_SEMVER_SEG})?(?:\+{_SEMVER_SEG})?$"
+)
+CRATES_ENTRY_RE = re.compile(
+    rf"^[A-Za-z][A-Za-z0-9_-]*@\d+\.\d+\.\d+"
+    rf"(?:-{_SEMVER_SEG})?(?:\+{_SEMVER_SEG})?$"
+)
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def load_existing_manifest(path: Path) -> dict[str, str]:
@@ -80,11 +90,41 @@ def normalize_rust_ver(raw: str) -> str:
     return f"{raw}.0" if raw.count(".") == 1 else raw
 
 
-def fetch_crate(item: tuple[str, str], work_dir: Path) -> tuple[str, str]:
-    name, ver = item
+def validate_crate_name(raw: object) -> str:
+    if not isinstance(raw, str) or not CRATE_NAME_RE.fullmatch(raw):
+        raise SystemExit(f"Error: invalid Cargo.lock crate name: {raw!r}")
+    return raw
+
+
+def validate_crate_ver(raw: object) -> str:
+    if (
+        not isinstance(raw, str)
+        or ".." in raw
+        or not CRATE_VER_RE.fullmatch(raw)
+    ):
+        raise SystemExit(f"Error: invalid Cargo.lock crate version: {raw!r}")
+    return raw
+
+
+def validate_checksum(raw: object, name: str, ver: str) -> str:
+    if not isinstance(raw, str) or not SHA256_RE.fullmatch(raw):
+        raise SystemExit(
+            f"Error: invalid or missing SHA-256 checksum for "
+            f"{name}@{ver}: {raw!r}"
+        )
+    return raw
+
+
+def fetch_crate(
+    item: tuple[str, str, str], work_dir: Path
+) -> tuple[str, str]:
+    name, ver, expected_sha256 = item
     dist = f"{name}-{ver}.crate"
+    root = work_dir.resolve()
+    dest = (root / dist).resolve()
+    if dest.parent != root:
+        raise SystemExit(f"Error: crate path escapes work dir: {dist!r}")
     url = CRATE_URL.format(name=name, ver=ver)
-    dest = work_dir / dist
     cmd = [
         "curl",
         "--connect-timeout", os.environ.get("NET_CONNECT_TIMEOUT", "15"),
@@ -100,6 +140,7 @@ def fetch_crate(item: tuple[str, str], work_dir: Path) -> tuple[str, str]:
         "--show-error",
         "--silent",
         "--tlsv1.2",
+        "--",
         url,
     ]
     try:
@@ -107,6 +148,12 @@ def fetch_crate(item: tuple[str, str], work_dir: Path) -> tuple[str, str]:
         data = dest.read_bytes()
     finally:
         dest.unlink(missing_ok=True)
+    actual_sha256 = hashlib.sha256(data).hexdigest()
+    if actual_sha256 != expected_sha256:
+        raise SystemExit(
+            f"Error: SHA-256 mismatch for {dist}: "
+            f"expected {expected_sha256}, got {actual_sha256}"
+        )
     b2 = hashlib.blake2b(data).hexdigest()
     sha512 = hashlib.sha512(data).hexdigest()
     return dist, f"DIST {dist} {len(data)} BLAKE2B {b2} SHA512 {sha512}"
@@ -130,13 +177,22 @@ def main() -> None:
     raw_rv = cargo_toml.get("package", {}).get("rust-version", "")
     rust_ver = normalize_rust_ver(str(raw_rv))
 
-    crates: dict[str, tuple[str, str]] = {}
-    for pkg in cargo_lock.get("package", []):
-        name = pkg["name"]
-        pver = pkg["version"]
+    packages = cargo_lock.get("package", [])
+    if not isinstance(packages, list):
+        raise SystemExit("Error: invalid Cargo.lock package list")
+
+    crates: dict[str, tuple[str, str, str]] = {}
+    for pkg in packages:
+        if not isinstance(pkg, dict):
+            raise SystemExit(
+                f"Error: invalid Cargo.lock package entry: {pkg!r}"
+            )
+        name = validate_crate_name(pkg.get("name"))
+        pver = validate_crate_ver(pkg.get("version"))
         src = pkg.get("source")
         if src == REGISTRY:
-            crates[f"{name}@{pver}"] = (name, pver)
+            checksum = validate_checksum(pkg.get("checksum"), name, pver)
+            crates[f"{name}@{pver}"] = (name, pver, checksum)
         elif src is not None or name != "mail-mcp":
             raise SystemExit(
                 f"Error: unsupported non-crates.io dep: {name}@{pver} ({src})"
@@ -144,16 +200,16 @@ def main() -> None:
 
     existing = load_existing_manifest(Path(old_manifest))
     manifest_lines = [src_entry]
-    missing: list[tuple[str, str]] = []
+    missing: list[tuple[str, str, str]] = []
     reused = 0
     for key in sorted(crates, key=lambda s: s.encode("utf-8")):
-        name, pver = crates[key]
+        name, pver, checksum = crates[key]
         dist = f"{name}-{pver}.crate"
         if dist in existing:
             manifest_lines.append(existing[dist])
             reused += 1
         else:
-            missing.append((name, pver))
+            missing.append((name, pver, checksum))
 
     print(f"Crates: {len(crates)} total ({reused} reused, {len(missing)} new)")
     work_dir = Path(work_p)
@@ -168,6 +224,9 @@ def main() -> None:
                 manifest_lines.append(line)
 
     sorted_keys = sorted(crates, key=lambda s: s.encode("utf-8"))
+    for key in sorted_keys:
+        if not CRATES_ENTRY_RE.fullmatch(key):
+            raise SystemExit(f"Error: invalid CRATES entry: {key!r}")
     crates_block = (
         'CRATES="\n' + "".join(f"\t{k}\n" for k in sorted_keys) + '"'
     )
