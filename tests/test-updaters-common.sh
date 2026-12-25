@@ -590,28 +590,34 @@ test_updaters_source_guard() {
                 SCRIPT_DIR="/caller/scripts"
                 REPO_ROOT="/caller/repo"
                 source "'"${SCRIPT_DIR}/${script}"'"
-                printf "e=%s|nullglob=%s|trap=%s|sd=%s|rr=%s\n" \
+                printf "e=%s|nullglob=%s|trap=%s|tmp=%s|sd=%s|rr=%s\n" \
                     "$([[ $- == *e* ]] && echo on || echo off)" \
                     "$(shopt -q nullglob && echo on || echo off)" \
                     "$(trap -p EXIT)" \
+                    "${UPDATER_TMP_DIR}" \
                     "${SCRIPT_DIR}" \
                     "${REPO_ROOT}"
             '
         )"
+        local expected_guard="e=off|nullglob=off|trap=|tmp="
+        expected_guard+="|sd=/caller/scripts|rr=/caller/repo"
         assert_eq \
-            "e=off|nullglob=off|trap=|sd=/caller/scripts|rr=/caller/repo" \
+            "${expected_guard}" \
             "${guard_out}" \
-            "sourcing ${script} leaves options, trap, and caller vars intact"
+            "sourcing ${script} leaves options, trap, tmp, and vars intact"
     done
 
     guard_out="$(
         bash -c '
-            source "'"${SCRIPT_DIR}"'/update-mcpelauncher.sh"
-            printf "%s\n" "${_UPDATE_MCPELAUNCHER_TMP_DIR}"
+            set -euo pipefail
+            source "'"${SCRIPT_DIR}"'/update-nightcap.sh"
+            net_git_ls_remote() { printf "stub-ls-remote\n"; }
+            source "'"${SCRIPT_DIR}"'/update-vaultwarden.sh"
+            net_git_ls_remote
         '
     )"
-    assert_eq "" "${guard_out}" \
-        "sourcing update-mcpelauncher.sh does not run top-level mktemp"
+    assert_eq "stub-ls-remote" "${guard_out}" \
+        "sourcing another updater preserves post-source library stubs"
 }
 
 test_updater_internal_helpers_direct() {
@@ -698,6 +704,39 @@ EOF
     assert_contains "${out}" \
         "Error: Invalid version format for mcpelauncher: badver" \
         "stage_pkg delegates validation to validate_updater_version"
+
+    # Direct unit test for update-mcpelauncher.sh: stage_pkg UPDATER_TMP_DIR
+    local mcpe_repo="${work}/mcpe-repo"
+    mkdir --parents "${mcpe_repo}/games-util/mcpelauncher"
+    printf 'EAPI=8\nEGIT_COMMIT="0000000000000000000000000000000000000000"\n' \
+        > "${mcpe_repo}/games-util/mcpelauncher/mcpelauncher-1.0.0.ebuild"
+
+    rc=0
+    out="$(
+        # shellcheck source=.scripts/update-mcpelauncher.sh
+        source "${SCRIPT_DIR}/update-mcpelauncher.sh"
+        stage_pkg "mcpelauncher" "https://example.invalid/repo" \
+            "v1.1.0-qt6" "" "${mcpe_repo}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "stage_pkg fails when stage_root and UPDATER_TMP_DIR are empty"
+    assert_contains "${out}" "Error: Staging directory is not set." \
+        "stage_pkg reports unset staging directory"
+
+    local mcpe_sha="1234567890abcdef1234567890abcdef12345678"
+    out="$(
+        # shellcheck source=.scripts/update-mcpelauncher.sh
+        source "${SCRIPT_DIR}/update-mcpelauncher.sh"
+        resolve_tag_commit() { printf '%s\n' "${mcpe_sha}"; }
+        create_updater_tmp_dir
+        stage_pkg "mcpelauncher" "https://example.invalid/repo" \
+            "v1.1.0-qt6" "" "${mcpe_repo}" >/dev/null
+        test -f "${UPDATER_TMP_DIR}/mcpelauncher/mcpelauncher-1.1.0.ebuild"
+        printf '%s\n' "${UPDATER_TMP_DIR}"
+    )"
+    if [[ -z "${out}" || -e "${out}" ]]; then
+        fail "stage_pkg fallback UPDATER_TMP_DIR should be created and cleaned"
+    fi
 }
 
 test_scripts_help_flag

@@ -906,7 +906,116 @@ test_validate_updater_version() {
         "validate_updater_version includes custom format hint"
 }
 
+test_library_include_guards() {
+    local out
+
+    out="$(
+        bash -c '
+            set -euo pipefail
+            script_dir="${1}"
+            source "${script_dir}/lib-net.sh"
+            source "${script_dir}/lib-pr-branch.sh"
+            source "${script_dir}/ebuild-common.sh"
+            source "${script_dir}/lib-gpg.sh"
+
+            net_curl() { printf "stub-net"; }
+            _pr_branch_normalize() { printf "stub-pr"; }
+            extract_version() { printf "stub-ec"; }
+            gpg_cleanup_homedir() { printf "stub-gpg"; }
+
+            source "${script_dir}/lib-net.sh"
+            source "${script_dir}/lib-pr-branch.sh"
+            source "${script_dir}/ebuild-common.sh"
+            source "${script_dir}/lib-gpg.sh"
+
+            printf "%s|%s|%s|%s|%s|%s|%s|%s\n" \
+                "${_LIB_NET_LOADED}" \
+                "${_LIB_PR_BRANCH_LOADED}" \
+                "${_EBUILD_COMMON_LOADED}" \
+                "${_LIB_GPG_LOADED}" \
+                "$(net_curl)" \
+                "$(_pr_branch_normalize)" \
+                "$(extract_version)" \
+                "$(gpg_cleanup_homedir)"
+        ' _ "${SCRIPT_DIR}"
+    )"
+    assert_eq "1|1|1|1|stub-net|stub-pr|stub-ec|stub-gpg" "${out}" \
+        "re-sourcing shared libraries is idempotent and keeps stubs"
+}
+
+test_updater_tmp_dir_helper() {
+    local state_out
+    local created_dir
+    local dirs_out
+    local first_dir
+    local second_dir
+
+    state_out="$(
+        bash -c '
+            source "${1}/ebuild-common.sh"
+            printf "tmp=%s|trap=%s\n" "${UPDATER_TMP_DIR}" "$(trap -p EXIT)"
+        ' _ "${SCRIPT_DIR}"
+    )"
+    assert_eq "tmp=|trap=" "${state_out}" \
+        "sourcing ebuild-common.sh does not create tmp dir or EXIT trap"
+
+    created_dir="$(
+        bash -c '
+            set -euo pipefail
+            source "${1}/ebuild-common.sh"
+            create_updater_tmp_dir
+            test -d "${UPDATER_TMP_DIR}"
+            : > "${UPDATER_TMP_DIR}/probe"
+            printf "%s\n" "${UPDATER_TMP_DIR}"
+        ' _ "${SCRIPT_DIR}"
+    )"
+    if [[ -z "${created_dir}" ]]; then
+        fail "create_updater_tmp_dir did not set UPDATER_TMP_DIR"
+    fi
+    if [[ -e "${created_dir}" ]]; then
+        fail "create_updater_tmp_dir did not clean up dir on EXIT"
+    fi
+
+    dirs_out="$(
+        bash -c '
+            set -euo pipefail
+            source "${1}/ebuild-common.sh"
+            create_updater_tmp_dir
+            first="${UPDATER_TMP_DIR}"
+            create_updater_tmp_dir
+            second="${UPDATER_TMP_DIR}"
+            if [[ -e "${first}" ]]; then
+                exit 1
+            fi
+            test -d "${second}"
+            printf "%s\n%s\n" "${first}" "${second}"
+        ' _ "${SCRIPT_DIR}"
+    )"
+    first_dir="$(printf '%s\n' "${dirs_out}" | sed --silent '1p')"
+    second_dir="$(printf '%s\n' "${dirs_out}" | sed --silent '2p')"
+    if [[ -z "${first_dir}" || -z "${second_dir}" ||
+        "${first_dir}" == "${second_dir}" ]]; then
+        fail "repeated create_updater_tmp_dir should create distinct dirs"
+    fi
+    if [[ -e "${first_dir}" || -e "${second_dir}" ]]; then
+        fail "repeated create_updater_tmp_dir left temp directory behind"
+    fi
+
+    (
+        set -euo pipefail
+        create_updater_tmp_dir
+        local manual_dir="${UPDATER_TMP_DIR}"
+        test -d "${manual_dir}"
+        cleanup_updater_tmp_dir
+        test -z "${UPDATER_TMP_DIR}"
+        test ! -e "${manual_dir}"
+        cleanup_updater_tmp_dir
+    )
+}
+
 test_ebuild_is_up_to_date
+test_library_include_guards
+test_updater_tmp_dir_helper
 test_parse_updater_args
 test_validate_updater_version
 test_latest_git_tag

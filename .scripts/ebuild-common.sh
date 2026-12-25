@@ -1,23 +1,36 @@
 # shellcheck shell=bash
 # Shared ebuild update helpers for overlay updater scripts.
 
+if [[ -n "${_EBUILD_COMMON_LOADED:-}" ]]; then
+    return 0
+fi
+_EBUILD_COMMON_LOADED=1
+
 _EBUILD_COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # shellcheck disable=SC2034
 DEFAULT_WV_URL="https://lively-flower-f91a.compact-orb.workers.dev"
 DEFAULT_WV_URL+="/local/libwidevinecdm.so"
 
-if ! declare -F net_curl >/dev/null 2>&1 ||
-    ! declare -F net_git_ls_remote >/dev/null 2>&1; then
-    # shellcheck source=.scripts/lib-net.sh
-    source "${_EBUILD_COMMON_DIR}/lib-net.sh"
-fi
+# shellcheck source=.scripts/lib-net.sh
+source "${_EBUILD_COMMON_DIR}/lib-net.sh"
+# shellcheck source=.scripts/lib-pr-branch.sh
+source "${_EBUILD_COMMON_DIR}/lib-pr-branch.sh"
 
-if ! declare -F _pr_branch_normalize >/dev/null 2>&1 ||
-    ! declare -F pr_branch_has_ebuild_version >/dev/null 2>&1; then
-    # shellcheck source=.scripts/lib-pr-branch.sh
-    source "${_EBUILD_COMMON_DIR}/lib-pr-branch.sh"
-fi
+UPDATER_TMP_DIR=""
+
+cleanup_updater_tmp_dir() {
+    if [[ -n "${UPDATER_TMP_DIR:-}" ]]; then
+        rm --force --recursive -- "${UPDATER_TMP_DIR}"
+        UPDATER_TMP_DIR=""
+    fi
+}
+
+create_updater_tmp_dir() {
+    cleanup_updater_tmp_dir
+    UPDATER_TMP_DIR="$(mktemp --directory)" || return 1
+    trap cleanup_updater_tmp_dir EXIT
+}
 
 parse_updater_args() {
     local usage_fn="${1}"

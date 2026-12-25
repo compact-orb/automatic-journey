@@ -8,29 +8,9 @@ _UPDATE_VAULTWARDEN_REPO_ROOT="$(
 _UPDATE_VAULTWARDEN_UPSTREAM_REPO="https://github.com/dani-garcia/vaultwarden"
 _UPDATE_VAULTWARDEN_CRATES_REPO="https://github.com/gentoo-crate-dist"
 _UPDATE_VAULTWARDEN_CRATES_REPO+="/vaultwarden"
-_UPDATE_VAULTWARDEN_TMP_DIR=""
 
-if ! declare -F net_curl >/dev/null 2>&1 ||
-    ! declare -F net_git_ls_remote >/dev/null 2>&1; then
-    # shellcheck source=.scripts/lib-net.sh
-    source "${_UPDATE_VAULTWARDEN_DIR}/lib-net.sh"
-fi
-if ! declare -F parse_updater_args >/dev/null 2>&1 ||
-    ! declare -F validate_updater_version >/dev/null 2>&1 ||
-    ! declare -F commit_staged_ebuild >/dev/null 2>&1; then
-    # shellcheck source=.scripts/ebuild-common.sh
-    source "${_UPDATE_VAULTWARDEN_DIR}/ebuild-common.sh"
-fi
-if ! declare -F pr_branch_has_ebuild_version >/dev/null 2>&1; then
-    # shellcheck source=.scripts/lib-pr-branch.sh
-    source "${_UPDATE_VAULTWARDEN_DIR}/lib-pr-branch.sh"
-fi
-
-_cleanup_update_vaultwarden_tmp() {
-    if [[ -n "${_UPDATE_VAULTWARDEN_TMP_DIR:-}" ]]; then
-        rm --force --recursive "${_UPDATE_VAULTWARDEN_TMP_DIR}"
-    fi
-}
+# shellcheck source=.scripts/ebuild-common.sh
+source "${_UPDATE_VAULTWARDEN_DIR}/ebuild-common.sh"
 
 usage() {
     cat << 'EOF'
@@ -137,9 +117,8 @@ main() {
         return 0
     fi
 
-    _UPDATE_VAULTWARDEN_TMP_DIR="$(mktemp --directory)"
-    trap _cleanup_update_vaultwarden_tmp EXIT
-    local tmp_dir="${_UPDATE_VAULTWARDEN_TMP_DIR}"
+    create_updater_tmp_dir
+    local tmp_dir="${UPDATER_TMP_DIR}"
 
     local staged_ebuild="${tmp_dir}/vaultwarden-${target_ver}.ebuild"
     local staged_manifest="${tmp_dir}/Manifest"
