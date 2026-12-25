@@ -554,34 +554,9 @@ test_fetch_chrome_tree_fallback_gpg_pinning() {
     gpgconf --homedir "${pinned_gnupg}" --kill all 2>/dev/null || true
 }
 
-test_fetch_chrome_tree_source_guard() {
-    local sub_tmp="${TMP_DIR}/fetch-chrome-source-tmp"
-    local caller_dir="${TMP_DIR}/fetch-chrome-caller-cwd"
+test_fetch_chrome_tree_source_preserves_stubs() {
+    # Generic source-safety invariants are enforced by lint.sh.
     local guard_out
-
-    mkdir --parents "${sub_tmp}" "${caller_dir}"
-
-    guard_out="$(
-        TMPDIR="${sub_tmp}" bash -c '
-            cd "'"${caller_dir}"'"
-            SCRIPT_DIR="/caller/scripts"
-            REPO_ROOT="/caller/repo"
-            source "'"${SCRIPT_DIR}/fetch-chrome-tree.sh"'"
-            printf "e=%s|nullglob=%s|trap=%s|sd=%s|rr=%s|pwd=%s\n" \
-                "$([[ $- == *e* ]] && echo on || echo off)" \
-                "$(shopt -q nullglob && echo on || echo off)" \
-                "$(trap -p EXIT)" \
-                "${SCRIPT_DIR}" \
-                "${REPO_ROOT}" \
-                "${PWD}"
-        '
-    )"
-    local expected="e=off|nullglob=off|trap="
-    expected+="|sd=/caller/scripts|rr=/caller/repo|pwd=${caller_dir}"
-    assert_eq "${expected}" "${guard_out}" \
-        "sourcing fetch-chrome-tree.sh leaves state intact"
-    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
-        "sourcing fetch-chrome-tree.sh creates no temporary files"
 
     guard_out="$(
         bash -c '
@@ -1089,7 +1064,7 @@ test_fetch_chrome_tree_fetch_fallback
 test_fetch_chrome_tree_retries_and_cleanup
 test_fetch_chrome_tree_sparse_checkout_retry
 test_fetch_chrome_tree_fallback_gpg_pinning
-test_fetch_chrome_tree_source_guard
+test_fetch_chrome_tree_source_preserves_stubs
 test_fetch_chrome_tree_resolve_verified_child_tree_direct
 test_fetch_chrome_tree_parse_args_direct
 test_fetch_chrome_tree_resolve_chrome_tree_oid_direct

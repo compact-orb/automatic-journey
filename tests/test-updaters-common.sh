@@ -570,41 +570,31 @@ test_updater_validation_error_hints() {
         "update-mcpelauncher.sh empty version suggests explicit argument"
 }
 
-test_updaters_source_guard() {
-    local -a updaters=(
-        "update-amneziawg-modules.sh"
-        "update-mail-mcp.sh"
-        "update-mcp-auth-proxy.sh"
-        "update-mcpelauncher.sh"
-        "update-nightcap.sh"
-        "update-vaultwarden-web.sh"
-        "update-vaultwarden.sh"
-        "update-windscribe.sh"
-    )
-    local script
-    local guard_out
+test_updaters_source_tmp_dir_and_stubs() {
+    # Generic source-safety invariants are enforced by lint.sh.
+    local had_nullglob=0
+    shopt -q nullglob && had_nullglob=1
+    shopt -s nullglob
+    local -a updaters=("${SCRIPT_DIR}"/update-*.sh)
+    (( had_nullglob )) || shopt -u nullglob
 
+    if (( ${#updaters[@]} == 0 )); then
+        fail "no update-*.sh scripts found in ${SCRIPT_DIR}"
+    fi
+
+    local script=""
+    local name=""
+    local guard_out=""
     for script in "${updaters[@]}"; do
+        name="$(basename "${script}")"
         guard_out="$(
-            bash -c '
-                SCRIPT_DIR="/caller/scripts"
-                REPO_ROOT="/caller/repo"
-                source "'"${SCRIPT_DIR}/${script}"'"
-                printf "e=%s|nullglob=%s|trap=%s|tmp=%s|sd=%s|rr=%s\n" \
-                    "$([[ $- == *e* ]] && echo on || echo off)" \
-                    "$(shopt -q nullglob && echo on || echo off)" \
-                    "$(trap -p EXIT)" \
-                    "${UPDATER_TMP_DIR}" \
-                    "${SCRIPT_DIR}" \
-                    "${REPO_ROOT}"
-            '
+            bash --noprofile --norc -c '
+                source "${1}"
+                printf "%s" "${UPDATER_TMP_DIR-}"
+            ' _ "${script}"
         )"
-        local expected_guard="e=off|nullglob=off|trap=|tmp="
-        expected_guard+="|sd=/caller/scripts|rr=/caller/repo"
-        assert_eq \
-            "${expected_guard}" \
-            "${guard_out}" \
-            "sourcing ${script} leaves options, trap, tmp, and vars intact"
+        assert_eq "" "${guard_out}" \
+            "sourcing ${name} leaves UPDATER_TMP_DIR empty"
     done
 
     guard_out="$(
@@ -740,7 +730,7 @@ EOF
 }
 
 test_scripts_help_flag
-test_updaters_source_guard
+test_updaters_source_tmp_dir_and_stubs
 test_updater_internal_helpers_direct
 test_pr_branch_skip_download_updaters
 test_pr_branch_orphaned_and_api_fail_download_updaters

@@ -1030,45 +1030,7 @@ test_publish_release() {
 }
 
 test_workflow_scripts_source_guard() {
-    local script=""
-    local name=""
-    local sub_tmp=""
-    local caller_dir=""
-    local guard_out=""
-    local expected=""
-
-    for script in "${WORKFLOW_SCRIPT}" "${INSTALL_SCRIPT}"; do
-        name="$(basename "${script}")"
-        sub_tmp="${TMP_DIR}/src-tmp-${name}"
-        caller_dir="${TMP_DIR}/src-cwd-${name}"
-        mkdir --parents "${sub_tmp}" "${caller_dir}"
-
-        guard_out="$(
-            TMPDIR="${sub_tmp}" bash --noprofile --norc -c '
-                cd "${2}" || exit 1
-                before_flags="$-"
-                SCRIPT_DIR="/caller/scripts"
-                REPO_ROOT="/caller/repo"
-                source "${1}"
-                same="$([[ "$-" == "${before_flags}" ]] && echo yes || echo no)"
-                printf "same=%s|pf=%s|ng=%s|trap=%s|sd=%s|rr=%s|pwd=%s\n" \
-                    "${same}" \
-                    "$(shopt -qo pipefail && echo on || echo off)" \
-                    "$(shopt -q nullglob && echo on || echo off)" \
-                    "$(trap -p EXIT)" \
-                    "${SCRIPT_DIR}" \
-                    "${REPO_ROOT}" \
-                    "${PWD}"
-            ' _ "${script}" "${caller_dir}"
-        )"
-        expected="same=yes|pf=off|ng=off|trap="
-        expected+="|sd=/caller/scripts|rr=/caller/repo|pwd=${caller_dir}"
-        assert_eq "${expected}" "${guard_out}" \
-            "sourcing ${name} leaves options, trap, vars, and cwd intact"
-        assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
-            "sourcing ${name} creates no temporary files"
-    done
-
+    # Generic source-safety invariants are enforced by lint.sh.
     local install_rc_out=""
     install_rc_out="$(
         bash --noprofile --norc -c '
