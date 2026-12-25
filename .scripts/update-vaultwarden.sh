@@ -81,71 +81,19 @@ sync_git_crates() {
         return 1
     fi
 
-    python3 "${_UPDATE_VAULTWARDEN_DIR}/git_crates.py" \
+    python3 -B "${_UPDATE_VAULTWARDEN_DIR}/git_crates.py" \
         "${cargo_lock}" "${ebuild_path}"
 }
 
-main() {
-    set -euo pipefail
-    shopt -s nullglob
-
-    local repo_root="${_UPDATE_VAULTWARDEN_REPO_ROOT}"
-    local overlay_dir="${repo_root}/app-admin/vaultwarden"
-    local upstream_repo="${_UPDATE_VAULTWARDEN_UPSTREAM_REPO}"
-    local crates_repo="${_UPDATE_VAULTWARDEN_CRATES_REPO}"
-
-    parse_updater_args usage "${@}"
-
-    local target_tag="${UPDATER_ARGS[0]:-}"
-    if [[ -z "${target_tag}" ]]; then
-        echo "Checking upstream and gentoo-crate-dist for latest tag..."
-        target_tag="$(latest_common_tag "${upstream_repo}" "${crates_repo}")"
-    fi
-
-    local target_ver="${target_tag#v}"
-    validate_updater_version "${target_ver}" "1.38.0" || return 1
-
-    echo "Target version: ${target_ver}"
-
-    local template_ebuild
-    template_ebuild="$(find_template_ebuild "${overlay_dir}" \
-        "vaultwarden")" || return 1
-
-    local target_ebuild="${overlay_dir}/vaultwarden-${target_ver}.ebuild"
-    if package_is_up_to_date "${repo_root}" "app-admin/vaultwarden" \
-        "vaultwarden" "${target_ver}" "Vaultwarden"; then
-        return 0
-    fi
-
-    create_updater_tmp_dir
-    local tmp_dir="${UPDATER_TMP_DIR}"
-
-    local staged_ebuild="${tmp_dir}/vaultwarden-${target_ver}.ebuild"
-    local staged_manifest="${tmp_dir}/Manifest"
-    cp "${template_ebuild}" "${staged_ebuild}"
-
-    local src_dist="vaultwarden-${target_ver}.tar.gz"
-    local src_url="${upstream_repo}/archive/refs/tags/${target_ver}.tar.gz"
-    local src_path="${tmp_dir}/${src_dist}"
-
-    local deps_dist="vaultwarden-${target_ver}-deps.tar.xz"
-    local deps_url="${crates_repo}/releases/download/${target_ver}"
-    deps_url+="/vaultwarden-${target_ver}-crates.tar.xz"
-    local deps_path="${tmp_dir}/${deps_dist}"
-
-    echo "Downloading ${src_dist} to compute checksums..."
-    local src_entry
-    src_entry="$(dist_manifest_entry "${src_url}" "${src_path}" "${src_dist}")"
-
-    echo "Downloading ${deps_dist} to compute checksums..."
-    local deps_entry
-    deps_entry="$(
-        dist_manifest_entry "${deps_url}" "${deps_path}" "${deps_dist}"
-    )"
-    rm --force -- "${deps_path}"
-
+update_rust_min_ver() {
+    local src_path="${1}"
+    local target_ver="${2}"
+    local staged_ebuild="${3}"
+    local src_dist="${4:-$(basename "${src_path}")}"
     local rust_ver
-    if ! rust_ver="$(extract_rust_min_ver "${src_path}" "${target_ver}")"; then
+
+    if ! rust_ver="$(extract_rust_min_ver "${src_path}" "${target_ver}")"
+    then
         printf 'Error: Failed to extract rust-version from %s.\n' \
             "${src_dist}" >&2
         return 1
@@ -158,40 +106,112 @@ main() {
     fi
 
     echo "Setting RUST_MIN_VER=\"${rust_ver}\""
-    sed --expression="s/^RUST_MIN_VER=\".*\"/RUST_MIN_VER=\"${rust_ver}\"/" \
-        --in-place "${staged_ebuild}"
-    if ! grep --fixed-strings --quiet "RUST_MIN_VER=\"${rust_ver}\"" \
-        "${staged_ebuild}"; then
+    if ! rewrite_ebuild_var "${staged_ebuild}" \
+        '^RUST_MIN_VER=".*"' "RUST_MIN_VER=\"${rust_ver}\""; then
         echo "Error: Failed to update RUST_MIN_VER in" \
             "$(basename "${staged_ebuild}")." >&2
         return 1
     fi
+}
 
+collect_git_crate_manifest_entries() {
+    local src_path="${1}"
+    local target_ver="${2}"
+    local staged_ebuild="${3}"
+    local work_dir="${4}"
+    local out_file="${5}"
     local git_crate_specs
-    git_crate_specs="$(
-        sync_git_crates "${src_path}" "${target_ver}" \
-            "${staged_ebuild}" "${tmp_dir}/Cargo.lock"
-    )"
-
-    local -a manifest_entries=("${src_entry}" "${deps_entry}")
     local owner_repo commit crate_repo crate_dist crate_url crate_path
     local crate_entry
+
+    git_crate_specs="$(
+        sync_git_crates "${src_path}" "${target_ver}" \
+            "${staged_ebuild}" "${work_dir}/Cargo.lock"
+    )" || return 1
+
+    : > "${out_file}"
     while IFS=' ' read -r owner_repo commit; do
         [[ -z "${owner_repo}" ]] && continue
         crate_repo="${owner_repo#*/}"
         crate_dist="${crate_repo}-${commit}.gh.tar.gz"
         crate_url="https://github.com/${owner_repo}/archive/${commit}.tar.gz"
-        crate_path="${tmp_dir}/${crate_dist}"
+        crate_path="${work_dir}/${crate_dist}"
         echo "Downloading ${crate_dist} to compute checksums..."
         crate_entry="$(
             dist_manifest_entry "${crate_url}" "${crate_path}" "${crate_dist}"
-        )"
+        )" || {
+            rm --force -- "${crate_path}"
+            return 1
+        }
         rm --force -- "${crate_path}"
-        manifest_entries+=("${crate_entry}")
+        printf '%s\n' "${crate_entry}" >> "${out_file}"
     done <<< "${git_crate_specs}"
+}
 
-    printf '%s\n' "${manifest_entries[@]}" |
-        LC_ALL=C sort > "${staged_manifest}"
+main() {
+    set -euo pipefail
+    shopt -s nullglob
+
+    local repo_root="${_UPDATE_VAULTWARDEN_REPO_ROOT}"
+    local overlay_dir="${repo_root}/app-admin/vaultwarden"
+    local upstream_repo="${_UPDATE_VAULTWARDEN_UPSTREAM_REPO}"
+    local crates_repo="${_UPDATE_VAULTWARDEN_CRATES_REPO}"
+
+    parse_updater_args usage "${@}"
+    local target_tag="${UPDATER_ARGS[0]:-}"
+    if [[ -z "${target_tag}" ]]; then
+        echo "Checking upstream and gentoo-crate-dist for latest tag..."
+        target_tag="$(latest_common_tag "${upstream_repo}" "${crates_repo}")"
+    fi
+
+    local target_ver="${target_tag#v}"
+    validate_updater_version "${target_ver}" "1.38.0" || return 1
+    echo "Target version: ${target_ver}"
+
+    local template_ebuild
+    template_ebuild="$(find_template_ebuild "${overlay_dir}" \
+        "vaultwarden")" || return 1
+    local target_ebuild="${overlay_dir}/vaultwarden-${target_ver}.ebuild"
+    if package_is_up_to_date "${repo_root}" "app-admin/vaultwarden" \
+        "vaultwarden" "${target_ver}" "Vaultwarden"; then
+        return 0
+    fi
+
+    create_updater_tmp_dir
+    local tmp_dir="${UPDATER_TMP_DIR}"
+    local staged_ebuild="${tmp_dir}/vaultwarden-${target_ver}.ebuild"
+    local staged_manifest="${tmp_dir}/Manifest"
+    local src_dist="vaultwarden-${target_ver}.tar.gz"
+    local src_url="${upstream_repo}/archive/refs/tags/${target_ver}.tar.gz"
+    local src_path="${tmp_dir}/${src_dist}"
+    local deps_dist="vaultwarden-${target_ver}-deps.tar.xz"
+    local deps_url="${crates_repo}/releases/download/${target_ver}"
+    deps_url+="/vaultwarden-${target_ver}-crates.tar.xz"
+    local deps_path="${tmp_dir}/${deps_dist}"
+    cp "${template_ebuild}" "${staged_ebuild}"
+
+    echo "Downloading ${src_dist} to compute checksums..."
+    local src_entry
+    src_entry="$(dist_manifest_entry "${src_url}" "${src_path}" "${src_dist}")"
+
+    echo "Downloading ${deps_dist} to compute checksums..."
+    local deps_entry
+    deps_entry="$(
+        dist_manifest_entry "${deps_url}" "${deps_path}" "${deps_dist}"
+    )"
+    rm --force -- "${deps_path}"
+
+    update_rust_min_ver "${src_path}" "${target_ver}" \
+        "${staged_ebuild}" "${src_dist}"
+
+    local git_crates_manifest="${tmp_dir}/git-crates.Manifest"
+    collect_git_crate_manifest_entries "${src_path}" "${target_ver}" \
+        "${staged_ebuild}" "${tmp_dir}" "${git_crates_manifest}"
+
+    {
+        printf '%s\n%s\n' "${src_entry}" "${deps_entry}"
+        cat "${git_crates_manifest}"
+    } | LC_ALL=C sort > "${staged_manifest}"
 
     commit_staged_ebuild "${overlay_dir}" "vaultwarden" \
         "${staged_ebuild}" "${target_ebuild}" "${template_ebuild}" \

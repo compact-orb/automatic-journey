@@ -222,15 +222,24 @@ resolve_tag_commit() {
     printf '%s\n' "${sha}"
 }
 
+rewrite_ebuild_var() {
+    local ebuild_path="${1}"
+    local pattern="${2}"
+    local replacement="${3}"
+    local expected="${4:-${replacement}}"
+
+    sed --expression="s|${pattern}|${replacement}|" \
+        --in-place "${ebuild_path}" || return 1
+    grep --fixed-strings --quiet -- "${expected}" "${ebuild_path}"
+}
+
 pin_egit_commit() {
     local ebuild_path="${1}"
     local commit_sha="${2}"
     local display_name="${3:-$(basename "${ebuild_path}")}"
 
-    sed --expression="s/^EGIT_COMMIT=\".*\"/EGIT_COMMIT=\"${commit_sha}\"/" \
-        --in-place "${ebuild_path}"
-    if ! grep --fixed-strings --quiet "EGIT_COMMIT=\"${commit_sha}\"" \
-        "${ebuild_path}"; then
+    if ! rewrite_ebuild_var "${ebuild_path}" \
+        '^EGIT_COMMIT=".*"' "EGIT_COMMIT=\"${commit_sha}\""; then
         echo "Error: Failed to pin EGIT_COMMIT in ${display_name}." >&2
         rm --force "${ebuild_path}"
         return 1
