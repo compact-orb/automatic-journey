@@ -1,21 +1,31 @@
 #!/usr/bin/env bash
 # Update mail-mcp ebuild and Manifest in Gentoo overlay.
 
-set -euo pipefail
+_UPDATE_MAIL_MCP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_UPDATE_MAIL_MCP_REPO_ROOT="$(cd "${_UPDATE_MAIL_MCP_DIR}/.." && pwd)"
+_UPDATE_MAIL_MCP_TMP_DIR=""
 
-shopt -s nullglob
+if ! declare -F net_curl >/dev/null 2>&1 ||
+    ! declare -F net_git_ls_remote >/dev/null 2>&1; then
+    # shellcheck source=.scripts/lib-net.sh
+    source "${_UPDATE_MAIL_MCP_DIR}/lib-net.sh"
+fi
+if ! declare -F parse_updater_args >/dev/null 2>&1 ||
+    ! declare -F validate_updater_version >/dev/null 2>&1 ||
+    ! declare -F commit_staged_ebuild >/dev/null 2>&1; then
+    # shellcheck source=.scripts/ebuild-common.sh
+    source "${_UPDATE_MAIL_MCP_DIR}/ebuild-common.sh"
+fi
+if ! declare -F pr_branch_has_ebuild_version >/dev/null 2>&1; then
+    # shellcheck source=.scripts/lib-pr-branch.sh
+    source "${_UPDATE_MAIL_MCP_DIR}/lib-pr-branch.sh"
+fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-OVERLAY_DIR="${REPO_ROOT}/net-mail/mail-mcp"
-UPSTREAM_REPO="https://github.com/tecnologicachile/mail-mcp"
-
-# shellcheck source=.scripts/lib-net.sh
-source "${SCRIPT_DIR}/lib-net.sh"
-# shellcheck source=.scripts/ebuild-common.sh
-source "${SCRIPT_DIR}/ebuild-common.sh"
-# shellcheck source=.scripts/lib-pr-branch.sh
-source "${SCRIPT_DIR}/lib-pr-branch.sh"
+_cleanup_update_mail_mcp_tmp() {
+    if [[ -n "${_UPDATE_MAIL_MCP_TMP_DIR:-}" ]]; then
+        rm --force --recursive "${_UPDATE_MAIL_MCP_TMP_DIR}"
+    fi
+}
 
 usage() {
     cat << 'EOF'
@@ -75,7 +85,7 @@ sync_crates_and_manifest() {
     local max_jobs=8 active=0 idx=0 failed=0 name cver sha i job_rc
 
     mkdir --parents "${fetch_dir}"
-    python3 -B "${SCRIPT_DIR}/cargo_crates.py" plan \
+    python3 -B "${_UPDATE_MAIL_MCP_DIR}/cargo_crates.py" plan \
         "${tarball}" "${ver}" "${old_manifest}" \
         "${plan_json}" "${missing_tsv}"
 
@@ -113,65 +123,69 @@ sync_crates_and_manifest() {
     if (( idx > 0 )); then
         cat "${fetch_dir}"/*.dist > "${fetched}"
     fi
-    python3 -B "${SCRIPT_DIR}/cargo_crates.py" apply \
+    python3 -B "${_UPDATE_MAIL_MCP_DIR}/cargo_crates.py" apply \
         "${plan_json}" "${src_entry}" "${fetched}" \
         "${staged_ebuild}" "${staged_manifest}"
 }
 
-parse_updater_args usage "${@}"
+main() {
+    set -euo pipefail
+    shopt -s nullglob
 
-TARGET_TAG="${UPDATER_ARGS[0]:-}"
+    local repo_root="${_UPDATE_MAIL_MCP_REPO_ROOT}"
+    local overlay_dir="${repo_root}/net-mail/mail-mcp"
+    local upstream_repo="https://github.com/tecnologicachile/mail-mcp"
 
-if [[ -z "${TARGET_TAG}" ]]; then
-    echo "Checking upstream for latest mail-mcp tag..."
-    TARGET_TAG="$(latest_git_tag "${UPSTREAM_REPO}" '^v[0-9]+(\.[0-9]+)+$')"
+    parse_updater_args usage "${@}"
+
+    local target_tag="${UPDATER_ARGS[0]:-}"
+    if [[ -z "${target_tag}" ]]; then
+        echo "Checking upstream for latest mail-mcp tag..."
+        target_tag="$(latest_git_tag "${upstream_repo}" '^v[0-9]+(\.[0-9]+)+$')"
+    fi
+
+    local target_ver="${target_tag#v}"
+    validate_updater_version "${target_ver}" "v0.7.5" || return 1
+
+    echo "Target version: ${target_ver}"
+
+    local template_ebuild
+    template_ebuild="$(find_template_ebuild "${overlay_dir}" "mail-mcp")" ||
+        return 1
+
+    local target_ebuild="${overlay_dir}/mail-mcp-${target_ver}.ebuild"
+    if package_is_up_to_date "${repo_root}" "net-mail/mail-mcp" \
+        "mail-mcp" "${target_ver}" "mail-mcp"; then
+        return 0
+    fi
+
+    _UPDATE_MAIL_MCP_TMP_DIR="$(mktemp --directory)"
+    trap _cleanup_update_mail_mcp_tmp EXIT
+    local tmp_dir="${_UPDATE_MAIL_MCP_TMP_DIR}"
+
+    local staged_ebuild="${tmp_dir}/mail-mcp-${target_ver}.ebuild"
+    local staged_manifest="${tmp_dir}/Manifest"
+    cp "${template_ebuild}" "${staged_ebuild}"
+
+    local src_dist="mail-mcp-${target_ver}.tar.gz"
+    local src_url="${upstream_repo}/archive/refs/tags/v${target_ver}.tar.gz"
+    local src_path="${tmp_dir}/${src_dist}"
+
+    echo "Downloading ${src_dist} to compute checksums..."
+    local src_entry
+    src_entry="$(dist_manifest_entry "${src_url}" "${src_path}" "${src_dist}")"
+
+    sync_crates_and_manifest "${src_path}" "${target_ver}" "${src_entry}" \
+        "${overlay_dir}/Manifest" "${staged_ebuild}" "${staged_manifest}" \
+        "${tmp_dir}"
+
+    commit_staged_ebuild "${overlay_dir}" "mail-mcp" \
+        "${staged_ebuild}" "${target_ebuild}" "${template_ebuild}" \
+        "${staged_manifest}"
+
+    echo "Updated mail-mcp ebuild and Manifest to ${target_ver}."
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "${@}"
 fi
-
-TARGET_VER="${TARGET_TAG#v}"
-
-if [[ -z "${TARGET_VER}" ]]; then
-    printf 'Error: Could not determine version. ' >&2
-    printf 'Pass an explicit tag or version (e.g. v0.7.5).\n' >&2
-    exit 1
-fi
-
-if [[ ! "${TARGET_VER}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
-    printf 'Error: Invalid version format: %s ' "${TARGET_VER}" >&2
-    printf '(expected N.N[.N...] or vN.N[.N...]; ' >&2
-    printf 'pass an explicit tag or version).\n' >&2
-    exit 1
-fi
-
-echo "Target version: ${TARGET_VER}"
-
-template_ebuild="$(find_template_ebuild "${OVERLAY_DIR}" "mail-mcp")" || exit 1
-
-TARGET_EBUILD="${OVERLAY_DIR}/mail-mcp-${TARGET_VER}.ebuild"
-if package_is_up_to_date "${REPO_ROOT}" "net-mail/mail-mcp" \
-    "mail-mcp" "${TARGET_VER}" "mail-mcp"; then
-    exit 0
-fi
-
-tmp_dir="$(mktemp --directory)"
-trap 'rm --force --recursive "${tmp_dir}"' EXIT
-
-staged_ebuild="${tmp_dir}/mail-mcp-${TARGET_VER}.ebuild"
-staged_manifest="${tmp_dir}/Manifest"
-cp "${template_ebuild}" "${staged_ebuild}"
-
-src_dist="mail-mcp-${TARGET_VER}.tar.gz"
-src_url="${UPSTREAM_REPO}/archive/refs/tags/v${TARGET_VER}.tar.gz"
-src_path="${tmp_dir}/${src_dist}"
-
-echo "Downloading ${src_dist} to compute checksums..."
-src_entry="$(dist_manifest_entry "${src_url}" "${src_path}" "${src_dist}")"
-
-sync_crates_and_manifest "${src_path}" "${TARGET_VER}" "${src_entry}" \
-    "${OVERLAY_DIR}/Manifest" "${staged_ebuild}" "${staged_manifest}" \
-    "${tmp_dir}"
-
-commit_staged_ebuild "${OVERLAY_DIR}" "mail-mcp" \
-    "${staged_ebuild}" "${TARGET_EBUILD}" "${template_ebuild}" \
-    "${staged_manifest}"
-
-echo "Updated mail-mcp ebuild and Manifest to ${TARGET_VER}."

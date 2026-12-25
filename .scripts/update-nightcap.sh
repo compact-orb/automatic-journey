@@ -1,22 +1,31 @@
 #!/usr/bin/env bash
 # Update Nightcap ebuild from upstream GitHub release tags.
 
-set -euo pipefail
+_UPDATE_NIGHTCAP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_UPDATE_NIGHTCAP_REPO_ROOT="$(cd "${_UPDATE_NIGHTCAP_DIR}/.." && pwd)"
+_UPDATE_NIGHTCAP_TMP_DIR=""
 
-shopt -s nullglob
+if ! declare -F net_curl >/dev/null 2>&1 ||
+    ! declare -F net_git_ls_remote >/dev/null 2>&1; then
+    # shellcheck source=.scripts/lib-net.sh
+    source "${_UPDATE_NIGHTCAP_DIR}/lib-net.sh"
+fi
+if ! declare -F parse_updater_args >/dev/null 2>&1 ||
+    ! declare -F validate_updater_version >/dev/null 2>&1 ||
+    ! declare -F commit_staged_ebuild >/dev/null 2>&1; then
+    # shellcheck source=.scripts/ebuild-common.sh
+    source "${_UPDATE_NIGHTCAP_DIR}/ebuild-common.sh"
+fi
+if ! declare -F pr_branch_has_ebuild_version >/dev/null 2>&1; then
+    # shellcheck source=.scripts/lib-pr-branch.sh
+    source "${_UPDATE_NIGHTCAP_DIR}/lib-pr-branch.sh"
+fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-
-# shellcheck source=.scripts/lib-net.sh
-source "${SCRIPT_DIR}/lib-net.sh"
-# shellcheck source=.scripts/ebuild-common.sh
-source "${SCRIPT_DIR}/ebuild-common.sh"
-# shellcheck source=.scripts/lib-pr-branch.sh
-source "${SCRIPT_DIR}/lib-pr-branch.sh"
-
-OVERLAY_DIR="${REPO_ROOT}/games-util/nightcap"
-UPSTREAM_REPO="https://github.com/CoderDayton/nightcap"
+_cleanup_update_nightcap_tmp() {
+    if [[ -n "${_UPDATE_NIGHTCAP_TMP_DIR:-}" ]]; then
+        rm --force --recursive "${_UPDATE_NIGHTCAP_TMP_DIR}"
+    fi
+}
 
 usage() {
     cat << 'EOF'
@@ -38,52 +47,57 @@ Environment:
 EOF
 }
 
-parse_updater_args usage "${@}"
+main() {
+    set -euo pipefail
+    shopt -s nullglob
 
-TARGET_TAG="${UPDATER_ARGS[0]:-}"
+    local repo_root="${_UPDATE_NIGHTCAP_REPO_ROOT}"
+    local overlay_dir="${repo_root}/games-util/nightcap"
+    local upstream_repo="https://github.com/CoderDayton/nightcap"
 
-if [[ -z "${TARGET_TAG}" ]]; then
-    echo "Checking upstream for latest Nightcap tag..."
-    TARGET_TAG="$(latest_git_tag "${UPSTREAM_REPO}" '^v[0-9]+(\.[0-9]+)+$')"
+    parse_updater_args usage "${@}"
+
+    local target_tag="${UPDATER_ARGS[0]:-}"
+    if [[ -z "${target_tag}" ]]; then
+        echo "Checking upstream for latest Nightcap tag..."
+        target_tag="$(latest_git_tag "${upstream_repo}" '^v[0-9]+(\.[0-9]+)+$')"
+    fi
+
+    local target_ver="${target_tag#v}"
+    validate_updater_version "${target_ver}" "v1.2.3" "N.N or vN.N" ||
+        return 1
+
+    local full_tag="v${target_ver}"
+    echo "Target tag: ${full_tag} (version ${target_ver})"
+
+    local template_ebuild
+    template_ebuild="$(find_template_ebuild "${overlay_dir}" "nightcap")" ||
+        return 1
+
+    local target_ebuild="${overlay_dir}/nightcap-${target_ver}.ebuild"
+    if package_is_up_to_date "${repo_root}" "games-util/nightcap" \
+        "nightcap" "${target_ver}" "Nightcap"; then
+        return 0
+    fi
+
+    local commit_sha
+    commit_sha="$(resolve_tag_commit "${upstream_repo}" "${full_tag}")"
+    echo "Resolved ${full_tag} -> ${commit_sha}"
+
+    _UPDATE_NIGHTCAP_TMP_DIR="$(mktemp --directory)"
+    trap _cleanup_update_nightcap_tmp EXIT
+    local tmp_dir="${_UPDATE_NIGHTCAP_TMP_DIR}"
+
+    local staged_ebuild="${tmp_dir}/nightcap-${target_ver}.ebuild"
+    cp "${template_ebuild}" "${staged_ebuild}"
+    pin_egit_commit "${staged_ebuild}" "${commit_sha}"
+
+    commit_staged_ebuild "${overlay_dir}" "nightcap" \
+        "${staged_ebuild}" "${target_ebuild}" "${template_ebuild}"
+
+    echo "Updated Nightcap ebuild to ${target_ver} (${commit_sha})."
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "${@}"
 fi
-
-TARGET_VER="${TARGET_TAG#v}"
-
-if [[ -z "${TARGET_VER}" ]]; then
-    printf 'Error: Could not determine version. ' >&2
-    printf 'Pass an explicit tag or version (e.g. v1.2.3).\n' >&2
-    exit 1
-fi
-
-if [[ ! "${TARGET_VER}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
-    printf 'Error: Invalid version format: %s ' "${TARGET_VER}" >&2
-    printf '(expected N.N or vN.N; ' >&2
-    printf 'pass an explicit tag or version).\n' >&2
-    exit 1
-fi
-
-FULL_TAG="v${TARGET_VER}"
-echo "Target tag: ${FULL_TAG} (version ${TARGET_VER})"
-
-template_ebuild="$(find_template_ebuild "${OVERLAY_DIR}" "nightcap")" || exit 1
-
-TARGET_EBUILD="${OVERLAY_DIR}/nightcap-${TARGET_VER}.ebuild"
-if package_is_up_to_date "${REPO_ROOT}" "games-util/nightcap" \
-    "nightcap" "${TARGET_VER}" "Nightcap"; then
-    exit 0
-fi
-
-COMMIT_SHA="$(resolve_tag_commit "${UPSTREAM_REPO}" "${FULL_TAG}")"
-echo "Resolved ${FULL_TAG} -> ${COMMIT_SHA}"
-
-tmp_dir="$(mktemp --directory)"
-trap 'rm --force --recursive "${tmp_dir}"' EXIT
-
-staged_ebuild="${tmp_dir}/nightcap-${TARGET_VER}.ebuild"
-cp "${template_ebuild}" "${staged_ebuild}"
-pin_egit_commit "${staged_ebuild}" "${COMMIT_SHA}"
-
-commit_staged_ebuild "${OVERLAY_DIR}" "nightcap" \
-    "${staged_ebuild}" "${TARGET_EBUILD}" "${template_ebuild}"
-
-echo "Updated Nightcap ebuild to ${TARGET_VER} (${COMMIT_SHA})."

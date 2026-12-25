@@ -844,8 +844,71 @@ test_commit_staged_ebuild() {
         "commit_staged_ebuild copied staged Manifest"
 }
 
+test_validate_updater_version() {
+    local output
+    local rc=0
+
+    validate_updater_version "1.2.3" "v1.2.3"
+    validate_updater_version "2026.11.5" "v2026.11.5"
+
+    local expected_empty="Error: Could not determine version. "
+    expected_empty+="Pass an explicit tag or version (e.g. v0.7.5)."
+    rc=0
+    output="$(validate_updater_version "" "v0.7.5" 2>&1)" || rc="${?}"
+    assert_eq "1" "${rc}" "validate_updater_version rejects empty version"
+    assert_eq "${expected_empty}" "${output}" \
+        "validate_updater_version formats default empty error"
+
+    local expected_hint="(expected N.N[.N...] or vN.N[.N...]; "
+    expected_hint+="pass an explicit tag or version)."
+    rc=0
+    output="$(validate_updater_version "badver" "v0.7.5" 2>&1)" || rc="${?}"
+    assert_eq "1" "${rc}" "validate_updater_version rejects invalid version"
+    assert_contains "${output}" "Error: Invalid version format: badver " \
+        "validate_updater_version default invalid prefix"
+    assert_contains "${output}" "${expected_hint}" \
+        "validate_updater_version default invalid format hint"
+
+    validate_updater_version "1.0.20250521_p1" \
+        "v1.0.0 or v1.0.0-1" \
+        "N.N, N.N_pN, or vN.N-N" \
+        '^[0-9]+(\.[0-9]+)+(_p[0-9]+)?$'
+
+    rc=0
+    output="$(
+        validate_updater_version "1.0.0_p1" "v0.7.5" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "validate_updater_version rejects _p under default regex"
+
+    rc=0
+    output="$(
+        validate_updater_version "" \
+            "v1.2.3-qt6" "N.N or vN.N-qt6" "" "mcpelauncher" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "validate_updater_version rejects empty version with pkg label"
+    assert_contains "${output}" \
+        "Error: Could not determine version for mcpelauncher." \
+        "validate_updater_version includes pkg label on empty error"
+
+    rc=0
+    output="$(
+        validate_updater_version "badver" \
+            "v1.2.3-qt6" "N.N or vN.N-qt6" "" "mcpelauncher" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "validate_updater_version rejects invalid version with pkg label"
+    assert_contains "${output}" \
+        "Error: Invalid version format for mcpelauncher: badver " \
+        "validate_updater_version includes pkg label on invalid error"
+    assert_contains "${output}" "expected N.N or vN.N-qt6;" \
+        "validate_updater_version includes custom format hint"
+}
+
 test_ebuild_is_up_to_date
 test_parse_updater_args
+test_validate_updater_version
 test_latest_git_tag
 test_find_template_ebuild
 test_package_is_up_to_date

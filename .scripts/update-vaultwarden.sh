@@ -1,22 +1,36 @@
 #!/usr/bin/env bash
 # Update Vaultwarden ebuild and Manifest in Gentoo overlay.
 
-set -euo pipefail
+_UPDATE_VAULTWARDEN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_UPDATE_VAULTWARDEN_REPO_ROOT="$(
+    cd "${_UPDATE_VAULTWARDEN_DIR}/.." && pwd
+)"
+_UPDATE_VAULTWARDEN_UPSTREAM_REPO="https://github.com/dani-garcia/vaultwarden"
+_UPDATE_VAULTWARDEN_CRATES_REPO="https://github.com/gentoo-crate-dist"
+_UPDATE_VAULTWARDEN_CRATES_REPO+="/vaultwarden"
+_UPDATE_VAULTWARDEN_TMP_DIR=""
 
-shopt -s nullglob
+if ! declare -F net_curl >/dev/null 2>&1 ||
+    ! declare -F net_git_ls_remote >/dev/null 2>&1; then
+    # shellcheck source=.scripts/lib-net.sh
+    source "${_UPDATE_VAULTWARDEN_DIR}/lib-net.sh"
+fi
+if ! declare -F parse_updater_args >/dev/null 2>&1 ||
+    ! declare -F validate_updater_version >/dev/null 2>&1 ||
+    ! declare -F commit_staged_ebuild >/dev/null 2>&1; then
+    # shellcheck source=.scripts/ebuild-common.sh
+    source "${_UPDATE_VAULTWARDEN_DIR}/ebuild-common.sh"
+fi
+if ! declare -F pr_branch_has_ebuild_version >/dev/null 2>&1; then
+    # shellcheck source=.scripts/lib-pr-branch.sh
+    source "${_UPDATE_VAULTWARDEN_DIR}/lib-pr-branch.sh"
+fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-OVERLAY_DIR="${REPO_ROOT}/app-admin/vaultwarden"
-UPSTREAM_REPO="https://github.com/dani-garcia/vaultwarden"
-CRATES_REPO="https://github.com/gentoo-crate-dist/vaultwarden"
-
-# shellcheck source=.scripts/lib-net.sh
-source "${SCRIPT_DIR}/lib-net.sh"
-# shellcheck source=.scripts/ebuild-common.sh
-source "${SCRIPT_DIR}/ebuild-common.sh"
-# shellcheck source=.scripts/lib-pr-branch.sh
-source "${SCRIPT_DIR}/lib-pr-branch.sh"
+_cleanup_update_vaultwarden_tmp() {
+    if [[ -n "${_UPDATE_VAULTWARDEN_TMP_DIR:-}" ]]; then
+        rm --force --recursive "${_UPDATE_VAULTWARDEN_TMP_DIR}"
+    fi
+}
 
 usage() {
     cat << 'EOF'
@@ -52,11 +66,13 @@ list_release_tags() {
 }
 
 latest_common_tag() {
+    local upstream_repo="${1:-${_UPDATE_VAULTWARDEN_UPSTREAM_REPO}}"
+    local crates_repo="${2:-${_UPDATE_VAULTWARDEN_CRATES_REPO}}"
     local upstream_tags
     local crates_tags
 
-    upstream_tags="$(list_release_tags "${UPSTREAM_REPO}")" || return
-    crates_tags="$(list_release_tags "${CRATES_REPO}")" || return
+    upstream_tags="$(list_release_tags "${upstream_repo}")" || return
+    crates_tags="$(list_release_tags "${crates_repo}")" || return
 
     LC_ALL=C comm -12 <(printf '%s\n' "${upstream_tags}") \
         <(printf '%s\n' "${crates_tags}") |
@@ -68,7 +84,7 @@ extract_rust_min_ver() {
     local tarball="${1}"
     local ver="${2}"
 
-    python3 -B "${SCRIPT_DIR}/cargo_crates.py" rust-version \
+    python3 -B "${_UPDATE_VAULTWARDEN_DIR}/cargo_crates.py" rust-version \
         --pkg-name vaultwarden "${tarball}" "${ver}"
 }
 
@@ -85,113 +101,126 @@ sync_git_crates() {
         return 1
     fi
 
-    python3 "${SCRIPT_DIR}/git_crates.py" "${cargo_lock}" "${ebuild_path}"
+    python3 "${_UPDATE_VAULTWARDEN_DIR}/git_crates.py" \
+        "${cargo_lock}" "${ebuild_path}"
 }
 
-parse_updater_args usage "${@}"
+main() {
+    set -euo pipefail
+    shopt -s nullglob
 
-TARGET_TAG="${UPDATER_ARGS[0]:-}"
+    local repo_root="${_UPDATE_VAULTWARDEN_REPO_ROOT}"
+    local overlay_dir="${repo_root}/app-admin/vaultwarden"
+    local upstream_repo="${_UPDATE_VAULTWARDEN_UPSTREAM_REPO}"
+    local crates_repo="${_UPDATE_VAULTWARDEN_CRATES_REPO}"
 
-if [[ -z "${TARGET_TAG}" ]]; then
-    echo "Checking upstream and gentoo-crate-dist for latest tag..."
-    TARGET_TAG="$(latest_common_tag)"
-fi
+    parse_updater_args usage "${@}"
 
-TARGET_VER="${TARGET_TAG#v}"
+    local target_tag="${UPDATER_ARGS[0]:-}"
+    if [[ -z "${target_tag}" ]]; then
+        echo "Checking upstream and gentoo-crate-dist for latest tag..."
+        target_tag="$(latest_common_tag "${upstream_repo}" "${crates_repo}")"
+    fi
 
-if [[ -z "${TARGET_VER}" ]]; then
-    printf 'Error: Could not determine version. ' >&2
-    printf 'Pass an explicit tag or version (e.g. 1.38.0).\n' >&2
-    exit 1
-fi
+    local target_ver="${target_tag#v}"
+    validate_updater_version "${target_ver}" "1.38.0" || return 1
 
-if [[ ! "${TARGET_VER}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
-    printf 'Error: Invalid version format: %s ' "${TARGET_VER}" >&2
-    printf '(expected N.N[.N...] or vN.N[.N...]; ' >&2
-    printf 'pass an explicit tag or version).\n' >&2
-    exit 1
-fi
+    echo "Target version: ${target_ver}"
 
-echo "Target version: ${TARGET_VER}"
+    local template_ebuild
+    template_ebuild="$(find_template_ebuild "${overlay_dir}" \
+        "vaultwarden")" || return 1
 
-template_ebuild="$(find_template_ebuild "${OVERLAY_DIR}" \
-    "vaultwarden")" || exit 1
+    local target_ebuild="${overlay_dir}/vaultwarden-${target_ver}.ebuild"
+    if package_is_up_to_date "${repo_root}" "app-admin/vaultwarden" \
+        "vaultwarden" "${target_ver}" "Vaultwarden"; then
+        return 0
+    fi
 
-TARGET_EBUILD="${OVERLAY_DIR}/vaultwarden-${TARGET_VER}.ebuild"
-if package_is_up_to_date "${REPO_ROOT}" "app-admin/vaultwarden" \
-    "vaultwarden" "${TARGET_VER}" "Vaultwarden"; then
-    exit 0
-fi
+    _UPDATE_VAULTWARDEN_TMP_DIR="$(mktemp --directory)"
+    trap _cleanup_update_vaultwarden_tmp EXIT
+    local tmp_dir="${_UPDATE_VAULTWARDEN_TMP_DIR}"
 
-tmp_dir="$(mktemp --directory)"
-trap 'rm --force --recursive "${tmp_dir}"' EXIT
+    local staged_ebuild="${tmp_dir}/vaultwarden-${target_ver}.ebuild"
+    local staged_manifest="${tmp_dir}/Manifest"
+    cp "${template_ebuild}" "${staged_ebuild}"
 
-staged_ebuild="${tmp_dir}/vaultwarden-${TARGET_VER}.ebuild"
-staged_manifest="${tmp_dir}/Manifest"
-cp "${template_ebuild}" "${staged_ebuild}"
+    local src_dist="vaultwarden-${target_ver}.tar.gz"
+    local src_url="${upstream_repo}/archive/refs/tags/${target_ver}.tar.gz"
+    local src_path="${tmp_dir}/${src_dist}"
 
-src_dist="vaultwarden-${TARGET_VER}.tar.gz"
-src_url="${UPSTREAM_REPO}/archive/refs/tags/${TARGET_VER}.tar.gz"
-src_path="${tmp_dir}/${src_dist}"
+    local deps_dist="vaultwarden-${target_ver}-deps.tar.xz"
+    local deps_url="${crates_repo}/releases/download/${target_ver}"
+    deps_url+="/vaultwarden-${target_ver}-crates.tar.xz"
+    local deps_path="${tmp_dir}/${deps_dist}"
 
-deps_dist="vaultwarden-${TARGET_VER}-deps.tar.xz"
-deps_url="${CRATES_REPO}/releases/download/${TARGET_VER}"
-deps_url+="/vaultwarden-${TARGET_VER}-crates.tar.xz"
-deps_path="${tmp_dir}/${deps_dist}"
+    echo "Downloading ${src_dist} to compute checksums..."
+    local src_entry
+    src_entry="$(dist_manifest_entry "${src_url}" "${src_path}" "${src_dist}")"
 
-echo "Downloading ${src_dist} to compute checksums..."
-src_entry="$(dist_manifest_entry "${src_url}" "${src_path}" "${src_dist}")"
-
-echo "Downloading ${deps_dist} to compute checksums..."
-deps_entry="$(dist_manifest_entry "${deps_url}" "${deps_path}" "${deps_dist}")"
-rm --force -- "${deps_path}"
-
-if ! rust_ver="$(extract_rust_min_ver "${src_path}" "${TARGET_VER}")"; then
-    printf 'Error: Failed to extract rust-version from %s.\n' \
-        "${src_dist}" >&2
-    exit 1
-fi
-if [[ -z "${rust_ver}" || ! "${rust_ver}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    printf 'Error: Invalid or missing rust-version in %s: %q\n' \
-        "${src_dist}" "${rust_ver}" >&2
-    exit 1
-fi
-
-echo "Setting RUST_MIN_VER=\"${rust_ver}\""
-sed --expression="s/^RUST_MIN_VER=\".*\"/RUST_MIN_VER=\"${rust_ver}\"/" \
-    --in-place "${staged_ebuild}"
-if ! grep --fixed-strings --quiet "RUST_MIN_VER=\"${rust_ver}\"" \
-    "${staged_ebuild}"; then
-    echo "Error: Failed to update RUST_MIN_VER in" \
-        "$(basename "${staged_ebuild}")." >&2
-    exit 1
-fi
-
-git_crate_specs="$(
-    sync_git_crates "${src_path}" "${TARGET_VER}" \
-        "${staged_ebuild}" "${tmp_dir}/Cargo.lock"
-)"
-
-manifest_entries=("${src_entry}" "${deps_entry}")
-while IFS=' ' read -r owner_repo commit; do
-    [[ -z "${owner_repo}" ]] && continue
-    crate_repo="${owner_repo#*/}"
-    crate_dist="${crate_repo}-${commit}.gh.tar.gz"
-    crate_url="https://github.com/${owner_repo}/archive/${commit}.tar.gz"
-    crate_path="${tmp_dir}/${crate_dist}"
-    echo "Downloading ${crate_dist} to compute checksums..."
-    crate_entry="$(
-        dist_manifest_entry "${crate_url}" "${crate_path}" "${crate_dist}"
+    echo "Downloading ${deps_dist} to compute checksums..."
+    local deps_entry
+    deps_entry="$(
+        dist_manifest_entry "${deps_url}" "${deps_path}" "${deps_dist}"
     )"
-    rm --force -- "${crate_path}"
-    manifest_entries+=("${crate_entry}")
-done <<< "${git_crate_specs}"
+    rm --force -- "${deps_path}"
 
-printf '%s\n' "${manifest_entries[@]}" |
-    LC_ALL=C sort > "${staged_manifest}"
+    local rust_ver
+    if ! rust_ver="$(extract_rust_min_ver "${src_path}" "${target_ver}")"; then
+        printf 'Error: Failed to extract rust-version from %s.\n' \
+            "${src_dist}" >&2
+        return 1
+    fi
+    if [[ -z "${rust_ver}" || ! "${rust_ver}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+    then
+        printf 'Error: Invalid or missing rust-version in %s: %q\n' \
+            "${src_dist}" "${rust_ver}" >&2
+        return 1
+    fi
 
-commit_staged_ebuild "${OVERLAY_DIR}" "vaultwarden" \
-    "${staged_ebuild}" "${TARGET_EBUILD}" "${template_ebuild}" \
-    "${staged_manifest}"
+    echo "Setting RUST_MIN_VER=\"${rust_ver}\""
+    sed --expression="s/^RUST_MIN_VER=\".*\"/RUST_MIN_VER=\"${rust_ver}\"/" \
+        --in-place "${staged_ebuild}"
+    if ! grep --fixed-strings --quiet "RUST_MIN_VER=\"${rust_ver}\"" \
+        "${staged_ebuild}"; then
+        echo "Error: Failed to update RUST_MIN_VER in" \
+            "$(basename "${staged_ebuild}")." >&2
+        return 1
+    fi
 
-echo "Updated Vaultwarden ebuild and Manifest to ${TARGET_VER}."
+    local git_crate_specs
+    git_crate_specs="$(
+        sync_git_crates "${src_path}" "${target_ver}" \
+            "${staged_ebuild}" "${tmp_dir}/Cargo.lock"
+    )"
+
+    local -a manifest_entries=("${src_entry}" "${deps_entry}")
+    local owner_repo commit crate_repo crate_dist crate_url crate_path
+    local crate_entry
+    while IFS=' ' read -r owner_repo commit; do
+        [[ -z "${owner_repo}" ]] && continue
+        crate_repo="${owner_repo#*/}"
+        crate_dist="${crate_repo}-${commit}.gh.tar.gz"
+        crate_url="https://github.com/${owner_repo}/archive/${commit}.tar.gz"
+        crate_path="${tmp_dir}/${crate_dist}"
+        echo "Downloading ${crate_dist} to compute checksums..."
+        crate_entry="$(
+            dist_manifest_entry "${crate_url}" "${crate_path}" "${crate_dist}"
+        )"
+        rm --force -- "${crate_path}"
+        manifest_entries+=("${crate_entry}")
+    done <<< "${git_crate_specs}"
+
+    printf '%s\n' "${manifest_entries[@]}" |
+        LC_ALL=C sort > "${staged_manifest}"
+
+    commit_staged_ebuild "${overlay_dir}" "vaultwarden" \
+        "${staged_ebuild}" "${target_ebuild}" "${template_ebuild}" \
+        "${staged_manifest}"
+
+    echo "Updated Vaultwarden ebuild and Manifest to ${target_ver}."
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "${@}"
+fi

@@ -1,20 +1,31 @@
 #!/usr/bin/env bash
 # Update Windscribe ebuild in Gentoo overlay.
 
-set -euo pipefail
+_UPDATE_WINDSCRIBE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_UPDATE_WINDSCRIBE_REPO_ROOT="$(cd "${_UPDATE_WINDSCRIBE_DIR}/.." && pwd)"
+_UPDATE_WINDSCRIBE_TMP_DIR=""
 
-shopt -s nullglob
+if ! declare -F net_curl >/dev/null 2>&1 ||
+    ! declare -F net_git_ls_remote >/dev/null 2>&1; then
+    # shellcheck source=.scripts/lib-net.sh
+    source "${_UPDATE_WINDSCRIBE_DIR}/lib-net.sh"
+fi
+if ! declare -F parse_updater_args >/dev/null 2>&1 ||
+    ! declare -F validate_updater_version >/dev/null 2>&1 ||
+    ! declare -F commit_staged_ebuild >/dev/null 2>&1; then
+    # shellcheck source=.scripts/ebuild-common.sh
+    source "${_UPDATE_WINDSCRIBE_DIR}/ebuild-common.sh"
+fi
+if ! declare -F pr_branch_has_ebuild_version >/dev/null 2>&1; then
+    # shellcheck source=.scripts/lib-pr-branch.sh
+    source "${_UPDATE_WINDSCRIBE_DIR}/lib-pr-branch.sh"
+fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-OVERLAY_DIR="${REPO_ROOT}/net-vpn/windscribe-bin"
-
-# shellcheck source=.scripts/lib-net.sh
-source "${SCRIPT_DIR}/lib-net.sh"
-# shellcheck source=.scripts/ebuild-common.sh
-source "${SCRIPT_DIR}/ebuild-common.sh"
-# shellcheck source=.scripts/lib-pr-branch.sh
-source "${SCRIPT_DIR}/lib-pr-branch.sh"
+_cleanup_update_windscribe_tmp() {
+    if [[ -n "${_UPDATE_WINDSCRIBE_TMP_DIR:-}" ]]; then
+        rm --force --recursive "${_UPDATE_WINDSCRIBE_TMP_DIR}"
+    fi
+}
 
 usage() {
     cat << 'EOF'
@@ -37,77 +48,82 @@ Environment:
 EOF
 }
 
-parse_updater_args usage "${@}"
+main() {
+    set -euo pipefail
+    shopt -s nullglob
 
-TARGET_VER="${UPDATER_ARGS[0]:-}"
+    local repo_root="${_UPDATE_WINDSCRIBE_REPO_ROOT}"
+    local overlay_dir="${repo_root}/net-vpn/windscribe-bin"
 
-if [[ -z "${TARGET_VER}" ]]; then
-    echo "Checking upstream for latest Windscribe release..."
-    api_base="https://api.github.com/repos/Windscribe/Desktop-App"
-    api_url="${api_base}/releases/latest"
-    curl_args=(
-        --header "Accept: application/vnd.github+json"
-    )
-    if [[ -n "${GH_TOKEN:-}" ]]; then
-        curl_args+=(--header "Authorization: Bearer ${GH_TOKEN}")
+    parse_updater_args usage "${@}"
+
+    local target_ver="${UPDATER_ARGS[0]:-}"
+    if [[ -z "${target_ver}" ]]; then
+        echo "Checking upstream for latest Windscribe release..."
+        local api_base="https://api.github.com/repos/Windscribe/Desktop-App"
+        local api_url="${api_base}/releases/latest"
+        local -a curl_args=(
+            --header "Accept: application/vnd.github+json"
+        )
+        if [[ -n "${GH_TOKEN:-}" ]]; then
+            curl_args+=(--header "Authorization: Bearer ${GH_TOKEN}")
+        fi
+        local release_json
+        release_json="$(NET_MAX_TIME="${NET_MAX_TIME:-30}" \
+            net_curl "${curl_args[@]}" "${api_url}")"
+        local py_tag='import json, sys; '
+        py_tag+='print(json.load(sys.stdin).get("tag_name", ""))'
+        target_ver="$(python3 -c "${py_tag}" <<< "${release_json}")"
     fi
-    release_json="$(NET_MAX_TIME="${NET_MAX_TIME:-30}" \
-        net_curl "${curl_args[@]}" "${api_url}")"
-    TARGET_VER="$(python3 -c \
-        'import json, sys; print(json.load(sys.stdin).get("tag_name", ""))' \
-        <<< "${release_json}")"
+
+    target_ver="${target_ver#v}"
+    validate_updater_version "${target_ver}" "2.25.8" "N.N or vN.N" ||
+        return 1
+
+    echo "Target version: ${target_ver}"
+
+    local template_ebuild
+    template_ebuild="$(find_template_ebuild "${overlay_dir}" \
+        "windscribe-bin")" || return 1
+
+    local target_ebuild="${overlay_dir}/windscribe-bin-${target_ver}.ebuild"
+    if package_is_up_to_date "${repo_root}" "net-vpn/windscribe-bin" \
+        "windscribe-bin" "${target_ver}" "Windscribe"; then
+        return 0
+    fi
+
+    _UPDATE_WINDSCRIBE_TMP_DIR="$(mktemp --directory)"
+    trap _cleanup_update_windscribe_tmp EXIT
+    local tmp_dir="${_UPDATE_WINDSCRIBE_TMP_DIR}"
+
+    local staged_ebuild="${tmp_dir}/windscribe-bin-${target_ver}.ebuild"
+    local staged_manifest="${tmp_dir}/Manifest"
+    cp "${template_ebuild}" "${staged_ebuild}"
+    : > "${staged_manifest}"
+
+    local base_url="https://github.com/Windscribe/Desktop-App"
+    base_url+="/releases/download"
+    local -a arches=("amd64" "arm64")
+    local arch deb_name deb_url deb_path
+    for arch in "${arches[@]}"; do
+        deb_name="windscribe_${target_ver}_${arch}.deb"
+        deb_url="${base_url}/v${target_ver}/${deb_name}"
+        deb_path="${tmp_dir}/${deb_name}"
+
+        echo "Downloading ${deb_name} to compute checksums..."
+        dist_manifest_entry "${deb_url}" "${deb_path}" "${deb_name}" \
+            >> "${staged_manifest}"
+    done
+
+    sort --output="${staged_manifest}" --unique "${staged_manifest}"
+
+    commit_staged_ebuild "${overlay_dir}" "windscribe-bin" \
+        "${staged_ebuild}" "${target_ebuild}" "${template_ebuild}" \
+        "${staged_manifest}"
+
+    echo "Updated Windscribe ebuild and Manifest to ${target_ver}."
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "${@}"
 fi
-
-TARGET_VER="${TARGET_VER#v}"
-
-if [[ -z "${TARGET_VER}" ]]; then
-    printf 'Error: Could not determine version. ' >&2
-    printf 'Pass an explicit tag or version (e.g. 2.25.8).\n' >&2
-    exit 1
-fi
-
-if [[ ! "${TARGET_VER}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
-    printf 'Error: Invalid version format: %s ' "${TARGET_VER}" >&2
-    printf '(expected N.N or vN.N; ' >&2
-    printf 'pass an explicit tag or version).\n' >&2
-    exit 1
-fi
-
-echo "Target version: ${TARGET_VER}"
-
-template_ebuild="$(find_template_ebuild "${OVERLAY_DIR}" \
-    "windscribe-bin")" || exit 1
-
-TARGET_EBUILD="${OVERLAY_DIR}/windscribe-bin-${TARGET_VER}.ebuild"
-if package_is_up_to_date "${REPO_ROOT}" "net-vpn/windscribe-bin" \
-    "windscribe-bin" "${TARGET_VER}" "Windscribe"; then
-    exit 0
-fi
-
-tmp_dir="$(mktemp --directory)"
-trap 'rm --force --recursive "${tmp_dir}"' EXIT
-
-staged_ebuild="${tmp_dir}/windscribe-bin-${TARGET_VER}.ebuild"
-staged_manifest="${tmp_dir}/Manifest"
-cp "${template_ebuild}" "${staged_ebuild}"
-: > "${staged_manifest}"
-
-base_url="https://github.com/Windscribe/Desktop-App/releases/download"
-ARCHES=("amd64" "arm64")
-for arch in "${ARCHES[@]}"; do
-    deb_name="windscribe_${TARGET_VER}_${arch}.deb"
-    deb_url="${base_url}/v${TARGET_VER}/${deb_name}"
-    deb_path="${tmp_dir}/${deb_name}"
-
-    echo "Downloading ${deb_name} to compute checksums..."
-    dist_manifest_entry "${deb_url}" "${deb_path}" "${deb_name}" \
-        >> "${staged_manifest}"
-done
-
-sort --output="${staged_manifest}" --unique "${staged_manifest}"
-
-commit_staged_ebuild "${OVERLAY_DIR}" "windscribe-bin" \
-    "${staged_ebuild}" "${TARGET_EBUILD}" "${template_ebuild}" \
-    "${staged_manifest}"
-
-echo "Updated Windscribe ebuild and Manifest to ${TARGET_VER}."
