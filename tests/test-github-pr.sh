@@ -1494,34 +1494,9 @@ EOF
         "extreme PR body includes truncation notice"
 }
 
-test_github_pr_source_guard() {
-    local sub_tmp="${TMP_DIR}/github-pr-source-tmp"
-    local caller_dir="${TMP_DIR}/github-pr-caller-cwd"
+test_github_pr_source_preserves_stubs() {
+    # Generic source-safety invariants are enforced by lint.sh.
     local guard_out
-
-    mkdir --parents "${sub_tmp}" "${caller_dir}"
-
-    guard_out="$(
-        TMPDIR="${sub_tmp}" bash -c '
-            cd "'"${caller_dir}"'"
-            SCRIPT_DIR="/caller/scripts"
-            REPO_ROOT="/caller/repo"
-            source "'"${SCRIPT_DIR}/github-pr.sh"'"
-            printf "e=%s|nullglob=%s|trap=%s|sd=%s|rr=%s|pwd=%s\n" \
-                "$([[ $- == *e* ]] && echo on || echo off)" \
-                "$(shopt -q nullglob && echo on || echo off)" \
-                "$(trap -p EXIT)" \
-                "${SCRIPT_DIR}" \
-                "${REPO_ROOT}" \
-                "${PWD}"
-        '
-    )"
-    local expected="e=off|nullglob=off|trap="
-    expected+="|sd=/caller/scripts|rr=/caller/repo|pwd=${caller_dir}"
-    assert_eq "${expected}" "${guard_out}" \
-        "sourcing github-pr.sh leaves options, trap, vars, and cwd intact"
-    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
-        "sourcing github-pr.sh creates no temporary files"
 
     guard_out="$(
         bash -c '
@@ -2085,7 +2060,7 @@ test_github_pr_permission_error_fail_fast
 test_github_pr_transient_errors_exhaust_retries
 test_github_pr_diff_failure_aborts
 test_github_pr_body_size_limits
-test_github_pr_source_guard
+test_github_pr_source_preserves_stubs
 test_github_pr_helpers_direct
 test_github_pr_body_render_helpers_direct
 test_github_pr_phase_helpers_direct

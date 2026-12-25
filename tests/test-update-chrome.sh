@@ -315,21 +315,8 @@ test_chrome_prunes_obsolete_ebuilds() {
     fi
 }
 
-test_chrome_source_guard_and_deb_filename() {
-    local guard_out
-
-    guard_out="$(
-        bash -c '
-            source "'"${SCRIPT_DIR}"'/update-chrome.sh"
-            printf "e=%s|nullglob=%s|trap=%s\n" \
-                "$([[ $- == *e* ]] && echo on || echo off)" \
-                "$(shopt -q nullglob && echo on || echo off)" \
-                "$(trap -p EXIT)"
-        '
-    )"
-    assert_eq "e=off|nullglob=off|trap=" "${guard_out}" \
-        "sourcing update-chrome.sh leaves shell options and EXIT trap untouched"
-
+test_chrome_deb_filename_and_version() {
+    # Generic source-safety invariants are enforced by lint.sh.
     # shellcheck source=.scripts/update-chrome.sh
     source "${SCRIPT_DIR}/update-chrome.sh"
 
@@ -736,7 +723,7 @@ test_chrome_env_widevine_url() {
         "empty WIDEVINE_URL falls back to DEFAULT_WV_URL for fetch"
 }
 
-test_chrome_source_guard_and_deb_filename
+test_chrome_deb_filename_and_version
 test_chrome_manifest_helpers
 test_chrome_stage_metadata_and_ebuild_units
 test_chrome_src_install_execution

@@ -672,34 +672,9 @@ test_check_chrome_upstream_git_show_retries() {
         "check-chrome-upstream.sh leaves no temp files on failure"
 }
 
-test_check_chrome_upstream_source_guard() {
-    local sub_tmp="${TMP_DIR}/check-chrome-source-tmp"
-    local caller_dir="${TMP_DIR}/check-chrome-caller-cwd"
+test_check_chrome_upstream_source_stubs_and_helpers() {
+    # Generic source-safety invariants are enforced by lint.sh.
     local guard_out
-
-    mkdir --parents "${sub_tmp}" "${caller_dir}"
-
-    guard_out="$(
-        TMPDIR="${sub_tmp}" bash -c '
-            cd "'"${caller_dir}"'"
-            SCRIPT_DIR="/caller/scripts"
-            REPO_ROOT="/caller/repo"
-            source "'"${SCRIPT_DIR}/check-chrome-upstream.sh"'"
-            printf "e=%s|nullglob=%s|trap=%s|sd=%s|rr=%s|pwd=%s\n" \
-                "$([[ $- == *e* ]] && echo on || echo off)" \
-                "$(shopt -q nullglob && echo on || echo off)" \
-                "$(trap -p EXIT)" \
-                "${SCRIPT_DIR}" \
-                "${REPO_ROOT}" \
-                "${PWD}"
-        '
-    )"
-    local expected="e=off|nullglob=off|trap="
-    expected+="|sd=/caller/scripts|rr=/caller/repo|pwd=${caller_dir}"
-    assert_eq "${expected}" "${guard_out}" \
-        "sourcing check-chrome-upstream.sh leaves state intact"
-    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
-        "sourcing check-chrome-upstream.sh creates no temporary files"
 
     guard_out="$(
         bash -c '
@@ -1018,6 +993,6 @@ test_check_chrome_upstream_widevine_errors_and_missing_manifest
 test_check_chrome_upstream_custom_pr_branch_normalization
 test_check_chrome_upstream_pr_branch_manifest_read_errors
 test_check_chrome_upstream_git_show_retries
-test_check_chrome_upstream_source_guard
+test_check_chrome_upstream_source_stubs_and_helpers
 test_check_chrome_upstream_helpers_direct
 echo "All check-chrome-upstream tests passed."
