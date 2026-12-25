@@ -196,25 +196,32 @@ pin_egit_commit() {
     fi
 }
 
+local_dist_manifest_entry() {
+    local file_path="${1}"
+    local dist_name="${2:-$(basename "${file_path}")}"
+    local size
+    local b2
+    local sha512
+
+    size="$(stat --format=%s "${file_path}")" || return
+    b2="$(b2sum "${file_path}" | awk '{print $1}')" || return
+    sha512="$(sha512sum "${file_path}" | awk '{print $1}')" || return
+
+    printf 'DIST %s %s BLAKE2B %s SHA512 %s\n' \
+        "${dist_name}" "${size}" "${b2}" "${sha512}"
+}
+
 dist_manifest_entry() {
     local url="${1}"
     local output_path="${2}"
     local dist_name="${3:-$(basename "${output_path}")}"
-    local size
-    local b2
-    local sha512
 
     net_curl \
         --location \
         --output "${output_path}" \
         "${url}" || return
 
-    size="$(stat --format=%s "${output_path}")" || return
-    b2="$(b2sum "${output_path}" | awk '{print $1}')" || return
-    sha512="$(sha512sum "${output_path}" | awk '{print $1}')" || return
-
-    printf 'DIST %s %s BLAKE2B %s SHA512 %s\n' \
-        "${dist_name}" "${size}" "${b2}" "${sha512}"
+    local_dist_manifest_entry "${output_path}" "${dist_name}"
 }
 
 widevine_manifest_entry() {

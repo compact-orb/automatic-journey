@@ -97,6 +97,28 @@ net_gh() {
         net_retry net_gh_once "${@}"
 }
 
+# Run a single go invocation bounded by NET_GO_TIMEOUT (0 disables timeout).
+net_go_once() {
+    local timeout_sec="${NET_GO_TIMEOUT:-300}"
+
+    if (( timeout_sec > 0 )) && command -v timeout >/dev/null 2>&1; then
+        timeout "${timeout_sec}" go "${@}"
+    else
+        go "${@}"
+    fi
+}
+
+net_go() {
+    local label="go"
+    if (( ${#} > 0 )) && [[ "${1}" != -* && "${1}" != *://* ]]; then
+        label+=" ${1}"
+    fi
+
+    NET_RETRY_ATTEMPTS="${NET_GO_RETRIES:-4}" \
+    NET_RETRY_LABEL="${label}" \
+        net_retry net_go_once "${@}"
+}
+
 net_git_ls_remote() {
     NET_RETRY_LABEL="git ls-remote" \
         net_retry net_git ls-remote "${@}"

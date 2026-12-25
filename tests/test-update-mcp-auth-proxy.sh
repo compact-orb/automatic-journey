@@ -42,6 +42,24 @@ if [[ "${GOTOOLCHAIN:-}" != "local" ]]; then
     printf 'expected GOTOOLCHAIN=local, got %q\n' "${GOTOOLCHAIN:-}" >&2
     exit 1
 fi
+count=0
+if [[ -n "${MOCK_GO_COUNT_FILE:-}" ]]; then
+    if [[ -f "${MOCK_GO_COUNT_FILE}" ]]; then
+        count="$(cat "${MOCK_GO_COUNT_FILE}")"
+    fi
+    count=$(( count + 1 ))
+    printf '%s\n' "${count}" > "${MOCK_GO_COUNT_FILE}"
+fi
+if [[ "${MOCK_GO_MODE:-}" == "hang" ]]; then
+    sleep 5
+    exit 0
+fi
+if [[ -n "${MOCK_GO_FAIL_BELOW:-}" ]] &&
+    (( count < MOCK_GO_FAIL_BELOW )); then
+    mkdir --parents "${GOMODCACHE}"
+    printf 'stale-%d\n' "${count}" > "${GOMODCACHE}/stale-attempt.tmp"
+    exit 1
+fi
 mkdir --parents "${GOMODCACHE}/cache/download"
 printf 'module mock\n' > "${GOMODCACHE}/cache/download/mock.mod"
 EOF
@@ -239,7 +257,240 @@ test_mcp_auth_proxy_pr_branch_and_local_skip() {
         "update-mcp-auth-proxy.sh skips version on open PR branch"
 }
 
+assert_mcp_auth_proxy_atomic_failure() {
+    local work="${1}"
+    local label="${2}"
+    local pkg_dir="${work}/repo/net-proxy/mcp-auth-proxy"
+    local rel_dir="${work}/release-assets"
+
+    if [[ ! -f "${pkg_dir}/mcp-auth-proxy-2.10.0.ebuild" || \
+        -e "${pkg_dir}/mcp-auth-proxy-2.11.5.ebuild" ]]; then
+        fail "${label}: mutated ebuilds on failure"
+    fi
+    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
+        fail "${label}: modified Manifest on failure"
+    fi
+    if [[ -e "${rel_dir}" ]]; then
+        fail "${label}: staged release assets on failure"
+    fi
+}
+
+test_mcp_auth_proxy_go_mod_download_retries_and_timeout() {
+    local work="${TMP_DIR}/map-go-retry"
+    local pkg_dir="${work}/repo/net-proxy/mcp-auth-proxy"
+    local rel_dir="${work}/release-assets"
+    local go_state="${work}/go-attempts"
+    local tar_list
+    local rc=0
+
+    setup_mcp_auth_proxy_work "${work}"
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    MOCK_GO_COUNT_FILE="${go_state}" \
+    MOCK_GO_FAIL_BELOW=2 \
+    NET_CURL_RETRIES=0 \
+    NET_GO_RETRIES=2 \
+    NET_GO_TIMEOUT=5 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+    RELEASE_ASSETS_DIR="${rel_dir}" \
+        "${work}/repo/.scripts/update-mcp-auth-proxy.sh" "v2.11.5" \
+        >/dev/null 2>&1 || rc="${?}"
+
+    assert_eq "0" "${rc}" \
+        "update-mcp-auth-proxy.sh recovers from transient go mod download"
+    assert_eq "2" "$(cat "${go_state}")" \
+        "update-mcp-auth-proxy.sh retried go mod download once"
+    if [[ ! -f "${pkg_dir}/mcp-auth-proxy-2.11.5.ebuild" ]]; then
+        fail "go mod retry recovery did not create new ebuild"
+    fi
+    tar_list="$(
+        tar --list --file="${rel_dir}/mcp-auth-proxy-2.11.5-deps.tar.xz"
+    )"
+    assert_contains "${tar_list}" "go-mod/cache/download/mock.mod" \
+        "deps tarball contains downloaded module after retry"
+    assert_not_contains "${tar_list}" "stale-attempt.tmp" \
+        "deps tarball excludes stale cache files from failed attempt"
+    python3 "${SCRIPT_DIR}/check-manifests.py" "${work}/repo" >/dev/null
+
+    work="${TMP_DIR}/map-go-fail"
+    pkg_dir="${work}/repo/net-proxy/mcp-auth-proxy"
+    rel_dir="${work}/release-assets"
+    go_state="${work}/go-attempts"
+    setup_mcp_auth_proxy_work "${work}"
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+    rc=0
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    MOCK_GO_COUNT_FILE="${go_state}" \
+    MOCK_GO_FAIL_BELOW=5 \
+    NET_CURL_RETRIES=0 \
+    NET_GO_RETRIES=2 \
+    NET_GO_TIMEOUT=5 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+    RELEASE_ASSETS_DIR="${rel_dir}" \
+        "${work}/repo/.scripts/update-mcp-auth-proxy.sh" "v2.11.5" \
+        >/dev/null 2>&1 || rc="${?}"
+
+    assert_eq "1" "${rc}" \
+        "update-mcp-auth-proxy.sh fails on persistent go mod download error"
+    assert_eq "2" "$(cat "${go_state}")" \
+        "update-mcp-auth-proxy.sh stops after NET_GO_RETRIES attempts"
+    assert_mcp_auth_proxy_atomic_failure "${work}" \
+        "persistent go mod download failure"
+
+    work="${TMP_DIR}/map-go-timeout"
+    pkg_dir="${work}/repo/net-proxy/mcp-auth-proxy"
+    rel_dir="${work}/release-assets"
+    go_state="${work}/go-attempts"
+    setup_mcp_auth_proxy_work "${work}"
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+    rc=0
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    MOCK_GO_COUNT_FILE="${go_state}" \
+    MOCK_GO_MODE="hang" \
+    NET_CURL_RETRIES=0 \
+    NET_GO_RETRIES=1 \
+    NET_GO_TIMEOUT=1 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+    RELEASE_ASSETS_DIR="${rel_dir}" \
+        "${work}/repo/.scripts/update-mcp-auth-proxy.sh" "v2.11.5" \
+        >/dev/null 2>&1 || rc="${?}"
+
+    assert_eq "124" "${rc}" \
+        "update-mcp-auth-proxy.sh enforces NET_GO_TIMEOUT"
+    assert_eq "1" "$(cat "${go_state}")" \
+        "timeout test ran single go mod download attempt"
+    assert_mcp_auth_proxy_atomic_failure "${work}" \
+        "go mod download timeout failure"
+}
+
+test_mcp_auth_proxy_error_guards() {
+    local work pkg_dir rel_dir no_go_bin tool out rc
+
+    work="${TMP_DIR}/map-no-go"
+    pkg_dir="${work}/repo/net-proxy/mcp-auth-proxy"
+    rel_dir="${work}/release-assets"
+    no_go_bin="${work}/no-go-bin"
+    setup_mcp_auth_proxy_work "${work}"
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+    mkdir --parents "${no_go_bin}"
+    for tool in bash dirname env; do
+        ln --symbolic "$(command -v "${tool}")" "${no_go_bin}/${tool}"
+    done
+    ln --symbolic "$(python3 -c 'import sys; print(sys.executable)')" \
+        "${no_go_bin}/python3"
+    rc=0
+    out="$(
+        PATH="${no_go_bin}" \
+        RELEASE_ASSETS_DIR="${rel_dir}" \
+            "${work}/repo/.scripts/update-mcp-auth-proxy.sh" "v2.11.5" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "missing go binary exits 1"
+    assert_contains "${out}" \
+        "Error: go toolchain is required to build deps tarball." \
+        "missing go binary logs clear error"
+    assert_mcp_auth_proxy_atomic_failure "${work}" "missing go binary"
+
+    work="${TMP_DIR}/map-missing-gomod"
+    pkg_dir="${work}/repo/net-proxy/mcp-auth-proxy"
+    rel_dir="${work}/release-assets"
+    setup_mcp_auth_proxy_work "${work}"
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+    rm --force "${work}/src-stage/mcp-auth-proxy-2.11.5/go.mod"
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/v2.11.5.tar.gz" --gzip \
+        "mcp-auth-proxy-2.11.5"
+    rc=0
+    out="$(
+        CURL_FIXTURES_DIR="${work}/fixtures" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+        RELEASE_ASSETS_DIR="${rel_dir}" \
+            "${work}/repo/.scripts/update-mcp-auth-proxy.sh" "v2.11.5" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "missing go.mod exits 1"
+    assert_contains "${out}" "Error: Missing go.mod in" \
+        "missing go.mod logs clear error"
+    assert_mcp_auth_proxy_atomic_failure "${work}" "missing go.mod"
+
+    work="${TMP_DIR}/map-missing-go-dir"
+    pkg_dir="${work}/repo/net-proxy/mcp-auth-proxy"
+    rel_dir="${work}/release-assets"
+    setup_mcp_auth_proxy_work "${work}"
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+    printf 'module example.com/mcp-auth-proxy\n' \
+        > "${work}/src-stage/mcp-auth-proxy-2.11.5/go.mod"
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/v2.11.5.tar.gz" --gzip \
+        "mcp-auth-proxy-2.11.5"
+    rc=0
+    out="$(
+        CURL_FIXTURES_DIR="${work}/fixtures" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+        RELEASE_ASSETS_DIR="${rel_dir}" \
+            "${work}/repo/.scripts/update-mcp-auth-proxy.sh" "v2.11.5" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "missing go directive exits 1"
+    assert_contains "${out}" \
+        "Error: Invalid or missing go directive in go.mod:" \
+        "missing go directive logs clear error"
+    assert_mcp_auth_proxy_atomic_failure "${work}" "missing go directive"
+
+    work="${TMP_DIR}/map-invalid-go-dir"
+    pkg_dir="${work}/repo/net-proxy/mcp-auth-proxy"
+    rel_dir="${work}/release-assets"
+    setup_mcp_auth_proxy_work "${work}"
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+    printf 'module example.com/mcp-auth-proxy\n\ngo invalid\n' \
+        > "${work}/src-stage/mcp-auth-proxy-2.11.5/go.mod"
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/v2.11.5.tar.gz" --gzip \
+        "mcp-auth-proxy-2.11.5"
+    rc=0
+    out="$(
+        CURL_FIXTURES_DIR="${work}/fixtures" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+        RELEASE_ASSETS_DIR="${rel_dir}" \
+            "${work}/repo/.scripts/update-mcp-auth-proxy.sh" "v2.11.5" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "invalid go directive exits 1"
+    assert_contains "${out}" \
+        "Error: Invalid or missing go directive in go.mod:" \
+        "invalid go directive logs clear error"
+    assert_mcp_auth_proxy_atomic_failure "${work}" "invalid go directive"
+
+    work="${TMP_DIR}/map-missing-bdepend"
+    pkg_dir="${work}/repo/net-proxy/mcp-auth-proxy"
+    rel_dir="${work}/release-assets"
+    setup_mcp_auth_proxy_work "${work}"
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+    printf 'EAPI=8\ninherit go-module\n' \
+        > "${pkg_dir}/mcp-auth-proxy-2.10.0.ebuild"
+    rc=0
+    out="$(
+        CURL_FIXTURES_DIR="${work}/fixtures" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+        RELEASE_ASSETS_DIR="${rel_dir}" \
+            "${work}/repo/.scripts/update-mcp-auth-proxy.sh" "v2.11.5" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "missing BDEPEND exits 1"
+    assert_contains "${out}" \
+        "Error: Failed to update BDEPEND in mcp-auth-proxy-2.11.5.ebuild." \
+        "missing BDEPEND logs clear error"
+    assert_mcp_auth_proxy_atomic_failure "${work}" "missing BDEPEND"
+}
+
 test_mcp_auth_proxy_happy_path_and_failures_atomic
 test_mcp_auth_proxy_unset_release_assets_dir
 test_mcp_auth_proxy_pr_branch_and_local_skip
+test_mcp_auth_proxy_go_mod_download_retries_and_timeout
+test_mcp_auth_proxy_error_guards
 echo "All update-mcp-auth-proxy tests passed."
