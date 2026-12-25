@@ -728,7 +728,163 @@ test_git_crates_unit_tests() {
         python3 -m unittest "${TESTS_DIR}/test_git_crates.py"
 }
 
+test_update_rust_min_ver_direct() {
+    local work="${TMP_DIR}/vw-direct-rust-ver"
+    local src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    local tarball="${work}/vaultwarden-2.0.0.tar.gz"
+    local ebuild="${work}/vaultwarden-2.0.0.ebuild"
+    local out rc=0
+
+    mkdir --parents "${src_stage}"
+    printf '[workspace.package]\nrust-version = "1.99.0"\n' \
+        > "${src_stage}/Cargo.toml"
+    tar --create --directory="${work}/src-stage" \
+        --file="${tarball}" --gzip "vaultwarden-2.0.0"
+    printf 'EAPI=8\nRUST_MIN_VER="1.90.0"\n' > "${ebuild}"
+
+    out="$(
+        # shellcheck source=.scripts/update-vaultwarden.sh
+        source "${SCRIPT_DIR}/update-vaultwarden.sh"
+        update_rust_min_ver "${tarball}" "2.0.0" "${ebuild}"
+    )"
+    assert_contains "${out}" 'Setting RUST_MIN_VER="1.99.0"' \
+        "update_rust_min_ver logs updated RUST_MIN_VER directly"
+    assert_contains "$(cat "${ebuild}")" 'RUST_MIN_VER="1.99.0"' \
+        "update_rust_min_ver rewrites RUST_MIN_VER in staged ebuild"
+
+    printf '[workspace.package]\nrust-version = "1.98"\n' \
+        > "${src_stage}/Cargo.toml"
+    tar --create --directory="${work}/src-stage" \
+        --file="${tarball}" --gzip "vaultwarden-2.0.0"
+    (
+        # shellcheck source=.scripts/update-vaultwarden.sh
+        source "${SCRIPT_DIR}/update-vaultwarden.sh"
+        update_rust_min_ver "${tarball}" "2.0.0" "${ebuild}" >/dev/null
+    )
+    assert_contains "$(cat "${ebuild}")" 'RUST_MIN_VER="1.98.0"' \
+        "update_rust_min_ver normalizes two-part rust-version"
+
+    printf 'EAPI=8\n' > "${ebuild}"
+    rc=0
+    out="$(
+        # shellcheck source=.scripts/update-vaultwarden.sh
+        source "${SCRIPT_DIR}/update-vaultwarden.sh"
+        update_rust_min_ver "${tarball}" "2.0.0" "${ebuild}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "update_rust_min_ver fails when RUST_MIN_VER is absent"
+    assert_contains "${out}" \
+        "Error: Failed to update RUST_MIN_VER in vaultwarden-2.0.0.ebuild." \
+        "update_rust_min_ver reports missing RUST_MIN_VER line"
+
+    printf 'not a gzip archive\n' > "${tarball}"
+    rc=0
+    out="$(
+        # shellcheck source=.scripts/update-vaultwarden.sh
+        source "${SCRIPT_DIR}/update-vaultwarden.sh"
+        update_rust_min_ver "${tarball}" "2.0.0" "${ebuild}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "update_rust_min_ver fails on corrupt tarball"
+    assert_contains "${out}" \
+        "Error: Failed to extract rust-version from vaultwarden-2.0.0.tar.gz." \
+        "update_rust_min_ver reports extraction failure"
+}
+
+test_collect_git_crate_manifest_entries_direct() {
+    local work="${TMP_DIR}/vw-direct-git-crates"
+    local src_stage="${work}/src-stage/vaultwarden-2.0.0"
+    local tarball="${work}/vaultwarden-2.0.0.tar.gz"
+    local ebuild="${work}/vaultwarden-2.0.0.ebuild"
+    local out_manifest="${work}/git-crates.Manifest"
+    local new_a="1111111111111111111111111111111111111111"
+    local new_b="2222222222222222222222222222222222222222"
+    local gh="https://github.com"
+    local out entries rc=0
+
+    mkdir --parents "${src_stage}"
+    write_vaultwarden_git_crates_template "${ebuild}"
+    cat > "${src_stage}/Cargo.lock" << EOF
+[[package]]
+name = "mimalloc"
+version = "0.1.48"
+source = "git+${gh}/microsoft/mimalloc#${new_a}"
+
+[[package]]
+name = "mimalloc-sys"
+version = "0.1.48"
+source = "git+${gh}/microsoft/mimalloc#${new_a}"
+
+[[package]]
+name = "openidconnect"
+version = "4.0.0"
+source = "git+${gh}/ramosbugs/openidconnect-rs#${new_b}"
+EOF
+    tar --create --directory="${work}/src-stage" \
+        --file="${tarball}" --gzip "vaultwarden-2.0.0"
+
+    out="$(
+        # shellcheck source=.scripts/update-vaultwarden.sh
+        source "${SCRIPT_DIR}/update-vaultwarden.sh"
+        dist_manifest_entry() {
+            local _url="${1}"
+            local dest="${2}"
+            local dist="${3}"
+            printf 'payload-%s\n' "${dist}" > "${dest}"
+            printf 'DIST %s 10 BLAKE2B aa SHA512 bb\n' "${dist}"
+        }
+        collect_git_crate_manifest_entries "${tarball}" "2.0.0" \
+            "${ebuild}" "${work}" "${out_manifest}"
+    )"
+    assert_contains "${out}" \
+        "Downloading mimalloc-${new_a}.gh.tar.gz to compute checksums..." \
+        "collect_git_crate_manifest_entries logs mimalloc download"
+    entries="$(cat "${out_manifest}")"
+    assert_eq "2" \
+        "$(wc --lines < "${out_manifest}" | tr --delete ' ')" \
+        "collect_git_crate_manifest_entries deduplicates shared repo archive"
+    assert_contains "${entries}" "DIST mimalloc-${new_a}.gh.tar.gz " \
+        "collect_git_crate_manifest_entries records mimalloc entry"
+    assert_contains "${entries}" "DIST openidconnect-rs-${new_b}.gh.tar.gz " \
+        "collect_git_crate_manifest_entries records openidconnect entry"
+    if [[ -e "${work}/mimalloc-${new_a}.gh.tar.gz" ]]; then
+        fail "collect_git_crate_manifest_entries left downloaded archive"
+    fi
+
+    rc=0
+    (
+        # shellcheck source=.scripts/update-vaultwarden.sh
+        source "${SCRIPT_DIR}/update-vaultwarden.sh"
+        dist_manifest_entry() {
+            printf 'partial' > "${2}"
+            return 1
+        }
+        collect_git_crate_manifest_entries "${tarball}" "2.0.0" \
+            "${ebuild}" "${work}" "${out_manifest}" >/dev/null 2>&1
+    ) || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "collect_git_crate_manifest_entries propagates download failure"
+    if [[ -e "${work}/mimalloc-${new_a}.gh.tar.gz" ]]; then
+        fail "collect_git_crate_manifest_entries left archive on failure"
+    fi
+
+    printf '[[package]]\nname = "vaultwarden"\nversion = "2.0.0"\n' \
+        > "${src_stage}/Cargo.lock"
+    tar --create --directory="${work}/src-stage" \
+        --file="${tarball}" --gzip "vaultwarden-2.0.0"
+    (
+        # shellcheck source=.scripts/update-vaultwarden.sh
+        source "${SCRIPT_DIR}/update-vaultwarden.sh"
+        collect_git_crate_manifest_entries "${tarball}" "2.0.0" \
+            "${ebuild}" "${work}" "${out_manifest}" >/dev/null
+    )
+    if [[ -s "${out_manifest}" ]]; then
+        fail "collect_git_crate_manifest_entries should be empty without crates"
+    fi
+}
+
 test_git_crates_unit_tests
+test_update_rust_min_ver_direct
+test_collect_git_crate_manifest_entries_direct
 test_vaultwarden_happy_path_and_intersection
 test_vaultwarden_download_failure_atomic
 test_vaultwarden_pr_branch_and_local_skip

@@ -73,6 +73,45 @@ test_resolve_tag_commit() {
     fi
 }
 
+test_rewrite_ebuild_var() {
+    local sample="${TMP_DIR}/rewrite-sample.ebuild"
+    local rc=0
+
+    cat > "${sample}" << 'EOF'
+EAPI=8
+BDEPEND=">=dev-lang/go-1.25.0"
+RUST_MIN_VER="1.90.0"
+EOF
+
+    rewrite_ebuild_var "${sample}" \
+        '^BDEPEND=">=dev-lang/go-[^"]*"' \
+        'BDEPEND=">=dev-lang/go-1.26.2"'
+    assert_contains "$(cat "${sample}")" 'BDEPEND=">=dev-lang/go-1.26.2"' \
+        "rewrite_ebuild_var rewrites slash-bearing variable in place"
+    assert_contains "$(cat "${sample}")" 'RUST_MIN_VER="1.90.0"' \
+        "rewrite_ebuild_var preserves unrelated lines"
+
+    rewrite_ebuild_var "${sample}" \
+        '^RUST_MIN_VER=".*"' \
+        'RUST_MIN_VER="1.99.0"' \
+        'RUST_MIN_VER="1.99.0"'
+    assert_contains "$(cat "${sample}")" 'RUST_MIN_VER="1.99.0"' \
+        "rewrite_ebuild_var supports explicit expected verification string"
+
+    rc=0
+    rewrite_ebuild_var "${sample}" \
+        '^MISSING_VAR=".*"' \
+        'MISSING_VAR="1.0"' >/dev/null 2>&1 || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "rewrite_ebuild_var returns 1 when pattern does not match"
+
+    rc=0
+    rewrite_ebuild_var "${TMP_DIR}/nonexistent.ebuild" \
+        '^EAPI=.*' 'EAPI=8' >/dev/null 2>&1 || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "rewrite_ebuild_var returns 1 when target file is missing"
+}
+
 test_pin_egit_commit() {
     local sha="2222222222222222222222222222222222222222"
     local good_ebuild="${TMP_DIR}/good.ebuild"
@@ -1023,6 +1062,7 @@ test_find_template_ebuild
 test_package_is_up_to_date
 test_commit_staged_ebuild
 test_resolve_tag_commit
+test_rewrite_ebuild_var
 test_pin_egit_commit
 test_local_dist_manifest_entry
 test_dist_manifest_entry

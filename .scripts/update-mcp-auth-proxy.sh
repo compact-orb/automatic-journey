@@ -72,71 +72,16 @@ build_deps_tarball() {
         go-mod
 }
 
-main() {
-    set -euo pipefail
-    shopt -s nullglob
+update_go_bdepend() {
+    local src_dir="${1}"
+    local staged_ebuild="${2}"
+    local go_ver
 
-    local repo_root="${_UPDATE_MCP_AUTH_PROXY_REPO_ROOT}"
-    local pn="mcp-auth-proxy"
-    local overlay_dir="${repo_root}/net-proxy/${pn}"
-    local upstream_repo="https://github.com/sigbit/mcp-auth-proxy"
-
-    parse_updater_args usage "${@}"
-
-    local target_tag="${UPDATER_ARGS[0]:-}"
-    if [[ -z "${target_tag}" ]]; then
-        echo "Checking upstream for latest mcp-auth-proxy tag..."
-        target_tag="$(latest_git_tag "${upstream_repo}" '^v[0-9]+(\.[0-9]+)+$')"
-    fi
-
-    local target_ver="${target_tag#v}"
-    validate_updater_version "${target_ver}" "v2.11.5" || return 1
-
-    echo "Target tag: v${target_ver} (version ${target_ver})"
-
-    local template_ebuild
-    template_ebuild="$(find_template_ebuild "${overlay_dir}" "${pn}")" ||
-        return 1
-
-    local target_ebuild="${overlay_dir}/${pn}-${target_ver}.ebuild"
-    if package_is_up_to_date "${repo_root}" "net-proxy/${pn}" \
-        "${pn}" "${target_ver}" "${pn}"; then
-        return 0
-    fi
-
-    if ! command -v go >/dev/null 2>&1; then
-        echo "Error: go toolchain is required to build deps tarball." >&2
-        return 1
-    fi
-
-    create_updater_tmp_dir
-    local tmp_dir="${UPDATER_TMP_DIR}"
-
-    local staged_ebuild="${tmp_dir}/${pn}-${target_ver}.ebuild"
-    local staged_manifest="${tmp_dir}/Manifest"
-    cp "${template_ebuild}" "${staged_ebuild}"
-
-    local src_dist="${pn}-${target_ver}.tar.gz"
-    local src_url="${upstream_repo}/archive/refs/tags/v${target_ver}.tar.gz"
-    local src_path="${tmp_dir}/${src_dist}"
-
-    local deps_dist="${pn}-${target_ver}-deps.tar.xz"
-    local deps_path="${tmp_dir}/${deps_dist}"
-
-    echo "Downloading ${src_dist} to compute checksums..."
-    local src_entry
-    src_entry="$(dist_manifest_entry "${src_url}" "${src_path}" "${src_dist}")"
-
-    local unpack_dir="${tmp_dir}/src"
-    mkdir --parents "${unpack_dir}"
-    tar --extract --file="${src_path}" --gzip --directory="${unpack_dir}"
-    local src_dir="${unpack_dir}/${pn}-${target_ver}"
     if [[ ! -f "${src_dir}/go.mod" ]]; then
         printf 'Error: Missing go.mod in %s.\n' "${src_dir}" >&2
         return 1
     fi
 
-    local go_ver
     if ! go_ver="$(extract_go_min_ver "${src_dir}/go.mod")"; then
         echo "Error: Failed to parse go version from go.mod." >&2
         return 1
@@ -148,17 +93,90 @@ main() {
     fi
 
     echo "Setting BDEPEND=\">=dev-lang/go-${go_ver}\""
-    local bdep_re='^BDEPEND=">=dev-lang/go-[^"]*"'
-    local bdep_val="BDEPEND=\">=dev-lang/go-${go_ver}\""
-    sed \
-        --expression="s|${bdep_re}|${bdep_val}|" \
-        --in-place "${staged_ebuild}"
-    if ! grep --fixed-strings --quiet "BDEPEND=\">=dev-lang/go-${go_ver}\"" \
-        "${staged_ebuild}"; then
+    if ! rewrite_ebuild_var "${staged_ebuild}" \
+        '^BDEPEND=">=dev-lang/go-[^"]*"' \
+        "BDEPEND=\">=dev-lang/go-${go_ver}\""; then
         printf 'Error: Failed to update BDEPEND in %s.\n' \
             "$(basename "${staged_ebuild}")" >&2
         return 1
     fi
+}
+
+stage_release_assets() {
+    local pn="${1}"
+    local target_ver="${2}"
+    local deps_path="${3}"
+    local deps_dist="${4}"
+    local release_dir="${5:-${RELEASE_ASSETS_DIR:-}}"
+
+    if [[ -n "${release_dir}" ]]; then
+        mkdir --parents "${release_dir}"
+        cp "${deps_path}" "${release_dir}/${deps_dist}"
+        printf 'tag=deps/%s-%s\nasset=%s\n' \
+            "${pn}" "${target_ver}" "${deps_dist}" \
+            > "${release_dir}/release.env"
+        echo "Staged release asset ${deps_dist} in ${release_dir}."
+    else
+        printf 'Note: RELEASE_ASSETS_DIR unset; %s was not saved.\n' \
+            "${deps_dist}"
+        printf 'Set RELEASE_ASSETS_DIR to stage it for tag deps/%s-%s.\n' \
+            "${pn}" "${target_ver}"
+    fi
+}
+
+main() {
+    set -euo pipefail
+    shopt -s nullglob
+
+    local repo_root="${_UPDATE_MCP_AUTH_PROXY_REPO_ROOT}"
+    local pn="mcp-auth-proxy"
+    local overlay_dir="${repo_root}/net-proxy/${pn}"
+    local upstream_repo="https://github.com/sigbit/mcp-auth-proxy"
+
+    parse_updater_args usage "${@}"
+    local target_tag="${UPDATER_ARGS[0]:-}"
+    if [[ -z "${target_tag}" ]]; then
+        echo "Checking upstream for latest mcp-auth-proxy tag..."
+        target_tag="$(latest_git_tag "${upstream_repo}" '^v[0-9]+(\.[0-9]+)+$')"
+    fi
+
+    local target_ver="${target_tag#v}"
+    validate_updater_version "${target_ver}" "v2.11.5" || return 1
+    echo "Target tag: v${target_ver} (version ${target_ver})"
+
+    local template_ebuild
+    template_ebuild="$(find_template_ebuild "${overlay_dir}" "${pn}")" ||
+        return 1
+    local target_ebuild="${overlay_dir}/${pn}-${target_ver}.ebuild"
+    if package_is_up_to_date "${repo_root}" "net-proxy/${pn}" \
+        "${pn}" "${target_ver}" "${pn}"; then
+        return 0
+    fi
+    if ! command -v go >/dev/null 2>&1; then
+        echo "Error: go toolchain is required to build deps tarball." >&2
+        return 1
+    fi
+
+    create_updater_tmp_dir
+    local tmp_dir="${UPDATER_TMP_DIR}"
+    local staged_ebuild="${tmp_dir}/${pn}-${target_ver}.ebuild"
+    local staged_manifest="${tmp_dir}/Manifest"
+    local src_dist="${pn}-${target_ver}.tar.gz"
+    local src_url="${upstream_repo}/archive/refs/tags/v${target_ver}.tar.gz"
+    local src_path="${tmp_dir}/${src_dist}"
+    local deps_dist="${pn}-${target_ver}-deps.tar.xz"
+    local deps_path="${tmp_dir}/${deps_dist}"
+    cp "${template_ebuild}" "${staged_ebuild}"
+
+    echo "Downloading ${src_dist} to compute checksums..."
+    local src_entry
+    src_entry="$(dist_manifest_entry "${src_url}" "${src_path}" "${src_dist}")"
+
+    local unpack_dir="${tmp_dir}/src"
+    mkdir --parents "${unpack_dir}"
+    tar --extract --file="${src_path}" --gzip --directory="${unpack_dir}"
+    local src_dir="${unpack_dir}/${pn}-${target_ver}"
+    update_go_bdepend "${src_dir}" "${staged_ebuild}"
 
     echo "Downloading Go modules and creating ${deps_dist}..."
     local cache_root="${tmp_dir}/cache"
@@ -169,21 +187,7 @@ main() {
 
     printf '%s\n%s\n' "${src_entry}" "${deps_entry}" |
         LC_ALL=C sort > "${staged_manifest}"
-
-    if [[ -n "${RELEASE_ASSETS_DIR:-}" ]]; then
-        mkdir --parents "${RELEASE_ASSETS_DIR}"
-        cp "${deps_path}" "${RELEASE_ASSETS_DIR}/${deps_dist}"
-        printf 'tag=deps/%s-%s\nasset=%s\n' \
-            "${pn}" "${target_ver}" "${deps_dist}" \
-            > "${RELEASE_ASSETS_DIR}/release.env"
-        echo "Staged release asset ${deps_dist} in ${RELEASE_ASSETS_DIR}."
-    else
-        printf 'Note: RELEASE_ASSETS_DIR unset; %s was not saved.\n' \
-            "${deps_dist}"
-        printf 'Set RELEASE_ASSETS_DIR to stage it for tag deps/%s-%s.\n' \
-            "${pn}" "${target_ver}"
-    fi
-
+    stage_release_assets "${pn}" "${target_ver}" "${deps_path}" "${deps_dist}"
     commit_staged_ebuild "${overlay_dir}" "${pn}" \
         "${staged_ebuild}" "${target_ebuild}" "${template_ebuild}" \
         "${staged_manifest}"

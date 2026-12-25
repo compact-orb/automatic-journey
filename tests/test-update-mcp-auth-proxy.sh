@@ -488,6 +488,114 @@ test_mcp_auth_proxy_error_guards() {
     assert_mcp_auth_proxy_atomic_failure "${work}" "missing BDEPEND"
 }
 
+test_update_go_bdepend_direct() {
+    local work="${TMP_DIR}/map-direct-bdep"
+    local src_dir="${work}/src"
+    local ebuild="${work}/mcp-auth-proxy-2.11.5.ebuild"
+    local out rc=0
+
+    mkdir --parents "${src_dir}"
+    printf 'module example.com/mcp-auth-proxy\n\ngo 1.26.2\n' \
+        > "${src_dir}/go.mod"
+    printf 'EAPI=8\ninherit go-module\nBDEPEND=">=dev-lang/go-1.25.0"\n' \
+        > "${ebuild}"
+
+    out="$(
+        # shellcheck source=.scripts/update-mcp-auth-proxy.sh
+        source "${SCRIPT_DIR}/update-mcp-auth-proxy.sh"
+        update_go_bdepend "${src_dir}" "${ebuild}"
+    )"
+    assert_contains "${out}" 'Setting BDEPEND=">=dev-lang/go-1.26.2"' \
+        "update_go_bdepend logs updated BDEPEND directly"
+    assert_contains "$(cat "${ebuild}")" 'BDEPEND=">=dev-lang/go-1.26.2"' \
+        "update_go_bdepend rewrites BDEPEND in staged ebuild"
+
+    printf 'EAPI=8\ninherit go-module\n' > "${ebuild}"
+    rc=0
+    out="$(
+        # shellcheck source=.scripts/update-mcp-auth-proxy.sh
+        source "${SCRIPT_DIR}/update-mcp-auth-proxy.sh"
+        update_go_bdepend "${src_dir}" "${ebuild}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "update_go_bdepend fails when BDEPEND is absent"
+    assert_contains "${out}" \
+        "Error: Failed to update BDEPEND in mcp-auth-proxy-2.11.5.ebuild." \
+        "update_go_bdepend reports missing BDEPEND line"
+
+    printf 'module example.com/mcp-auth-proxy\n\ngo badver\n' \
+        > "${src_dir}/go.mod"
+    rc=0
+    out="$(
+        # shellcheck source=.scripts/update-mcp-auth-proxy.sh
+        source "${SCRIPT_DIR}/update-mcp-auth-proxy.sh"
+        update_go_bdepend "${src_dir}" "${ebuild}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "update_go_bdepend fails on invalid go directive"
+    assert_contains "${out}" \
+        "Error: Invalid or missing go directive in go.mod:" \
+        "update_go_bdepend reports invalid go directive"
+
+    rm --force "${src_dir}/go.mod"
+    rc=0
+    out="$(
+        # shellcheck source=.scripts/update-mcp-auth-proxy.sh
+        source "${SCRIPT_DIR}/update-mcp-auth-proxy.sh"
+        update_go_bdepend "${src_dir}" "${ebuild}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "update_go_bdepend fails when go.mod is missing"
+    assert_contains "${out}" "Error: Missing go.mod in ${src_dir}." \
+        "update_go_bdepend reports missing go.mod path"
+}
+
+test_stage_release_assets_direct() {
+    local work="${TMP_DIR}/map-direct-assets"
+    local deps_dist="mcp-auth-proxy-2.11.5-deps.tar.xz"
+    local deps_path="${work}/${deps_dist}"
+    local rel_dir="${work}/release"
+    local out
+
+    mkdir --parents "${work}"
+    printf 'mock-deps-tarball\n' > "${deps_path}"
+
+    out="$(
+        # shellcheck source=.scripts/update-mcp-auth-proxy.sh
+        source "${SCRIPT_DIR}/update-mcp-auth-proxy.sh"
+        RELEASE_ASSETS_DIR="${rel_dir}" \
+            stage_release_assets "mcp-auth-proxy" "2.11.5" \
+                "${deps_path}" "${deps_dist}"
+    )"
+    assert_contains "${out}" \
+        "Staged release asset ${deps_dist} in ${rel_dir}." \
+        "stage_release_assets logs staged asset location"
+    if ! cmp --quiet "${deps_path}" "${rel_dir}/${deps_dist}"; then
+        fail "stage_release_assets did not copy deps tarball intact"
+    fi
+    local expected_env
+    expected_env="$(
+        printf 'tag=deps/mcp-auth-proxy-2.11.5\nasset=%s\n' "${deps_dist}"
+    )"
+    assert_eq "${expected_env}" "$(cat "${rel_dir}/release.env")" \
+        "stage_release_assets writes expected release.env"
+
+    out="$(
+        # shellcheck source=.scripts/update-mcp-auth-proxy.sh
+        source "${SCRIPT_DIR}/update-mcp-auth-proxy.sh"
+        env -u RELEASE_ASSETS_DIR bash -c '
+            source "${1}/update-mcp-auth-proxy.sh"
+            stage_release_assets "mcp-auth-proxy" "2.11.5" "${2}" "${3}"
+        ' _ "${SCRIPT_DIR}" "${deps_path}" "${deps_dist}"
+    )"
+    assert_contains "${out}" \
+        "Note: RELEASE_ASSETS_DIR unset; ${deps_dist} was not saved." \
+        "stage_release_assets logs unset note"
+    local expected_hint="Set RELEASE_ASSETS_DIR to stage it for"
+    expected_hint+=" tag deps/mcp-auth-proxy-2.11.5."
+    assert_contains "${out}" "${expected_hint}" \
+        "stage_release_assets logs unset tag hint"
+}
+
+test_update_go_bdepend_direct
+test_stage_release_assets_direct
 test_mcp_auth_proxy_happy_path_and_failures_atomic
 test_mcp_auth_proxy_unset_release_assets_dir
 test_mcp_auth_proxy_pr_branch_and_local_skip
