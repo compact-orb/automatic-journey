@@ -43,6 +43,7 @@ _capture_pr_body() {
 }
 
 sub="${1:-}_${2:-}"
+sub_key="${sub//[^A-Za-z0-9._-]/_}"
 if [[ -n "${GH_LOG:-}" ]]; then
     printf '%s\n' "${*}" >> "${GH_LOG}"
 fi
@@ -52,7 +53,7 @@ sub_count=0
 if [[ -n "${MOCK_GH_STATE_DIR:-}" ]]; then
     mkdir --parents "${MOCK_GH_STATE_DIR}"
     all_count="$(_bump_count "${MOCK_GH_STATE_DIR}/all")"
-    sub_count="$(_bump_count "${MOCK_GH_STATE_DIR}/${sub}")"
+    sub_count="$(_bump_count "${MOCK_GH_STATE_DIR}/${sub_key}")"
 fi
 if [[ -n "${MOCK_GH_COUNT_FILE:-}" ]]; then
     all_count="$(_bump_count "${MOCK_GH_COUNT_FILE}")"
@@ -188,12 +189,105 @@ if [[ "${sub}" == "pr_edit" ]]; then
     exit 0
 fi
 
+if [[ "${sub}" == "release_create" ]]; then
+    if [[ "${MOCK_GH_RELEASE_CREATE_FAIL:-0}" == "1" ]] || (
+        [[ "${MOCK_GH_RELEASE_CREATE_FAIL_ONCE:-0}" == "1" ]] &&
+        (( sub_count == 1 ))
+    ); then
+        if [[ -n "${MOCK_GH_STATE_DIR:-}" ]]; then
+            : > "${MOCK_GH_STATE_DIR}/created"
+        fi
+        err_msg="${MOCK_GH_RELEASE_CREATE_ERR:-gh: release create timeout}"
+        printf '%s\n' "${err_msg}" >&2
+        exit "${MOCK_GH_RELEASE_CREATE_RC:-1}"
+    fi
+    if [[ -n "${MOCK_GH_STATE_DIR:-}" ]]; then
+        : > "${MOCK_GH_STATE_DIR}/created"
+    fi
+    exit 0
+fi
+
+if [[ "${sub}" == "release_upload" ]]; then
+    if [[ "${MOCK_GH_RELEASE_UPLOAD_FAIL:-0}" == "1" ]] || (
+        [[ "${MOCK_GH_RELEASE_UPLOAD_FAIL_ONCE:-0}" == "1" ]] &&
+        (( sub_count == 1 ))
+    ); then
+        if [[ -n "${MOCK_GH_STATE_DIR:-}" ]]; then
+            : > "${MOCK_GH_STATE_DIR}/uploaded"
+        fi
+        err_msg="${MOCK_GH_RELEASE_UPLOAD_ERR:-gh: upload timeout}"
+        printf '%s\n' "${err_msg}" >&2
+        exit "${MOCK_GH_RELEASE_UPLOAD_RC:-1}"
+    fi
+    if [[ -n "${MOCK_GH_STATE_DIR:-}" ]]; then
+        : > "${MOCK_GH_STATE_DIR}/uploaded"
+    fi
+    exit 0
+fi
+
 if [[ "${MOCK_GH_FAIL_COUNT:-0}" -gt 0 ]] &&
     (( all_count <= MOCK_GH_FAIL_COUNT )); then
     exit 1
 fi
 
 if [[ "${1:-}" == "api" ]]; then
+    if [[ "${2:-}" == "--method" && "${3:-}" == "DELETE" ]]; then
+        if [[ "${MOCK_GH_DELETE_FAIL:-0}" == "1" ]]; then
+            if [[ -n "${MOCK_GH_DELETE_ERR:-}" ]]; then
+                printf '%s\n' "${MOCK_GH_DELETE_ERR}" >&2
+            fi
+            exit "${MOCK_GH_DELETE_RC:-1}"
+        fi
+        exit 0
+    fi
+    if [[ -n "${MOCK_GH_STATE_DIR:-}" ]]; then
+        if [[ -n "${MOCK_GH_API_JSON_AFTER_CREATE:-}" ]] &&
+            [[ -f "${MOCK_GH_STATE_DIR}/created" ]]; then
+            printf '%s\n' "${MOCK_GH_API_JSON_AFTER_CREATE}"
+            exit 0
+        fi
+        if [[ -n "${MOCK_GH_API_JSON_AFTER_UPLOAD:-}" ]] &&
+            [[ -f "${MOCK_GH_STATE_DIR}/uploaded" ]]; then
+            printf '%s\n' "${MOCK_GH_API_JSON_AFTER_UPLOAD}"
+            exit 0
+        fi
+    fi
+    api_mode="${MOCK_GH_API_MODE:-}"
+    if [[ -n "${MOCK_GH_STATE_DIR:-}" ]]; then
+        if [[ -n "${MOCK_GH_API_MODE_AFTER_CREATE:-}" ]] &&
+            [[ -f "${MOCK_GH_STATE_DIR}/created" ]]; then
+            api_mode="${MOCK_GH_API_MODE_AFTER_CREATE}"
+        elif [[ -n "${MOCK_GH_API_MODE_AFTER_UPLOAD:-}" ]] &&
+            [[ -f "${MOCK_GH_STATE_DIR}/uploaded" ]]; then
+            api_mode="${MOCK_GH_API_MODE_AFTER_UPLOAD}"
+        fi
+    fi
+    case "${api_mode}" in
+        404)
+            printf 'gh: Not Found (HTTP 404)\n' >&2
+            exit 1
+            ;;
+        500)
+            printf 'gh: Internal Server Error (HTTP 500)\n' >&2
+            exit 1
+            ;;
+        exit75)
+            printf 'gh: transient transport error\n' >&2
+            exit 75
+            ;;
+        flaky_ok)
+            if (( all_count == 1 )); then
+                printf 'gh: Bad Gateway (HTTP 502)\n' >&2
+                exit 1
+            fi
+            printf '%s\n' "${MOCK_GH_API_JSON:-}"
+            exit 0
+            ;;
+        ok)
+            printf '%s\n' "${MOCK_GH_API_JSON:-}"
+            exit 0
+            ;;
+    esac
     if [[ "${MOCK_GH_API_FAIL_ONCE:-0}" == "1" ]] &&
         (( all_count == 1 )); then
         exit 1
