@@ -1189,6 +1189,181 @@ test_github_pr_diff_failure_aborts() {
         "github-pr.sh EXIT trap cleans tmp_index on git diff failure"
 }
 
+test_github_pr_body_size_limits() {
+    local work="${TMP_DIR}/pr-body-limits"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local gh_log="${work}/gh.log"
+    local body_file="${work}/pr-body.txt"
+    local sub_tmp="${work}/tmp"
+    local pkg_dir="${repo_dir}/net-mail/mail-mcp"
+    local many_dir="${repo_dir}/dev-util/many-files"
+    local body=""
+    local gh_calls=""
+    local manifest_bytes=0
+    local i=0
+    local hex128=""
+
+    hex128="$(printf '%0128d' 0 | tr '0' 'a')"
+    setup_pr_repo "${work}"
+    mkdir --parents "${bin_dir}" "${sub_tmp}" "${pkg_dir}" "${many_dir}"
+    printf 'EAPI=8\n' > "${pkg_dir}/mail-mcp-1.0.0.ebuild"
+    printf 'EAPI=8\n' > "${many_dir}/many-files-1.0.0.ebuild"
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="seed size limit packages" --quiet
+    git -C "${repo_dir}" push --quiet origin main
+
+    install_mock_gh "${bin_dir}"
+
+    # 1. Small Manifest still renders verbatim and passes via --body-file.
+    printf 'EAPI=8\n# small manifest update\n' \
+        > "${pkg_dir}/mail-mcp-1.0.0.ebuild"
+    printf 'DIST small-1.0.tar.gz 1234 BLAKE2B %s SHA512 %s\n' \
+        "${hex128}" "${hex128}" > "${pkg_dir}/Manifest"
+    (
+        cd "${repo_dir}"
+        GH_LOG="${gh_log}" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        PATH="${bin_dir}:${PATH}" \
+        PR_BODY_FILE="${body_file}" \
+        TMPDIR="${sub_tmp}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/mail-mcp-small" \
+                --message "net-mail/mail-mcp: small update" \
+                --target "net-mail/mail-mcp" >/dev/null 2>&1
+    )
+    body="$(cat "${body_file}")"
+    gh_calls="$(cat "${gh_log}")"
+    assert_contains "${gh_calls}" "--body-file " \
+        "small Manifest passes PR body via --body-file"
+    assert_not_contains "${gh_calls}" "--body " \
+        "small Manifest does not pass PR body via --body"
+    assert_contains "${body}" "### Manifest Checksums" \
+        "small Manifest includes Manifest Checksums heading"
+    assert_contains "${body}" "DIST small-1.0.tar.gz" \
+        "small Manifest embeds full Manifest content verbatim"
+    assert_not_contains "${body}" "exceeding the inline PR body limit" \
+        "small Manifest does not trigger large-Manifest summary"
+    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
+        "github-pr.sh cleans temp files including PR body file on exit"
+
+    # 2. Large Manifest (>400 lines, >100 KiB) summarizes and stays bounded.
+    printf 'EAPI=8\n# large manifest update\n' \
+        > "${pkg_dir}/mail-mcp-1.0.0.ebuild"
+    : > "${pkg_dir}/Manifest"
+    for (( i = 1; i <= 410; i++ )); do
+        printf 'DIST crate-%03d-1.0.0.crate 12345 BLAKE2B %s SHA512 %s\n' \
+            "${i}" "${hex128}" "${hex128}" >> "${pkg_dir}/Manifest"
+    done
+    manifest_bytes="$(wc -c < "${pkg_dir}/Manifest" | tr -d '[:space:]')"
+    if (( manifest_bytes <= 102400 )); then
+        fail "test fixture Manifest should exceed 100 KiB (${manifest_bytes})"
+    fi
+
+    : > "${gh_log}"
+    : > "${body_file}"
+    (
+        cd "${repo_dir}"
+        GH_LOG="${gh_log}" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        PATH="${bin_dir}:${PATH}" \
+        PR_BODY_FILE="${body_file}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/mail-mcp-large" \
+                --message "net-mail/mail-mcp: update to 1.1.0" \
+                --target "net-mail/mail-mcp" >/dev/null 2>&1
+    )
+    body="$(cat "${body_file}")"
+    gh_calls="$(cat "${gh_log}")"
+    if (( ${#body} >= 65536 )); then
+        fail "large Manifest PR body (${#body} chars) exceeds GitHub limit"
+    fi
+    assert_contains "${gh_calls}" "pr create" \
+        "large Manifest invokes gh pr create"
+    assert_contains "${gh_calls}" "--body-file " \
+        "large Manifest passes body via --body-file to gh pr create"
+    assert_not_contains "${gh_calls}" "--body " \
+        "large Manifest does not pass --body to gh pr create"
+    assert_contains "${body}" "### Manifest Checksums" \
+        "large Manifest includes Manifest Checksums heading"
+    assert_contains "${body}" "410 entries (${manifest_bytes} bytes)" \
+        "large Manifest reports entry count and byte size"
+    assert_contains "${body}" "Review the full \`net-mail/mail-mcp/Manifest\`" \
+        "large Manifest directs reviewers to PR diff"
+    assert_contains "${body}" "diff and checksums before merging" \
+        "large Manifest retains checksum review line"
+    assert_not_contains "${body}" "DIST crate-001-1.0.0.crate" \
+        "large Manifest omits verbatim checksum dump"
+
+    # 3. Updating an existing PR with a large Manifest uses --body-file.
+    printf 'DIST crate-411-1.0.0.crate 12345 BLAKE2B %s SHA512 %s\n' \
+        "${hex128}" "${hex128}" >> "${pkg_dir}/Manifest"
+    : > "${gh_log}"
+    : > "${body_file}"
+    (
+        cd "${repo_dir}"
+        GH_LOG="${gh_log}" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        MOCK_GH_PR_OUT="99" \
+        PATH="${bin_dir}:${PATH}" \
+        PR_BODY_FILE="${body_file}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/mail-mcp-large" \
+                --message "net-mail/mail-mcp: update to 1.1.1" \
+                --target "net-mail/mail-mcp" >/dev/null 2>&1
+    )
+    body="$(cat "${body_file}")"
+    gh_calls="$(cat "${gh_log}")"
+    if (( ${#body} >= 65536 )); then
+        fail "large Manifest PR edit body (${#body} chars) exceeds limit"
+    fi
+    assert_contains "${gh_calls}" "pr edit 99" \
+        "large Manifest update invokes gh pr edit"
+    assert_contains "${gh_calls}" "--body-file " \
+        "large Manifest update passes body via --body-file to gh pr edit"
+    assert_not_contains "${gh_calls}" "--body " \
+        "large Manifest update does not pass --body to gh pr edit"
+    assert_contains "${body}" "411 entries" \
+        "large Manifest update reflects updated entry count"
+
+    # 4. Hard PR body cap truncates even extreme Changed Files sections.
+    python3 - "${many_dir}" << 'EOF'
+import os
+import sys
+
+base = sys.argv[1]
+files_dir = os.path.join(base, "files")
+os.makedirs(files_dir, exist_ok=True)
+for idx in range(1100):
+    name = f"patch-{idx:04d}-" + ("x" * 40) + ".patch"
+    with open(os.path.join(files_dir, name), "w", encoding="utf-8") as fh:
+        fh.write("x\n")
+EOF
+    : > "${gh_log}"
+    : > "${body_file}"
+    (
+        cd "${repo_dir}"
+        GH_LOG="${gh_log}" \
+        GITHUB_REF_NAME="main" \
+        GITHUB_REPOSITORY="compact-orb/automatic-journey" \
+        PATH="${bin_dir}:${PATH}" \
+        PR_BODY_FILE="${body_file}" \
+            "${SCRIPT_DIR}/github-pr.sh" \
+                --branch "auto-update/many-files" \
+                --message "dev-util/many-files: bulk update" \
+                --target "dev-util/many-files" >/dev/null 2>&1
+    )
+    body="$(cat "${body_file}")"
+    if (( ${#body} >= 65536 )); then
+        fail "extreme PR body (${#body} chars) exceeds GitHub 65536 limit"
+    fi
+    assert_contains "${body}" "truncated to fit GitHub PR body limit" \
+        "extreme PR body includes truncation notice"
+}
+
 test_github_pr_option_validation
 test_github_pr_protected_branches
 test_github_pr_clean_tree_noop
@@ -1211,4 +1386,5 @@ test_github_pr_base64_failure_aborts_git
 test_github_pr_permission_error_fail_fast
 test_github_pr_transient_errors_exhaust_retries
 test_github_pr_diff_failure_aborts
+test_github_pr_body_size_limits
 echo "All github-pr tests passed."

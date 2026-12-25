@@ -20,6 +20,28 @@ _bump_count() {
     printf '%s\n' "${val}"
 }
 
+_capture_pr_body() {
+    local dest="${1}"
+    shift
+    while (( ${#} > 0 )); do
+        if [[ "${1}" == "--body" && ${#} -ge 2 ]]; then
+            printf '%s\n' "${2}" > "${dest}"
+            shift 2
+            continue
+        fi
+        if [[ "${1}" == "--body-file" && ${#} -ge 2 ]]; then
+            if [[ "${2}" == "-" ]]; then
+                cat > "${dest}"
+            else
+                cat "${2}" > "${dest}"
+            fi
+            shift 2
+            continue
+        fi
+        shift
+    done
+}
+
 sub="${1:-}_${2:-}"
 if [[ -n "${GH_LOG:-}" ]]; then
     printf '%s\n' "${*}" >> "${GH_LOG}"
@@ -123,15 +145,7 @@ fi
 
 if [[ "${sub}" == "pr_create" ]]; then
     if [[ -n "${PR_BODY_FILE:-}" ]]; then
-        shift 2
-        while (( ${#} > 0 )); do
-            if [[ "${1}" == "--body" && ${#} -ge 2 ]]; then
-                printf '%s\n' "${2}" > "${PR_BODY_FILE}"
-                shift 2
-                continue
-            fi
-            shift
-        done
+        _capture_pr_body "${PR_BODY_FILE}" "${@:3}"
     fi
     if [[ "${MOCK_GH_PR_CREATE_CONFLICT:-0}" == "1" ]]; then
         if [[ "${MOCK_GH_PR_CREATE_FAIL_ONCE:-0}" == "1" ]] &&
@@ -158,6 +172,9 @@ if [[ "${sub}" == "pr_create" ]]; then
 fi
 
 if [[ "${sub}" == "pr_edit" ]]; then
+    if [[ -n "${PR_BODY_FILE:-}" ]]; then
+        _capture_pr_body "${PR_BODY_FILE}" "${@:3}"
+    fi
     if [[ "${MOCK_GH_PR_EDIT_FAIL_ONCE:-0}" == "1" ]] &&
         (( sub_count == 1 )); then
         printf 'HTTP 502 Bad Gateway\n' >&2
