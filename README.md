@@ -91,8 +91,8 @@ and build hooks across all profiles:
   `lld` (`-fuse-ld=lld`), `RUSTFLAGS` linker-plugin LTO with `clang`, and
   default `USE` flags (`apparmor`, `dist-kernel`, `dracut`, `jemalloc`, `jit`,
   `ktls`, `lto`, `modules-sign`, `mtp`, `networkmanager`, `orc`, `pgo`,
-  `profile`, `secureboot`, `tpm`, `vaapi`, `zeroconf`, `-sysprof`). Also sets
-  `--getbinpkgonly`, `ACCEPT_LICENSE="*"`, `binpkg-request-signature`,
+  `policykit`, `profile`, `secureboot`, `tpm`, `vaapi`, `zeroconf`, `-sysprof`).
+  Also sets `--getbinpkgonly`, `ACCEPT_LICENSE="*"`, `binpkg-request-signature`,
   `PORTAGE_CHECKSUM_FILTER="* -md5"`, `CHECKCONFIG_DONOTHING="1"`, `aria2c`
   fetch commands, and plain `http://` `GENTOO_MIRRORS`
   (`http://mirrors.edge.kernel.org/gentoo` and `http://distfiles.gentoo.org`).
