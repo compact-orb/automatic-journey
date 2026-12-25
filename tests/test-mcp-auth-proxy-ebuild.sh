@@ -9,31 +9,27 @@ EBUILD_DIR="${REPO_ROOT}/net-proxy/mcp-auth-proxy"
 
 # shellcheck source=tests/lib/assert.sh
 source "${TESTS_DIR}/lib/assert.sh"
-# shellcheck source=.scripts/ebuild-common.sh
-source "${REPO_ROOT}/.scripts/ebuild-common.sh"
+# shellcheck source=tests/lib/ebuild-helpers.sh
+source "${TESTS_DIR}/lib/ebuild-helpers.sh"
 
-if ! EBUILD="$(select_latest_ebuild "${EBUILD_DIR}" "mcp-auth-proxy")" ||
-    [[ -z "${EBUILD}" ]]; then
-    fail "could not resolve mcp-auth-proxy ebuild in ${EBUILD_DIR}"
-fi
-EBUILD_VERSION="$(extract_version "${EBUILD_DIR}" "${EBUILD}")"
-EBUILD_PV="${EBUILD_VERSION%-r[0-9]*}"
-EBUILD_P="mcp-auth-proxy-${EBUILD_PV}"
+resolve_package_ebuild "${EBUILD_DIR}" "mcp-auth-proxy"
+
+_metadata_probe_cb() {
+    local inherited=""
+    inherit() { inherited="${*}"; }
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    printf 'EAPI=%s\n' "${EAPI-}"
+    printf 'INHERITED=%s\n' "${inherited}"
+    printf 'BEGIN_BDEPEND\n%s\nEND_BDEPEND\n' "${BDEPEND-}"
+}
 
 test_metadata_and_dependencies() {
     local out bdepend rc=0
 
     out="$(
-        set +euo pipefail
-        export PN="mcp-auth-proxy" PV="${EBUILD_PV}" P="${EBUILD_P}"
-        export FILESDIR="${EBUILD_DIR}/files"
-        inherited=""
-        inherit() { inherited="${*}"; }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        printf 'EAPI=%s\n' "${EAPI-}"
-        printf 'INHERITED=%s\n' "${inherited}"
-        printf 'BEGIN_BDEPEND\n%s\nEND_BDEPEND\n' "${BDEPEND-}"
+        run_ebuild_subshell "mcp-auth-proxy" "${EBUILD_PV}" \
+            "${EBUILD_DIR}/files" _metadata_probe_cb
     )" || rc="${?}"
 
     assert_eq "0" "${rc}" "sourcing mcp-auth-proxy ebuild succeeds"
@@ -51,22 +47,23 @@ test_metadata_and_dependencies() {
     fi
 }
 
+_src_compile_cb() {
+    export CGO_ENABLED=1
+    ego() {
+        printf 'CGO_ENABLED=%s\n' "${CGO_ENABLED-UNSET}"
+        printf 'EGO_ARGS=%s\n' "${*}"
+    }
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    src_compile
+}
+
 test_src_compile() {
     local out rc=0
 
     out="$(
-        set +euo pipefail
-        export PN="mcp-auth-proxy" PV="${EBUILD_PV}" P="${EBUILD_P}"
-        export FILESDIR="${EBUILD_DIR}/files"
-        export CGO_ENABLED=1
-        inherit() { :; }
-        ego() {
-            printf 'CGO_ENABLED=%s\n' "${CGO_ENABLED-UNSET}"
-            printf 'EGO_ARGS=%s\n' "${*}"
-        }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        src_compile
+        run_ebuild_subshell "mcp-auth-proxy" "${EBUILD_PV}" \
+            "${EBUILD_DIR}/files" _src_compile_cb
     )" || rc="${?}"
 
     assert_eq "0" "${rc}" "src_compile exits 0"
@@ -76,23 +73,24 @@ test_src_compile() {
         "src_compile runs ego build -trimpath -o mcp-auth-proxy ."
 }
 
+_src_install_cb() {
+    dobin() { printf 'DOBIN:%s\n' "${*}"; }
+    einstalldocs() { printf 'EINSTALLDOCS\n'; }
+    systemd_dounit() { printf 'SYSTEMD_DOUNIT:%s\n' "${*}"; }
+    keepdir() { printf 'KEEPDIR:%s\n' "${*}"; }
+    fperms() { printf 'FPERMS:%s\n' "${*}"; }
+    fowners() { printf 'FOWNERS:%s\n' "${*}"; }
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    src_install
+}
+
 test_src_install() {
     local out rc=0
 
     out="$(
-        set +euo pipefail
-        export PN="mcp-auth-proxy" PV="${EBUILD_PV}" P="${EBUILD_P}"
-        export FILESDIR="${EBUILD_DIR}/files"
-        inherit() { :; }
-        dobin() { printf 'DOBIN:%s\n' "${*}"; }
-        einstalldocs() { printf 'EINSTALLDOCS\n'; }
-        systemd_dounit() { printf 'SYSTEMD_DOUNIT:%s\n' "${*}"; }
-        keepdir() { printf 'KEEPDIR:%s\n' "${*}"; }
-        fperms() { printf 'FPERMS:%s\n' "${*}"; }
-        fowners() { printf 'FOWNERS:%s\n' "${*}"; }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        src_install
+        run_ebuild_subshell "mcp-auth-proxy" "${EBUILD_PV}" \
+            "${EBUILD_DIR}/files" _src_install_cb
     )" || rc="${?}"
 
     assert_eq "0" "${rc}" "src_install exits 0"
@@ -111,20 +109,21 @@ test_src_install() {
         "src_install sets /etc/mcp-auth-proxy owner to root:root"
 }
 
+_run_pkg_postinst_cb() {
+    local replacing="${1}"
+
+    export REPLACING_VERSIONS="${replacing}"
+    elog() { printf 'ELOG:%s\n' "${*}"; }
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    pkg_postinst
+}
+
 run_pkg_postinst() {
     local replacing="${1}"
 
-    (
-        set +euo pipefail
-        export PN="mcp-auth-proxy" PV="${EBUILD_PV}" P="${EBUILD_P}"
-        export FILESDIR="${EBUILD_DIR}/files"
-        export REPLACING_VERSIONS="${replacing}"
-        inherit() { :; }
-        elog() { printf 'ELOG:%s\n' "${*}"; }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        pkg_postinst
-    )
+    run_ebuild_subshell "mcp-auth-proxy" "${EBUILD_PV}" \
+        "${EBUILD_DIR}/files" _run_pkg_postinst_cb "${replacing}"
 }
 
 test_pkg_postinst() {
@@ -145,47 +144,6 @@ test_pkg_postinst() {
     out="$(run_pkg_postinst "2.11.4")" || rc="${?}"
     assert_eq "0" "${rc}" "pkg_postinst exits 0 on upgrade"
     assert_eq "" "${out}" "upgrade stays silent when REPLACING_VERSIONS is set"
-}
-
-test_filesdir_entries_exist() {
-    local -a refs=()
-    local ref file
-
-    mapfile -t refs < <(
-        grep --extended-regexp --only-matching \
-            '\$\{FILESDIR\}(/"|"/|/)[^[:space:]"'"'"']+' "${EBUILD}"
-    )
-
-    if (( ${#refs[@]} == 0 )); then
-        fail "expected at least one FILESDIR reference in ${EBUILD}"
-    fi
-
-    for ref in "${refs[@]}"; do
-        file="${ref#\$\{FILESDIR\}}"
-        file="${file#\"}"
-        file="${file#/}"
-        file="${file#\"}"
-        file="${file//\$\{PN\}/mcp-auth-proxy}"
-        file="${file//\$PN/mcp-auth-proxy}"
-        if [[ ! -f "${EBUILD_DIR}/files/${file}" ]]; then
-            fail "missing FILESDIR file: ${EBUILD_DIR}/files/${file}"
-        fi
-    done
-}
-
-test_metadata_maintainer() {
-    local metadata_file="${EBUILD_DIR}/metadata.xml"
-    local content
-
-    if [[ ! -f "${metadata_file}" ]]; then
-        fail "missing metadata.xml at ${metadata_file}"
-    fi
-    content="$(cat "${metadata_file}")"
-
-    assert_contains "${content}" "<email>compact-orb@compact-orb.ovh</email>" \
-        "metadata.xml lists overlay maintainer email"
-    assert_contains "${content}" "<name>Compact Orb</name>" \
-        "metadata.xml lists overlay maintainer name"
 }
 
 test_systemd_unit_invariants() {
@@ -214,7 +172,7 @@ test_metadata_and_dependencies
 test_src_compile
 test_src_install
 test_pkg_postinst
-test_filesdir_entries_exist
-test_metadata_maintainer
+assert_filesdir_entries_exist "${EBUILD}" "${EBUILD_DIR}" "mcp-auth-proxy"
+assert_metadata_maintainer "${EBUILD_DIR}"
 test_systemd_unit_invariants
 echo "All mcp-auth-proxy ebuild tests passed."

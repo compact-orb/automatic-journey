@@ -9,37 +9,18 @@ EBUILD_DIR="${REPO_ROOT}/net-vpn/windscribe-bin"
 
 # shellcheck source=tests/lib/assert.sh
 source "${TESTS_DIR}/lib/assert.sh"
-# shellcheck source=.scripts/ebuild-common.sh
-source "${REPO_ROOT}/.scripts/ebuild-common.sh"
+# shellcheck source=tests/lib/ebuild-helpers.sh
+source "${TESTS_DIR}/lib/ebuild-helpers.sh"
 
-if ! EBUILD="$(select_latest_ebuild "${EBUILD_DIR}" "windscribe-bin")" ||
-    [[ -z "${EBUILD}" ]]; then
-    fail "could not resolve windscribe-bin ebuild in ${EBUILD_DIR}"
-fi
-EBUILD_VERSION="$(extract_version "${EBUILD_DIR}" "${EBUILD}")"
-EBUILD_PV="${EBUILD_VERSION%-r[0-9]*}"
-EBUILD_P="windscribe-bin-${EBUILD_PV}"
-
-read_ebuild_var() {
-    local var_name="${1}"
-
-    (
-        set +euo pipefail
-        export PV="${EBUILD_PV}" P="${EBUILD_P}" WORKDIR="/tmp"
-        inherit() { :; }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        printf '%s\n' "${!var_name-}"
-    )
-}
+resolve_package_ebuild "${EBUILD_DIR}" "windscribe-bin"
 
 test_windscribe_dependencies() {
     local bdepend rdepend rc=0
 
-    bdepend="$(read_ebuild_var "BDEPEND")" || rc="${?}"
+    bdepend="$(read_ebuild_var "${EBUILD}" "BDEPEND")" || rc="${?}"
     assert_eq "0" "${rc}" "sourcing ebuild for BDEPEND succeeds"
 
-    rdepend="$(read_ebuild_var "RDEPEND")" || rc="${?}"
+    rdepend="$(read_ebuild_var "${EBUILD}" "RDEPEND")" || rc="${?}"
     assert_eq "0" "${rc}" "sourcing ebuild for RDEPEND succeeds"
 
     assert_contains "${bdepend}" "acct-group/windscribe" \

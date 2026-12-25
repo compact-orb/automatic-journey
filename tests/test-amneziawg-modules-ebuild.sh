@@ -9,16 +9,10 @@ EBUILD_DIR="${REPO_ROOT}/net-vpn/amneziawg-modules"
 
 # shellcheck source=tests/lib/assert.sh
 source "${TESTS_DIR}/lib/assert.sh"
-# shellcheck source=.scripts/ebuild-common.sh
-source "${REPO_ROOT}/.scripts/ebuild-common.sh"
+# shellcheck source=tests/lib/ebuild-helpers.sh
+source "${TESTS_DIR}/lib/ebuild-helpers.sh"
 
-if ! EBUILD="$(select_latest_ebuild "${EBUILD_DIR}" "amneziawg-modules")" ||
-    [[ -z "${EBUILD}" ]]; then
-    fail "could not resolve amneziawg-modules ebuild in ${EBUILD_DIR}"
-fi
-EBUILD_VERSION="$(extract_version "${EBUILD_DIR}" "${EBUILD}")"
-EBUILD_PV="${EBUILD_VERSION%-r[0-9]*}"
-EBUILD_P="amneziawg-modules-${EBUILD_PV}"
+resolve_package_ebuild "${EBUILD_DIR}" "amneziawg-modules"
 
 TMP_DIR="$(mktemp --directory)"
 trap 'rm --force --recursive "${TMP_DIR}"' EXIT
@@ -49,15 +43,12 @@ write_postinst_stubs() {
     local modinfo_rc="${4:-0}"
     local modinfo_err="${5:-}"
 
-    cat << EOF > "${work}/bin/uname"
-#!${BASH}
+    write_executable_stub "${work}/bin/uname" << EOF
 printf 'uname %s\n' "\${*}" >> "${work}/calls.log"
 printf '%s\n' "${running_kv}"
 EOF
-    chmod +x "${work}/bin/uname"
 
-    cat << EOF > "${work}/bin/modinfo"
-#!${BASH}
+    write_executable_stub "${work}/bin/modinfo" << EOF
 printf 'modinfo %s\n' "\${*}" >> "${work}/calls.log"
 if [[ -n "${modinfo_err}" ]]; then
     printf '%s\n' "${modinfo_err}" >&2
@@ -67,7 +58,25 @@ if [[ -n "${modinfo_out}" ]]; then
 fi
 exit ${modinfo_rc}
 EOF
-    chmod +x "${work}/bin/modinfo"
+}
+
+_run_pkg_postinst_cb() {
+    local work="${1}"
+    local root_val="${2}"
+    local kv_full="${3}"
+
+    export PATH="${work}/bin"
+    export WORKDIR="${work}"
+    export ROOT="${root_val}"
+    export KV_FULL="${kv_full}"
+    export KV_OUT_DIR="${work}/kernel"
+    linux-mod-r1_pkg_postinst() {
+        printf 'linux-mod-r1_pkg_postinst\n' >> "${work}/calls.log"
+    }
+    ewarn() { printf 'EWARN:%s\n' "${*}"; }
+    # shellcheck disable=SC1090
+    source "${work}/amneziawg-modules.ebuild"
+    pkg_postinst
 }
 
 run_pkg_postinst() {
@@ -75,23 +84,9 @@ run_pkg_postinst() {
     local root_val="${2}"
     local kv_full="${3}"
 
-    (
-        set +euo pipefail
-        export PATH="${work}/bin"
-        export PV="${EBUILD_PV}" P="${EBUILD_P}"
-        export WORKDIR="${work}"
-        export ROOT="${root_val}"
-        export KV_FULL="${kv_full}"
-        export KV_OUT_DIR="${work}/kernel"
-        inherit() { :; }
-        linux-mod-r1_pkg_postinst() {
-            printf 'linux-mod-r1_pkg_postinst\n' >> "${work}/calls.log"
-        }
-        ewarn() { printf 'EWARN:%s\n' "${*}"; }
-        # shellcheck disable=SC1090
-        source "${work}/amneziawg-modules.ebuild"
-        pkg_postinst
-    )
+    run_ebuild_subshell "amneziawg-modules" "${EBUILD_PV}" \
+        "${EBUILD_DIR}/files" \
+        _run_pkg_postinst_cb "${work}" "${root_val}" "${kv_full}"
 }
 
 test_postinst_non_empty_root_suppresses_host_checks() {

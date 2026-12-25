@@ -10,33 +10,14 @@ LAUNCHER_DIR="${REPO_ROOT}/games-util/mcpelauncher"
 
 # shellcheck source=tests/lib/assert.sh
 source "${TESTS_DIR}/lib/assert.sh"
-# shellcheck source=.scripts/ebuild-common.sh
-source "${REPO_ROOT}/.scripts/ebuild-common.sh"
+# shellcheck source=tests/lib/ebuild-helpers.sh
+source "${TESTS_DIR}/lib/ebuild-helpers.sh"
 
-if ! UI_EBUILD="$(
-    select_latest_ebuild "${UI_DIR}" "mcpelauncher-ui-qt"
-)" || [[ -z "${UI_EBUILD}" ]]; then
-    fail "could not resolve mcpelauncher-ui-qt ebuild in ${UI_DIR}"
-fi
+resolve_package_ebuild "${UI_DIR}" "mcpelauncher-ui-qt"
+UI_EBUILD="${EBUILD}"
 
-if ! LAUNCHER_EBUILD="$(
-    select_latest_ebuild "${LAUNCHER_DIR}" "mcpelauncher"
-)" || [[ -z "${LAUNCHER_EBUILD}" ]]; then
-    fail "could not resolve mcpelauncher ebuild in ${LAUNCHER_DIR}"
-fi
-
-read_ebuild_var() {
-    local ebuild="${1}"
-    local var_name="${2}"
-
-    (
-        set +euo pipefail
-        inherit() { :; }
-        # shellcheck disable=SC1090
-        source "${ebuild}"
-        printf '%s\n' "${!var_name-}"
-    )
-}
+resolve_package_ebuild "${LAUNCHER_DIR}" "mcpelauncher"
+LAUNCHER_EBUILD="${EBUILD}"
 
 normalize_atoms() {
     tr -s '[:space:]' '\n' <<< "${1}" | sed '/^$/d'

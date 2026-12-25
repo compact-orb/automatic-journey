@@ -9,17 +9,10 @@ EBUILD_DIR="${REPO_ROOT}/net-vpn/glowing-computing-machine"
 
 # shellcheck source=tests/lib/assert.sh
 source "${TESTS_DIR}/lib/assert.sh"
-# shellcheck source=.scripts/ebuild-common.sh
-source "${REPO_ROOT}/.scripts/ebuild-common.sh"
+# shellcheck source=tests/lib/ebuild-helpers.sh
+source "${TESTS_DIR}/lib/ebuild-helpers.sh"
 
-if ! EBUILD="$(
-    select_latest_ebuild "${EBUILD_DIR}" "glowing-computing-machine"
-)" || [[ -z "${EBUILD}" ]]; then
-    fail "could not resolve glowing-computing-machine ebuild in ${EBUILD_DIR}"
-fi
-EBUILD_VERSION="$(extract_version "${EBUILD_DIR}" "${EBUILD}")"
-EBUILD_PV="${EBUILD_VERSION%-r[0-9]*}"
-EBUILD_P="glowing-computing-machine-${EBUILD_PV}"
+resolve_package_ebuild "${EBUILD_DIR}" "glowing-computing-machine"
 
 TMP_DIR="$(mktemp --directory)"
 trap 'rm --force --recursive "${TMP_DIR}"' EXIT
@@ -33,11 +26,8 @@ write_postinst_stubs() {
     local include_sysctl="${6:-1}"
     local include_nmcli="${7:-1}"
 
-    mkdir --parents "${work}/bin"
-
     if [[ "${include_sysctl}" == "1" ]]; then
-        cat << EOF > "${work}/bin/sysctl"
-#!${BASH}
+        write_executable_stub "${work}/bin/sysctl" << EOF
 printf 'sysctl %s\n' "\${*}" >> "${work}/calls.log"
 if (( ${sysctl_rc} != 0 )); then
     printf 'sysctl: cannot write /proc/sys: Read-only file system\n' >&2
@@ -46,12 +36,10 @@ fi
 printf 'net.ipv4.conf.all.rp_filter = 2\n'
 exit 0
 EOF
-        chmod +x "${work}/bin/sysctl"
     fi
 
     if [[ "${include_nmcli}" == "1" ]]; then
-        cat << EOF > "${work}/bin/nmcli"
-#!${BASH}
+        write_executable_stub "${work}/bin/nmcli" << EOF
 printf 'nmcli %s\n' "\${*}" >> "${work}/calls.log"
 if (( ${nmcli_rc} != 0 )); then
     printf 'Error: NetworkManager reload failed.\n' >&2
@@ -59,11 +47,9 @@ if (( ${nmcli_rc} != 0 )); then
 fi
 exit 0
 EOF
-        chmod +x "${work}/bin/nmcli"
     fi
 
-    cat << EOF > "${work}/bin/systemctl"
-#!${BASH}
+    write_executable_stub "${work}/bin/systemctl" << EOF
 printf 'systemctl %s\n' "\${*}" >> "${work}/calls.log"
 if [[ "\${1-}" == "is-active" ]]; then
     exit ${nm_active_rc}
@@ -77,7 +63,24 @@ if [[ "\${1-}" == "daemon-reload" ]]; then
 fi
 exit 0
 EOF
-    chmod +x "${work}/bin/systemctl"
+}
+
+_run_pkg_postinst_cb() {
+    local work="${1}"
+    local root_val="${2}"
+    local eroot_val="${3}"
+    local booted_rc="${4}"
+
+    export PATH="${work}/bin"
+    export PYTHON_DEPS=""
+    export ROOT="${root_val}"
+    export EROOT="${eroot_val}"
+    elog() { printf 'ELOG:%s\n' "${*}"; }
+    ewarn() { printf 'EWARN:%s\n' "${*}"; }
+    systemd_is_booted() { return "${booted_rc}"; }
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    pkg_postinst
 }
 
 run_pkg_postinst() {
@@ -86,21 +89,10 @@ run_pkg_postinst() {
     local eroot_val="${3}"
     local booted_rc="${4}"
 
-    (
-        set +e
-        export PATH="${work}/bin"
-        export PV="${EBUILD_PV}" P="${EBUILD_P}"
-        export PYTHON_DEPS=""
-        export ROOT="${root_val}"
-        export EROOT="${eroot_val}"
-        inherit() { :; }
-        elog() { printf 'ELOG:%s\n' "${*}"; }
-        ewarn() { printf 'EWARN:%s\n' "${*}"; }
-        systemd_is_booted() { return "${booted_rc}"; }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        pkg_postinst
-    )
+    run_ebuild_subshell "glowing-computing-machine" "${EBUILD_PV}" \
+        "${EBUILD_DIR}/files" \
+        _run_pkg_postinst_cb "${work}" "${root_val}" "${eroot_val}" \
+        "${booted_rc}"
 }
 
 test_postinst_reloads_succeed() {
@@ -273,41 +265,47 @@ test_postinst_non_booted_systemd_skips_systemd_reloads() {
         "non-booted systemd emits no warnings"
 }
 
+_run_pkg_setup_cb() {
+    local work="${1}"
+    local use_test="${2}"
+
+    export PYTHON_DEPS=""
+    use() { [[ "${1}" == "test" && "${use_test}" == "1" ]]; }
+    python-any-r1_pkg_setup() {
+        printf 'python-any-r1_pkg_setup\n' >> "${work}/calls.log"
+    }
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    pkg_setup
+}
+
 run_pkg_setup() {
     local work="${1}"
     local use_test="${2}"
 
-    (
-        set +e
-        export PV="${EBUILD_PV}" P="${EBUILD_P}"
-        export PYTHON_DEPS=""
-        inherit() { :; }
-        use() { [[ "${1}" == "test" && "${use_test}" == "1" ]]; }
-        python-any-r1_pkg_setup() {
-            printf 'python-any-r1_pkg_setup\n' >> "${work}/calls.log"
-        }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        pkg_setup
-    )
+    run_ebuild_subshell "glowing-computing-machine" "${EBUILD_PV}" \
+        "${EBUILD_DIR}/files" _run_pkg_setup_cb "${work}" "${use_test}"
+}
+
+_python_any_r1_probe_cb() {
+    export PYTHON_DEPS="|| ( dev-lang/python:3.13[sqlite] )"
+    inherit() {
+        printf 'INHERIT:%s\n' "${*}"
+        # shellcheck disable=SC2154
+        printf 'PYTHON_COMPAT_COUNT:%d\n' "${#PYTHON_COMPAT[@]}"
+        printf 'PYTHON_REQ_USE:%s\n' "${PYTHON_REQ_USE-}"
+    }
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    printf 'BDEPEND:%s\n' "${BDEPEND-}"
 }
 
 test_python_any_r1_metadata_and_bdepend() {
     local out rc=0
 
     out="$(
-        set +e
-        export PV="${EBUILD_PV}" P="${EBUILD_P}"
-        export PYTHON_DEPS="|| ( dev-lang/python:3.13[sqlite] )"
-        inherit() {
-            printf 'INHERIT:%s\n' "${*}"
-            # shellcheck disable=SC2154
-            printf 'PYTHON_COMPAT_COUNT:%d\n' "${#PYTHON_COMPAT[@]}"
-            printf 'PYTHON_REQ_USE:%s\n' "${PYTHON_REQ_USE-}"
-        }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        printf 'BDEPEND:%s\n' "${BDEPEND-}"
+        run_ebuild_subshell "glowing-computing-machine" "${EBUILD_PV}" \
+            "${EBUILD_DIR}/files" _python_any_r1_probe_cb
     )" || rc="${?}"
 
     assert_eq "0" "${rc}" "sourcing ebuild succeeds"
@@ -355,49 +353,44 @@ test_pkg_setup_use_test_disabled() {
     fi
 }
 
+_src_test_epython_cb() {
+    local work="${1}"
+
+    cd "${work}" || exit 1
+    export PATH="${work}/bin"
+    export PYTHON_DEPS="" EPYTHON="python3.13"
+    tc-getCXX() { printf 'c++\n'; }
+    emake() { printf 'emake %s\n' "${*}" >> "${work}/calls.log"; }
+    die() { printf 'DIE:%s\n' "${*}" >&2; exit 42; }
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    src_test
+}
+
 test_src_test_uses_epython() {
     local work="${TMP_DIR}/src-test-epython"
     local script calls rc=0
 
-    mkdir --parents "${work}/bin" "${work}/tests"
     for script in lint.sh unit_hashed_cidr.sh \
         test_windscribe_api.sh test_p2p_control.sh; do
-        cat << EOF > "${work}/tests/${script}"
-#!${BASH}
+        write_executable_stub "${work}/tests/${script}" << EOF
 printf 'script %s\n' "${script}" >> "${work}/calls.log"
 exit 0
 EOF
-        chmod +x "${work}/tests/${script}"
     done
 
-    cat << EOF > "${work}/bin/python3.13"
-#!${BASH}
+    write_executable_stub "${work}/bin/python3.13" << EOF
 printf 'epython %s\n' "\${*}" >> "${work}/calls.log"
 exit 0
 EOF
-    chmod +x "${work}/bin/python3.13"
 
-    cat << EOF > "${work}/bin/python3"
-#!${BASH}
+    write_executable_stub "${work}/bin/python3" << EOF
 printf 'raw-python3 %s\n' "\${*}" >> "${work}/calls.log"
 exit 1
 EOF
-    chmod +x "${work}/bin/python3"
 
-    (
-        set +e
-        cd "${work}" || exit 1
-        export PATH="${work}/bin"
-        export PV="${EBUILD_PV}" P="${EBUILD_P}"
-        export PYTHON_DEPS="" EPYTHON="python3.13"
-        inherit() { :; }
-        tc-getCXX() { printf 'c++\n'; }
-        emake() { printf 'emake %s\n' "${*}" >> "${work}/calls.log"; }
-        die() { printf 'DIE:%s\n' "${*}" >&2; exit 42; }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        src_test
-    ) || rc="${?}"
+    run_ebuild_subshell "glowing-computing-machine" "${EBUILD_PV}" \
+        "${EBUILD_DIR}/files" _src_test_epython_cb "${work}" || rc="${?}"
     calls="$(cat "${work}/calls.log")"
 
     assert_eq "0" "${rc}" "src_test exits 0 with EPYTHON stub"
@@ -408,6 +401,29 @@ EOF
         "src_test does not invoke raw python3"
 }
 
+_run_src_install_cb() {
+    local work="${1}"
+    local eprefix_val="${2}"
+
+    export PYTHON_DEPS=""
+    export EPREFIX="${eprefix_val}"
+    export D="${work}/image"
+    export ED="${D}${EPREFIX}"
+    systemd_get_systemunitdir() {
+        printf '%s/usr/lib/systemd/system\n' "${EPREFIX}"
+    }
+    emake() {
+        printf '%s\n' "$@" > "${work}/emake.log"
+    }
+    dodoc() {
+        printf 'dodoc %s\n' "${*}" >> "${work}/calls.log"
+    }
+    die() { printf 'DIE:%s\n' "${*}" >&2; exit 42; }
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    src_install
+}
+
 run_src_install() {
     local work="${1}"
     local eprefix_val="${2}"
@@ -415,28 +431,8 @@ run_src_install() {
     mkdir --parents "${work}/image${eprefix_val}/usr/lib/sysusers.d"
     : > "${work}/image${eprefix_val}/usr/lib/sysusers.d/gcm-control.conf"
 
-    (
-        set +e
-        export PV="${EBUILD_PV}" P="${EBUILD_P}"
-        export PYTHON_DEPS=""
-        export EPREFIX="${eprefix_val}"
-        export D="${work}/image"
-        export ED="${D}${EPREFIX}"
-        inherit() { :; }
-        systemd_get_systemunitdir() {
-            printf '%s/usr/lib/systemd/system\n' "${EPREFIX}"
-        }
-        emake() {
-            printf '%s\n' "$@" > "${work}/emake.log"
-        }
-        dodoc() {
-            printf 'dodoc %s\n' "${*}" >> "${work}/calls.log"
-        }
-        die() { printf 'DIE:%s\n' "${*}" >&2; exit 42; }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        src_install
-    )
+    run_ebuild_subshell "glowing-computing-machine" "${EBUILD_PV}" \
+        "${EBUILD_DIR}/files" _run_src_install_cb "${work}" "${eprefix_val}"
 }
 
 test_src_install_eprefix_systemd_unitdir() {
