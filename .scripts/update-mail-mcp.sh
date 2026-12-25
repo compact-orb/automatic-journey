@@ -72,7 +72,7 @@ sync_crates_and_manifest() {
     local missing_tsv="${work_dir}/crates-missing.tsv"
     local fetched="${work_dir}/crates-fetched.Manifest"
     local fetch_dir="${work_dir}/crates"
-    local max_jobs=8 active=0 idx=0 failed=0 name cver sha
+    local max_jobs=8 active=0 idx=0 failed=0 name cver sha i job_rc
 
     mkdir --parents "${fetch_dir}"
     python3 -B "${SCRIPT_DIR}/cargo_crates.py" plan \
@@ -82,18 +82,28 @@ sync_crates_and_manifest() {
     while IFS=$'\t' read -r name cver sha; do
         [[ -n "${name}" ]] || continue
         idx=$(( idx + 1 ))
-        fetch_crate_dist "${name}" "${cver}" "${sha}" \
-            "${fetch_dir}" "${fetch_dir}/${idx}.dist" &
+        (
+            rc=0
+            fetch_crate_dist "${name}" "${cver}" "${sha}" \
+                "${fetch_dir}" "${fetch_dir}/${idx}.dist" || rc="${?}"
+            printf '%d\n' "${rc}" > "${fetch_dir}/${idx}.rc"
+        ) &
         active=$(( active + 1 ))
         if (( active >= max_jobs )); then
-            wait -n || failed=1
+            wait -n || true
             active=$(( active - 1 ))
         fi
     done < "${missing_tsv}"
 
-    while (( active > 0 )); do
-        wait -n || failed=1
-        active=$(( active - 1 ))
+    wait || true
+    for (( i = 1; i <= idx; i++ )); do
+        job_rc=1
+        if [[ -f "${fetch_dir}/${i}.rc" ]]; then
+            job_rc="$(cat "${fetch_dir}/${i}.rc")"
+        fi
+        if [[ "${job_rc}" != "0" ]]; then
+            failed=1
+        fi
     done
     if (( failed != 0 )); then
         return 1

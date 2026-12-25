@@ -563,8 +563,85 @@ test_mail_mcp_pr_branch_and_local_skip() {
         "update-mail-mcp.sh skips version on open PR branch"
 }
 
+setup_mail_mcp_parallel_work() {
+    local work="${1}"
+    local count="${2}"
+    local src_stage="${work}/src-stage/mail-mcp-0.7.5"
+    local i crate_name crate_file sha
+
+    setup_mail_mcp_work "${work}"
+    for (( i = 1; i <= count; i++ )); do
+        crate_name="$(printf 'par-crate-%02d' "${i}")"
+        crate_file="${work}/fixtures/${crate_name}-1.0.0.crate"
+        printf 'parallel-payload-%02d\n' "${i}" > "${crate_file}"
+        sha="$(sha256sum "${crate_file}" | awk '{print $1}')"
+        cat >> "${src_stage}/Cargo.lock" << EOF
+
+[[package]]
+name = "${crate_name}"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "${sha}"
+EOF
+    done
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/v0.7.5.tar.gz" --gzip "mail-mcp-0.7.5"
+}
+
+test_mail_mcp_parallel_downloads() {
+    local work="${TMP_DIR}/mm-parallel-ok"
+    local pkg_dir="${work}/repo/net-mail/mail-mcp"
+    local ebuild_content manifest_content crate_name i
+    local rc=0
+
+    setup_mail_mcp_parallel_work "${work}" 12
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+        "${work}/repo/.scripts/update-mail-mcp.sh" "v0.7.5" \
+        >/dev/null || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "update-mail-mcp.sh downloads >max_jobs crates in parallel"
+    ebuild_content="$(cat "${pkg_dir}/mail-mcp-0.7.5.ebuild")"
+    manifest_content="$(cat "${pkg_dir}/Manifest")"
+    for (( i = 1; i <= 12; i++ )); do
+        crate_name="$(printf 'par-crate-%02d' "${i}")"
+        assert_contains "${ebuild_content}" "${crate_name}@1.0.0" \
+            "update-mail-mcp.sh adds ${crate_name} to CRATES"
+        assert_contains "${manifest_content}" \
+            "DIST ${crate_name}-1.0.0.crate " \
+            "update-mail-mcp.sh adds ${crate_name} to Manifest"
+    done
+    python3 "${SCRIPT_DIR}/check-manifests.py" "${work}/repo" >/dev/null
+
+    work="${TMP_DIR}/mm-parallel-fail"
+    pkg_dir="${work}/repo/net-mail/mail-mcp"
+    setup_mail_mcp_parallel_work "${work}" 12
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+    rc=0
+    CURL_FAIL_ON="par-crate-10-1.0.0.crate" \
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+        "${work}/repo/.scripts/update-mail-mcp.sh" "v0.7.5" \
+        >/dev/null 2>&1 || rc="${?}"
+    if (( rc == 0 )); then
+        fail "update-mail-mcp.sh should fail when a parallel crate fails"
+    fi
+    if [[ ! -f "${pkg_dir}/mail-mcp-0.6.2.ebuild" || \
+        -e "${pkg_dir}/mail-mcp-0.7.5.ebuild" ]]; then
+        fail "update-mail-mcp.sh mutated ebuilds on parallel download failure"
+    fi
+    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
+        fail "update-mail-mcp.sh modified Manifest on parallel failure"
+    fi
+}
+
 test_cargo_crates_unit_tests
 test_mail_mcp_happy_path_and_failures_atomic
 test_mail_mcp_cargo_lock_validation_atomic
 test_mail_mcp_pr_branch_and_local_skip
+test_mail_mcp_parallel_downloads
 echo "All update-mail-mcp tests passed."
