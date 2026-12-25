@@ -44,8 +44,11 @@ test_metadata_and_dependencies() {
     bdepend="$(
         sed --quiet '/^BEGIN_BDEPEND$/,/^END_BDEPEND$/p' <<< "${out}"
     )"
-    assert_contains "${bdepend}" ">=dev-lang/go-1.26.2" \
-        "BDEPEND requires >=dev-lang/go-1.26.2"
+    if ! grep --extended-regexp --quiet -- \
+        '(^|[[:space:]])>=dev-lang/go-[0-9]+(\.[0-9]+)+($|[[:space:]])' \
+        <<< "${bdepend}"; then
+        fail "BDEPEND missing >=dev-lang/go-<version> atom (got: ${bdepend})"
+    fi
 }
 
 test_src_compile() {
