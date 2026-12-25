@@ -414,3 +414,27 @@ src_install() {
 
 	dodoc "${DOCS[@]}"
 }
+
+pkg_postinst() {
+	local show_notice=0
+	if [[ -z ${REPLACING_VERSIONS} ]]; then
+		show_notice=1
+	else
+		local v
+		for v in ${REPLACING_VERSIONS}; do
+			if ver_test "${v}" -lt 0.7.5; then
+				show_notice=1
+				break
+			fi
+		done
+	fi
+
+	if (( show_notice )); then
+		elog "Create /etc/${PN}/config.toml (mode 0600, owned by root:root)"
+		elog "before starting ${PN}.service (required by ConditionPathExists=)."
+		elog "Optionally configure non-secret settings in /etc/${PN}/${PN}.env"
+		elog "using /etc/${PN}/${PN}.env.example as a template."
+		elog "Then enable the service:"
+		elog "  systemctl enable --now ${PN}.service"
+	fi
+}
