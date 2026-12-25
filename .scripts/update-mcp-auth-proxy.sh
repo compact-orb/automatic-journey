@@ -68,16 +68,20 @@ build_deps_tarball() {
 
     (
         cd "${src_dir}"
-        GOMODCACHE="${cache_root}/go-mod" go mod download -modcacherw
+        GOMODCACHE="${cache_root}/go-mod" GOTOOLCHAIN=local \
+            go mod download -modcacherw
     )
-    XZ_OPT='-T0 -9' tar \
+    XZ_OPT='-9 --threads=1' tar \
+        --auto-compress \
+        --create \
         --directory="${cache_root}" \
+        --file="${deps_path}" \
         --group=0 \
         --mtime='UTC 1970-01-01' \
         --numeric-owner \
         --owner=0 \
         --sort=name \
-        -acf "${deps_path}" go-mod
+        go-mod
 }
 
 parse_updater_args usage "${@}"

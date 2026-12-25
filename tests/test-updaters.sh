@@ -180,6 +180,10 @@ setup_mcp_auth_proxy_work() {
     cat << 'EOF' > "${work}/bin/go"
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "${GOTOOLCHAIN:-}" != "local" ]]; then
+    printf 'expected GOTOOLCHAIN=local, got %q\n' "${GOTOOLCHAIN:-}" >&2
+    exit 1
+fi
 mkdir --parents "${GOMODCACHE}/cache/download"
 printf 'module mock\n' > "${GOMODCACHE}/cache/download/mock.mod"
 EOF
@@ -2130,6 +2134,9 @@ test_mcp_auth_proxy_happy_path_and_failures_atomic() {
     local work="${TMP_DIR}/map-ok"
     local pkg_dir="${work}/repo/net-proxy/mcp-auth-proxy"
     local rel_dir="${work}/release-assets"
+    local work2="${TMP_DIR}/map-ok-repeat"
+    local pkg_dir2="${work2}/repo/net-proxy/mcp-auth-proxy"
+    local rel_dir2="${work2}/release-assets"
     local ebuild_content manifest_content tags
     local rc=0
 
@@ -2171,6 +2178,29 @@ test_mcp_auth_proxy_happy_path_and_failures_atomic() {
         "asset=mcp-auth-proxy-2.11.5-deps.tar.xz" \
         "release.env records deps asset filename"
     python3 "${SCRIPT_DIR}/check-manifests.py" "${work}/repo" >/dev/null
+
+    setup_mcp_auth_proxy_work "${work2}"
+    rc=0
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    GOTOOLCHAIN="auto" \
+    MOCK_GIT_LS_REMOTE_OUT="${tags}" \
+    NET_CURL_RETRIES=0 \
+    NET_GIT_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work2}/bin:${PATH}" \
+    RELEASE_ASSETS_DIR="${rel_dir2}" \
+    XZ_OPT='-T2 -9' \
+        "${work2}/repo/.scripts/update-mcp-auth-proxy.sh" >/dev/null ||
+        rc="${?}"
+    assert_eq "0" "${rc}" \
+        "update-mcp-auth-proxy.sh succeeds with ambient XZ_OPT"
+    if ! cmp --quiet \
+        "${rel_dir}/mcp-auth-proxy-2.11.5-deps.tar.xz" \
+        "${rel_dir2}/mcp-auth-proxy-2.11.5-deps.tar.xz"; then
+        fail "update-mcp-auth-proxy.sh deps tarball is not deterministic"
+    fi
+    assert_eq "${manifest_content}" "$(cat "${pkg_dir2}/Manifest")" \
+        "update-mcp-auth-proxy.sh produces identical Manifest across runs"
 
     work="${TMP_DIR}/map-fail"
     pkg_dir="${work}/repo/net-proxy/mcp-auth-proxy"

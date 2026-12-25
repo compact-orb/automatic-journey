@@ -66,6 +66,7 @@ jobs:
       - name: Run Update Script
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GOTOOLCHAIN: local
           RELEASE_ASSETS_DIR: ${{ runner.temp }}/release-assets
           SCRIPT: ${{ inputs.script }}
           SCRIPT_ARG: ${{ inputs.script-arg }}
