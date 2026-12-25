@@ -16,6 +16,9 @@ COMMIT_MSG=""
 TARGET_DIR=""
 AUTHOR_NAME="github-actions[bot]"
 AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+PR_BODY_MAX_CHARS=60000
+MANIFEST_INLINE_MAX_LINES=50
+MANIFEST_INLINE_MAX_BYTES=16384
 
 usage() {
     cat << 'EOF'
@@ -121,8 +124,9 @@ if [[ -z "${REPO}" || -z "${BASE_OID}" ]]; then
 fi
 
 tmp_index="$(mktemp)"
+tmp_pr_body="$(mktemp)"
 cleanup() {
-    rm --force "${tmp_index}"
+    rm --force "${tmp_index}" "${tmp_pr_body}"
 }
 trap cleanup EXIT
 
@@ -186,9 +190,29 @@ build_pr_body() {
     done <<< "${diff_out}"
 
     if (( manifest_changed == 1 )) && [[ -f "${TARGET_DIR}/Manifest" ]]; then
-        printf '\n### Manifest Checksums\n\n```\n'
-        cat "${TARGET_DIR}/Manifest"
-        printf '```\n'
+        local manifest_path="${TARGET_DIR}/Manifest"
+        local manifest_lines=0
+        local manifest_entries=0
+        local manifest_bytes=0
+
+        manifest_lines="$(wc -l < "${manifest_path}" | tr -d '[:space:]')"
+        manifest_bytes="$(wc -c < "${manifest_path}" | tr -d '[:space:]')"
+        manifest_entries="$(
+            awk 'NF { count++ } END { print count + 0 }' "${manifest_path}"
+        )"
+
+        printf '\n### Manifest Checksums\n\n'
+        if (( manifest_lines <= MANIFEST_INLINE_MAX_LINES &&
+            manifest_bytes <= MANIFEST_INLINE_MAX_BYTES )); then
+            printf '```\n'
+            cat "${manifest_path}"
+            printf '```\n'
+        else
+            printf 'Manifest has %s entries (%s bytes), ' \
+                "${manifest_entries}" "${manifest_bytes}"
+            printf 'exceeding the inline PR body limit.\n'
+            printf 'Review the full `%s` in the PR diff.\n' "${manifest_path}"
+        fi
     else
         manifest_changed=0
     fi
@@ -229,7 +253,23 @@ build_pr_body() {
     fi
 }
 
-PR_BODY="$(build_pr_body)"
+write_pr_body() {
+    local out_file="${1}"
+    local body=""
+    local notice=""
+    local keep_chars=0
+
+    body="$(build_pr_body)" || return 1
+    if (( ${#body} > PR_BODY_MAX_CHARS )); then
+        notice=$'\n\n...(truncated to fit GitHub PR body limit; '
+        notice+='see PR diff for full details)'
+        keep_chars=$(( PR_BODY_MAX_CHARS - ${#notice} ))
+        body="${body:0:keep_chars}${notice}"
+    fi
+    printf '%s\n' "${body}" > "${out_file}"
+}
+
+write_pr_body "${tmp_pr_body}"
 
 is_pr_permission_error() {
     case "${1}" in
@@ -252,7 +292,7 @@ create_pr_attempt() {
     if create_out="$(
         net_gh_once pr create \
             --base "${BASE_BRANCH}" \
-            --body "${PR_BODY}" \
+            --body-file "${tmp_pr_body}" \
             --head "${PR_BRANCH}" \
             --repo "${REPO}" \
             --title "${COMMIT_MSG}" 2>&1
@@ -274,7 +314,7 @@ create_pr_attempt() {
             printf 'Updating existing PR #%s on %s.\n' \
                 "${existing_pr}" "${REPO}"
             net_gh pr edit "${existing_pr}" \
-                --body "${PR_BODY}" \
+                --body-file "${tmp_pr_body}" \
                 --repo "${REPO}" \
                 --title "${COMMIT_MSG}"
             return "${?}"
@@ -308,7 +348,7 @@ if [[ -n "${EXISTING_PR}" ]]; then
     else
         printf 'Updating existing PR #%s on %s.\n' "${EXISTING_PR}" "${REPO}"
         net_gh pr edit "${EXISTING_PR}" \
-            --body "${PR_BODY}" \
+            --body-file "${tmp_pr_body}" \
             --repo "${REPO}" \
             --title "${COMMIT_MSG}"
     fi
