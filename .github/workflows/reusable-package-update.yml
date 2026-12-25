@@ -8,6 +8,11 @@ on:
         description: Optional PR and commit message override
         required: false
         type: string
+      go-version:
+        default: ''
+        description: Optional Go toolchain version to install before update
+        required: false
+        type: string
       script:
         description: Path to package update script
         required: true
@@ -36,6 +41,7 @@ jobs:
     outputs:
       artifact-name: ${{ steps.target.outputs.artifact-name }}
       has-changes: ${{ steps.check-changes.outputs.has-changes }}
+      has-release-assets: ${{ steps.check-changes.outputs.has-release-assets }}
       path: ${{ steps.target.outputs.path }}
 
     steps:
@@ -43,6 +49,13 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Setup Go
+        if: inputs.go-version != ''
+        uses: actions/setup-go@v7
+        with:
+          cache: false
+          go-version: ${{ inputs.go-version }}
 
       - name: Validate Target
         id: target
@@ -53,6 +66,7 @@ jobs:
       - name: Run Update Script
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ASSETS_DIR: ${{ runner.temp }}/release-assets
           SCRIPT: ${{ inputs.script }}
           SCRIPT_ARG: ${{ inputs.script-arg }}
           TARGET: ${{ steps.target.outputs.path }}
@@ -61,6 +75,7 @@ jobs:
       - name: Check for Changes
         id: check-changes
         env:
+          RELEASE_ASSETS_DIR: ${{ runner.temp }}/release-assets
           TARGET: ${{ steps.target.outputs.path }}
         run: ./.scripts/reusable-package-update.sh check-changes
 
@@ -79,6 +94,15 @@ jobs:
           if-no-files-found: error
           name: ${{ steps.target.outputs.artifact-name }}
           path: ${{ steps.target.outputs.path }}
+          retention-days: 1
+
+      - name: Upload Release Assets
+        if: steps.check-changes.outputs.has-release-assets == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          if-no-files-found: error
+          name: ${{ steps.target.outputs.artifact-name }}-release
+          path: ${{ runner.temp }}/release-assets
           retention-days: 1
 
   open-pr:
@@ -108,6 +132,21 @@ jobs:
           ARTIFACT_DIR: ${{ runner.temp }}/package-artifact
           TARGET: ${{ needs.update.outputs.path }}
         run: ./.scripts/reusable-package-update.sh restore-artifact
+
+      - name: Download Release Assets
+        if: needs.update.outputs.has-release-assets == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.update.outputs.artifact-name }}-release
+          path: ${{ runner.temp }}/release-assets
+
+      - name: Publish Release Assets
+        if: needs.update.outputs.has-release-assets == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ASSETS_DIR: ${{ runner.temp }}/release-assets
+          TARGET: ${{ needs.update.outputs.path }}
+        run: ./.scripts/reusable-package-update.sh publish-release
 
       - name: Open Pull Request
         env:

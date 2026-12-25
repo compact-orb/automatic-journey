@@ -199,6 +199,7 @@ _render_chrome_ebuild() {
     sed \
         --expression='s/^KEYWORDS=".*"/KEYWORDS="-* amd64"/' \
         --expression='s/^src_install()/upstream_src_install()/' \
+        --expression='s/^\(\t*\)unpacker$/\1unpacker "${MY_P}_amd64.deb"/' \
         --expression="${src_uri_expr}" \
         --expression="${nofetch_expr}" \
         --expression="${pretend_expr}" \
@@ -221,10 +222,8 @@ src_install() {
     upstream_src_install
 
     einfo "Installing ChromeOS Atlas libwidevinecdm.so..."
-    local cdm_base="${ED}/${CHROME_HOME}/WidevineCdm/_platform_specific"
-    local target_dir="${cdm_base}/linux_x64"
-    cp "${DISTDIR}/__WIDEVINE_DIST__" "${target_dir}/libwidevinecdm.so" || \
-        die "Failed to copy Widevine CDM"
+    insinto "/${CHROME_HOME}/WidevineCdm/_platform_specific/linux_x64"
+    newins "${DISTDIR}/__WIDEVINE_DIST__" libwidevinecdm.so
 
     # Add ChromeOS User-Agent and GPU video acceleration flags
     local chrome_ua="Mozilla/5.0 (X11; CrOS x86_64 10066.0.0)"

@@ -1,0 +1,24 @@
+name: Update mail-mcp
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 20 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-update/mail-mcp
+  cancel-in-progress: false
+
+jobs:
+  update-mail-mcp:
+    name: Update mail-mcp
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/reusable-package-update.yml
+    with:
+      script: ./.scripts/update-mail-mcp.sh
+      target: net-mail/mail-mcp

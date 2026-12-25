@@ -36,7 +36,7 @@ DEPEND="
 	media-libs/libpng:=
 	media-libs/libsdl3
 	net-misc/curl
-	sys-libs/zlib:=
+	virtual/zlib:=
 	x11-libs/libXi
 "
 RDEPEND="
@@ -59,14 +59,16 @@ src_configure() {
 	AR=llvm-ar
 	CC=${CHOST}-clang
 	CXX=${CHOST}-clang++
+	LD=ld.lld
 	NM=llvm-nm
+	OBJDUMP=llvm-objdump
 	RANLIB=llvm-ranlib
 	append-cxxflags "-DNDEBUG"
 	append-ldflags "-fuse-ld=lld"
 	strip-unsupported-flags
 	# Disable hardened _FORTIFY_SOURCE redirects to *_chk symbols, which
 	# conflict with mcpelauncher's libc_shim/Bionic wrapper functions.
-	append-flags "-D_FORTIFY_SOURCE=0"
+	append-flags -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
 	export HOST_CC="$(tc-getBUILD_CC)"
 	export HOST_CXX="$(tc-getBUILD_CXX)"
 	tc-export CC CXX LD AR NM OBJDUMP RANLIB PKG_CONFIG

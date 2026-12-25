@@ -22,7 +22,7 @@ CONFIG_CHECK="NET INET NET_UDP_TUNNEL CRYPTO_ALGAPI"
 src_compile() {
 	local modlist=( amneziawg=net:src::module )
 	local modargs=(
-		KERNELDIR=${KV_OUT_DIR}
+		KERNELDIR="${KV_OUT_DIR}"
 	)
 	use debug && modargs+=( CONFIG_AMNEZIAWG_DEBUG=y )
 	linux-mod-r1_src_compile

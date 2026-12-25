@@ -123,7 +123,8 @@ src_install() {
 	dobin "$(cargo_target_dir)/${PN}"
 	systemd_newunit "${FILESDIR}"/vaultwarden-1.33.2.service "${PN}".service
 	if [[ -f "${T}/${PN}-db.conf" ]]; then
-		local UNIT_DIR="$(systemd_get_systemunitdir)"
+		local UNIT_DIR
+		UNIT_DIR="$(systemd_get_systemunitdir)"
 		insinto "${UNIT_DIR#"${EPREFIX}"}/${PN}".service.d
 		doins "${T}/${PN}-db.conf"
 	fi

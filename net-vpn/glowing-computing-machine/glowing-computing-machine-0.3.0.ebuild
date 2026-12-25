@@ -70,6 +70,8 @@ src_test() {
 }
 
 src_install() {
+	local unitdir
+	unitdir="$(systemd_get_systemunitdir)"
 	emake \
 		BINDIR="${EPREFIX}/usr/bin" \
 		CONTROL_GROUP="gcm-control" \
@@ -81,7 +83,7 @@ src_install() {
 		PREFIX="${EPREFIX}/usr" \
 		SYSCONFDIR="${EPREFIX}/etc" \
 		SYSCTL_CONFDIR="${EPREFIX}/etc/sysctl.d" \
-		SYSTEMD_UNITDIR="$(systemd_get_systemunitdir)" \
+		SYSTEMD_UNITDIR="${EPREFIX}${unitdir#"${EPREFIX}"}" \
 		SYSUSERSDIR="${EPREFIX}/usr/lib/sysusers.d" \
 		install
 	# Account creation is handled by acct-user/gcm-control and
@@ -93,8 +95,8 @@ src_install() {
 pkg_postinst() {
 	if [[ -z "${ROOT}" ]]; then
 		if command -v sysctl >/dev/null 2>&1; then
-			sysctl --load "${EROOT}/etc/sysctl.d/90-gcm.conf" >/dev/null \
-				|| ewarn "sysctl --load ${EROOT}/etc/sysctl.d/90-gcm.conf failed; run manually."
+			sysctl --load "${EROOT%/}/etc/sysctl.d/90-gcm.conf" >/dev/null \
+				|| ewarn "sysctl --load ${EROOT%/}/etc/sysctl.d/90-gcm.conf failed; run manually."
 		fi
 		if command -v nmcli >/dev/null 2>&1 \
 			&& systemd_is_booted \
@@ -110,11 +112,11 @@ pkg_postinst() {
 	fi
 
 	elog "Quick setup:"
-	elog "  1. Edit ${EROOT}/etc/gcm/config.env and ${EROOT}/etc/gcm/excludes.cidr"
+	elog "  1. Edit ${EROOT%/}/etc/gcm/config.env and ${EROOT%/}/etc/gcm/excludes.cidr"
 	elog "  2. Authenticate Windscribe: gcm login (and gcm p2p login if WS_P2P_ENABLED=1)"
-	elog "  3. For P2P, place bootstrap.secret and control.secret in ${EROOT}/etc/gcm/ (0600), then run: gcm p2p register --control-url <url>"
+	elog "  3. For P2P, place bootstrap.secret and control.secret in ${EROOT%/}/etc/gcm/ (0600), then run: gcm p2p register --control-url <url>"
 	elog "  4. Enable & start tunnel: gcm connect"
-	elog "  5. Control server uses ${EROOT}/etc/gcm-control/{bootstrap,control}.secret and ${EROOT}/etc/gcm-control/config.env (0600)"
+	elog "  5. Control server uses ${EROOT%/}/etc/gcm-control/{bootstrap,control}.secret and ${EROOT%/}/etc/gcm-control/config.env (0600)"
 	elog "  6. Optional early-boot lockdown: systemctl enable gcm-boot-killswitch.service (unlock with gcm disconnect)"
 	elog "Note: upgrades do not auto-restart active gcm services; restart gcm-tunnel / gcm-control manually when ready."
 }

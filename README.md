@@ -132,7 +132,7 @@ For the full list of PlayStation 4 graphics patches and their origins, see
 
 ## Packages
 
-The overlay maintains 15 packages across 9 categories:
+The overlay maintains 16 packages across 10 categories:
 
 - **`acct-group`**:
   - `acct-group/gcm-control`: Group for `net-vpn/glowing-computing-machine`.
@@ -148,7 +148,12 @@ The overlay maintains 15 packages across 9 categories:
   - `games-util/mcpelauncher-ui-qt`: Minecraft Bedrock Launcher for Linux (UI).
   - `games-util/nightcap`: Android x86-64 Roblox compatibility runtime.
 - **`net-mail`**:
-  - `net-mail/mail-mcp`: IMAP/SMTP/EWS/Graph API MCP server in Rust.
+  - `net-mail/mail-mcp`: IMAP/SMTP/EWS/Graph API MCP server in Rust (`0.7.5`,
+    with `mail-mcp.service` loading `/etc/mail-mcp/config.toml` via
+    `LoadCredential=` and non-secret transport vars from `mail-mcp.env`).
+- **`net-proxy`**:
+  - `net-proxy/mcp-auth-proxy`: OAuth/auth reverse proxy for MCP servers
+    (`2.11.5`, pre-vendored Go module deps release tarball).
 - **`net-vpn`**:
   - `net-vpn/amneziawg-modules`: AmneziaWG Linux kernel module.
   - `net-vpn/glowing-computing-machine`: Windscribe WireGuard split-tunneler,
@@ -156,7 +161,7 @@ The overlay maintains 15 packages across 9 categories:
   - `net-vpn/windscribe-bin`: Windscribe VPN desktop client (prebuilt binary).
 - **`sec-policy`**:
   - `sec-policy/apparmor-d`: AppArmor profiles and abstractions from
-    `apparmor.d`.
+    `apparmor.d` (pre-vendored Go module deps release tarball).
 - **`www-apps`**:
   - `www-apps/vaultwarden-web`: Prebuilt web vault frontend for Vaultwarden.
 - **`www-client`**:
@@ -209,8 +214,9 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
   - `tests/test-update-chrome.sh`: `.scripts/update-chrome.sh`.
   - `tests/test-updaters.sh`: package updater scripts (`update-windscribe.sh`,
     `update-amneziawg-modules.sh`, `update-mcpelauncher.sh`,
-    `update-nightcap.sh`, `update-vaultwarden.sh`, and
-    `update-vaultwarden-web.sh`) and `tests/test_git_crates.py` (unit tests
+    `update-nightcap.sh`, `update-vaultwarden.sh`,
+    `update-vaultwarden-web.sh`, `update-mail-mcp.sh`, and
+    `update-mcp-auth-proxy.sh`) and `tests/test_git_crates.py` (unit tests
     for `.scripts/git_crates.py`).
   - `tests/test-vaultwarden-ebuild.sh`: `app-admin/vaultwarden` ebuild metadata
     and hook tests.
@@ -222,16 +228,19 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
 
 ## Automated Update Workflows
 
-Seven workflows under `.github/workflows/` run daily at `20:00 UTC` and
-support manual `workflow_dispatch`. All seven delegate to
+Nine workflows under `.github/workflows/` run daily at `20:00 UTC` and
+support manual `workflow_dispatch`. All nine delegate to
 `reusable-package-update.yml`, which splits execution into two jobs:
 
-- **`update`** (read-only permissions): Runs the updater script, checks for
-  changes in the target package directory, runs `./lint.sh` only when changes
-  exist, and uploads the updated directory as a workflow artifact.
-- **`open-pr`** (write permissions): Downloads and restores the artifact, then
-  opens or updates a pull request on `auto-update/<pkg>` via
-  `.scripts/github-pr.sh`.
+- **`update`** (read-only permissions): Optionally installs Go (`go-version`),
+  runs the updater script, checks for changes in the target package directory
+  (and optional staged release assets under `RELEASE_ASSETS_DIR`), runs
+  `./lint.sh` only when changes exist, and uploads the updated directory (plus
+  any `-release` artifact) as workflow artifacts.
+- **`open-pr`** (write permissions): Downloads and restores the artifact,
+  idempotently creates/uploads any staged `deps/<pn>-<pv>` GitHub Release asset
+  via `publish-release`, then opens or updates a pull request on
+  `auto-update/<pkg>` via `.scripts/github-pr.sh`.
 
 Repository settings under **Settings -> Actions -> General -> Workflow
 permissions** must enable **Allow GitHub Actions to create and approve pull
@@ -251,6 +260,11 @@ Workflows:
   `.scripts/update-chrome.sh`. Scheduled runs also verify `libwidevinecdm.so`
   when ebuild filenames match, while manual `workflow_dispatch` runs skip the
   upstream pre-check to force a full sync.
+- **`update-mail-mcp.yml`**: Updates `net-mail/mail-mcp` via
+  `.scripts/update-mail-mcp.sh` and `reusable-package-update.yml`.
+- **`update-mcp-auth-proxy.yml`**: Updates `net-proxy/mcp-auth-proxy` via
+  `.scripts/update-mcp-auth-proxy.sh` and `reusable-package-update.yml`
+  (with `go-version: '1.26'` and `deps/mcp-auth-proxy-<pv>` release assets).
 - **`update-mcpelauncher.yml`**: Updates `games-util/mcpelauncher` and
   `games-util/mcpelauncher-ui-qt` via `.scripts/update-mcpelauncher.sh` and
   `reusable-package-update.yml`.

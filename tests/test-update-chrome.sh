@@ -122,12 +122,12 @@ test_chrome_offline_render_and_rewrites() {
     assert_contains "${ebuild_text}" \
         "https://example.invalid/libwidevinecdm.so -> ${expected_wv_dist}" \
         "rendered ebuild uses EAPI 8 SRC_URI arrow renaming for Widevine"
-    local expected_cp
-    expected_cp="cp \"\${DISTDIR}/${expected_wv_dist}\""
-    expected_cp+=" \"\${target_dir}/libwidevinecdm.so\""
+    local expected_ins
+    expected_ins="newins \"\${DISTDIR}/${expected_wv_dist}\""
+    expected_ins+=" libwidevinecdm.so"
     assert_contains "${ebuild_text}" \
-        "${expected_cp}" \
-        "rendered ebuild copies hashed Widevine distfile to libwidevinecdm.so"
+        "${expected_ins}" \
+        "rendered ebuild installs hashed Widevine distfile via newins"
     assert_contains "${ebuild_text}" 'sync the automatic-journey overlay' \
         "rendered ebuild rewrites pkg_nofetch"
     assert_not_contains "${ebuild_text}" 'arm64' \
@@ -523,6 +523,10 @@ EOF
         export CHROME_HOME="${chrome_home}"
         einfo() { :; }
         dodir() { mkdir --parents "${ED}/${1}"; }
+        insinto() { _INSDIR="${ED}/${1#/}"; mkdir --parents "${_INSDIR}"; }
+        newins() {
+            install -m 0644 "${1}" "${_INSDIR}/${2}" || die "newins failed"
+        }
         die() { printf '%s\n' "${*}" >&2; exit 1; }
         # shellcheck source=/dev/null
         source "${staged}"
@@ -532,7 +536,7 @@ EOF
 
     assert_eq "mock-widevine-so" \
         "$(cat "${ed_dir}/${cdm_rel}/libwidevinecdm.so")" \
-        "src_install copies libwidevinecdm.so"
+        "src_install installs libwidevinecdm.so"
     assert_contains "$(cat "${ed_dir}/etc/default/google-chrome")" \
         'Chrome/130.0.0.0' \
         "src_install writes ChromeOS user agent to /etc/default/google-chrome"
@@ -564,6 +568,10 @@ EOF
         export CHROME_HOME="${chrome_home}"
         einfo() { :; }
         dodir() { mkdir --parents "${ED}/${1}"; }
+        insinto() { _INSDIR="${ED}/${1#/}"; mkdir --parents "${_INSDIR}"; }
+        newins() {
+            install -m 0644 "${1}" "${_INSDIR}/${2}" || die "newins failed"
+        }
         die() { printf '%s\n' "${*}" >&2; exit 1; }
         # shellcheck source=/dev/null
         source "${staged}"
@@ -597,6 +605,10 @@ EOF
         export CHROME_HOME="${chrome_home}"
         einfo() { :; }
         dodir() { mkdir --parents "${ED}/${1}"; }
+        insinto() { _INSDIR="${ED}/${1#/}"; mkdir --parents "${_INSDIR}"; }
+        newins() {
+            install -m 0644 "${1}" "${_INSDIR}/${2}" || die "newins failed"
+        }
         die() { printf '%s\n' "${*}" >&2; exit 1; }
         # shellcheck source=/dev/null
         source "${staged}"

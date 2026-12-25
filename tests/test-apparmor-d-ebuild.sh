@@ -58,11 +58,9 @@ run_src_prepare() {
     (
         set +e
         cd "${work}" || exit 1
-        export PV="${EBUILD_PV}" P="${EBUILD_P}"
+        export PN="apparmor-d" PV="${EBUILD_PV}" P="${EBUILD_P}"
         export WORKDIR="${work}" FILESDIR="${work}/files"
-        export EGO_SUM_SRC_URI=""
         inherit() { :; }
-        go-module_set_globals() { :; }
         default() { :; }
         die() { printf 'DIE:%s\n' "${1}" >&2; exit 42; }
         # shellcheck disable=SC1090
@@ -194,13 +192,11 @@ run_pkg_postinst() {
     (
         set +e
         export PATH="${work}/bin:${PATH}"
-        export PV="${EBUILD_PV}" P="${EBUILD_P}"
+        export PN="apparmor-d" PV="${EBUILD_PV}" P="${EBUILD_P}"
         export WORKDIR="${work}" FILESDIR="${work}/files"
-        export EGO_SUM_SRC_URI=""
         export ROOT="${root_val}"
         export REPLACING_VERSIONS="${replacing}"
         inherit() { :; }
-        go-module_set_globals() { :; }
         elog() { printf 'ELOG:%s\n' "${*}"; }
         ewarn() { printf 'EWARN:%s\n' "${*}"; }
         use() { [[ "${1}" == "tools" && "${use_tools}" == "1" ]]; }
@@ -393,12 +389,10 @@ run_src_install() {
     (
         set +e
         cd "${work}" || exit 1
-        export PV="${EBUILD_PV}" P="${EBUILD_P}"
+        export PN="apparmor-d" PV="${EBUILD_PV}" P="${EBUILD_P}"
         export WORKDIR="${work}" FILESDIR="${work}/files"
-        export EGO_SUM_SRC_URI=""
         export EPREFIX="${eprefix_val}"
         inherit() { :; }
-        go-module_set_globals() { :; }
         systemd_get_systemunitdir() {
             printf '%s/usr/lib/systemd/system\n' "${EPREFIX}"
         }

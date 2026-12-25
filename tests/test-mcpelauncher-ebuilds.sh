@@ -111,7 +111,7 @@ test_mcpelauncher_deps() {
         "dev-qt/qtdeclarative:6"
         "dev-qt/qtwebengine:6[widgets]"
         "media-libs/libpng:="
-        "sys-libs/zlib:="
+        "virtual/zlib:="
     )
 
     bdepend="$(read_ebuild_var "${LAUNCHER_EBUILD}" "BDEPEND")"

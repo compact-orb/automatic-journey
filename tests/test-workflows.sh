@@ -133,9 +133,15 @@ assert update_job.get("permissions") == {
 assert update_job.get("outputs", {}) == {
     "artifact-name": "${{ steps.target.outputs.artifact-name }}",
     "has-changes": "${{ steps.check-changes.outputs.has-changes }}",
+    "has-release-assets": (
+        "${{ steps.check-changes.outputs.has-release-assets }}"
+    ),
     "path": "${{ steps.target.outputs.path }}",
 }
 u_steps = {s["name"]: s for s in update_job["steps"]}
+assert u_steps["Setup Go"]["if"] == "inputs.go-version != ''"
+assert u_steps["Setup Go"]["uses"] == "actions/setup-go@v7"
+assert u_steps["Setup Go"]["with"].get("cache") is False
 assert u_steps["Validate Target"]["run"].strip() == (
     "./.scripts/reusable-package-update.sh validate-target"
 )
@@ -164,6 +170,12 @@ assert u_steps["Upload Updated Package"]["uses"] == (
 )
 assert u_steps["Upload Updated Package"]["with"].get("retention-days") == 1
 assert "has-changes == 'true'" in u_steps["Upload Updated Package"]["if"]
+assert u_steps["Upload Release Assets"]["if"] == (
+    "steps.check-changes.outputs.has-release-assets == 'true'"
+)
+assert u_steps["Upload Release Assets"]["uses"] == (
+    "actions/upload-artifact@v7"
+)
 
 pr_job = jobs["open-pr"]
 assert pr_job.get("needs") == "update"
@@ -191,6 +203,18 @@ assert p_steps["Restore Updated Package"]["env"]["TARGET"] == (
 )
 assert p_steps["Restore Updated Package"]["run"].strip() == (
     "./.scripts/reusable-package-update.sh restore-artifact"
+)
+assert p_steps["Download Release Assets"]["if"] == (
+    "needs.update.outputs.has-release-assets == 'true'"
+)
+assert p_steps["Download Release Assets"]["uses"] == (
+    "actions/download-artifact@v8"
+)
+pub_step = p_steps["Publish Release Assets"]
+assert pub_step["if"] == "needs.update.outputs.has-release-assets == 'true'"
+assert pub_step["env"].get("GH_TOKEN") == "${{ secrets.GITHUB_TOKEN }}"
+assert pub_step["run"].strip() == (
+    "./.scripts/reusable-package-update.sh publish-release"
 )
 pr_step = p_steps["Open Pull Request"]
 assert pr_step["env"].get("GH_TOKEN") == "${{ secrets.GITHUB_TOKEN }}"

@@ -30,6 +30,7 @@ RDEPEND="
 	x11-libs/libxkbcommon[X]
 "
 # Needed at build time because src_install runs fowners :windscribe.
+DEPEND="acct-group/windscribe"
 BDEPEND="acct-group/windscribe"
 
 QA_PREBUILT="opt/windscribe/*"

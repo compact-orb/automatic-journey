@@ -1,0 +1,45 @@
+[Unit]
+After=network.target
+Description=OAuth2/OIDC and password authenticating reverse proxy for MCP
+Documentation=https://github.com/sigbit/mcp-auth-proxy
+
+[Service]
+CapabilityBoundingSet=
+DynamicUser=yes
+Environment=DATA_PATH=/var/lib/mcp-auth-proxy
+Environment=LISTEN=127.0.0.1:8002
+Environment=NO_AUTO_TLS=true
+EnvironmentFile=-/etc/mcp-auth-proxy/mcp-auth-proxy.env
+EnvironmentFile=-/etc/mcp-auth-proxy/secrets.env
+ExecStart=/usr/bin/mcp-auth-proxy -- ${MCP_AUTH_PROXY_TARGET}
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+Restart=on-failure
+RestartSec=5s
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+StateDirectory=mcp-auth-proxy
+StateDirectoryMode=0700
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+Type=exec
+UMask=0077
+WorkingDirectory=/var/lib/mcp-auth-proxy
+
+[Install]
+WantedBy=multi-user.target

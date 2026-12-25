@@ -32,13 +32,14 @@ media-sound/audacity ~amd64 ~arm64
 media-sound/helvum ~amd64 ~arm64
 media-video/obs-studio ~amd64 ~arm64
 media-video/shotcut ~amd64 ~arm64
-net-mail/mail-mcp ~amd64
+net-mail/mail-mcp ~amd64 ~arm64
 net-misc/moonlight ~amd64 ~arm64
 net-misc/remmina ~amd64 ~arm64
 net-misc/rclone ~amd64 ~arm64
 net-misc/sunshine ~amd64 ~arm64
 net-p2p/qbittorrent ~amd64 ~arm64
 net-print/gutenprint ~amd64 ~arm64
+net-proxy/mcp-auth-proxy ~amd64 ~arm64
 net-vpn/amneziawg-modules ~amd64 ~arm64
 net-vpn/glowing-computing-machine ~amd64 ~arm64
 net-vpn/windscribe-bin ~amd64 ~arm64

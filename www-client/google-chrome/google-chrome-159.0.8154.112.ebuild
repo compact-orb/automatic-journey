@@ -94,7 +94,7 @@ src_unpack() {
 upstream_src_install() {
 	dodir /
 	cd "${ED}" || die
-	unpacker
+	unpacker "${MY_P}_amd64.deb"
 
 	mv usr/share/doc/${MY_PN} usr/share/doc/${PF} || die
 
@@ -135,10 +135,8 @@ src_install() {
 	upstream_src_install
 
 	einfo "Installing ChromeOS Atlas libwidevinecdm.so..."
-	local cdm_base="${ED}/${CHROME_HOME}/WidevineCdm/_platform_specific"
-	local target_dir="${cdm_base}/linux_x64"
-	cp "${DISTDIR}/libwidevinecdm-f6bc9e480f141416.so" "${target_dir}/libwidevinecdm.so" || \
-		die "Failed to copy Widevine CDM"
+	insinto "/${CHROME_HOME}/WidevineCdm/_platform_specific/linux_x64"
+	newins "${DISTDIR}/libwidevinecdm-f6bc9e480f141416.so" libwidevinecdm.so
 
 	# Add ChromeOS User-Agent and GPU video acceleration flags
 	local chrome_ua="Mozilla/5.0 (X11; CrOS x86_64 10066.0.0)"

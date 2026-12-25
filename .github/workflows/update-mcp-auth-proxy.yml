@@ -1,0 +1,25 @@
+name: Update mcp-auth-proxy
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 20 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-update/mcp-auth-proxy
+  cancel-in-progress: false
+
+jobs:
+  update-mcp-auth-proxy:
+    name: Update mcp-auth-proxy
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/reusable-package-update.yml
+    with:
+      go-version: '1.26'
+      script: ./.scripts/update-mcp-auth-proxy.sh
+      target: net-proxy/mcp-auth-proxy

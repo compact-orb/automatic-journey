@@ -110,6 +110,86 @@ setup_vaultwarden_web_work() {
         > "${fixtures_dir}/bw_web_v2026.11.5.tar.gz"
 }
 
+setup_mail_mcp_work() {
+    local work="${1}"
+    local repo_dir="${work}/repo"
+    local pkg_dir="${repo_dir}/net-mail/mail-mcp"
+    local fixtures_dir="${work}/fixtures"
+    local src_stage="${work}/src-stage/mail-mcp-0.7.5"
+
+    setup_mock_updater_repo "${SCRIPT_DIR}" "${repo_dir}" \
+        "update-mail-mcp.sh"
+    mkdir --parents "${pkg_dir}" "${fixtures_dir}" "${src_stage}"
+    install_mock_curl "${work}/bin"
+    install_mock_git "${work}/bin" "${REAL_GIT}"
+
+    cat > "${pkg_dir}/mail-mcp-0.6.2.ebuild" << 'EOF'
+EAPI=8
+RUST_MIN_VER="1.85.0"
+CRATES="
+	reused-crate@1.0.0
+"
+inherit cargo
+EOF
+    printf 'DIST reused-crate-1.0.0.crate 42 BLAKE2B aa SHA512 bb\n' \
+        > "${pkg_dir}/Manifest"
+    printf '[package]\nname = "mail-mcp"\nrust-version = "1.89"\n' \
+        > "${src_stage}/Cargo.toml"
+    cat > "${src_stage}/Cargo.lock" << 'EOF'
+[[package]]
+name = "mail-mcp"
+version = "0.7.5"
+
+[[package]]
+name = "new-crate"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "reused-crate"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+EOF
+    tar --create --directory="${work}/src-stage" \
+        --file="${fixtures_dir}/v0.7.5.tar.gz" --gzip "mail-mcp-0.7.5"
+    printf 'new-crate-payload\n' > "${fixtures_dir}/new-crate-2.0.0.crate"
+}
+
+setup_mcp_auth_proxy_work() {
+    local work="${1}"
+    local repo_dir="${work}/repo"
+    local pkg_dir="${repo_dir}/net-proxy/mcp-auth-proxy"
+    local fixtures_dir="${work}/fixtures"
+    local src_stage="${work}/src-stage/mcp-auth-proxy-2.11.5"
+
+    setup_mock_updater_repo "${SCRIPT_DIR}" "${repo_dir}" \
+        "update-mcp-auth-proxy.sh"
+    mkdir --parents "${pkg_dir}" "${fixtures_dir}" "${src_stage}"
+    install_mock_curl "${work}/bin"
+    install_mock_git "${work}/bin" "${REAL_GIT}"
+
+    cat << 'EOF' > "${work}/bin/go"
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir --parents "${GOMODCACHE}/cache/download"
+printf 'module mock\n' > "${GOMODCACHE}/cache/download/mock.mod"
+EOF
+    chmod +x "${work}/bin/go"
+
+    cat > "${pkg_dir}/mcp-auth-proxy-2.10.0.ebuild" << 'EOF'
+EAPI=8
+inherit go-module
+BDEPEND=">=dev-lang/go-1.25.0"
+EOF
+    printf 'DIST mcp-auth-proxy-2.10.0.tar.gz 10 BLAKE2B aa SHA512 bb\n' \
+        > "${pkg_dir}/Manifest"
+    printf 'module example.com/mcp-auth-proxy\n\ngo 1.26.2\n' \
+        > "${src_stage}/go.mod"
+    tar --create --directory="${work}/src-stage" \
+        --file="${fixtures_dir}/v2.11.5.tar.gz" --gzip \
+        "mcp-auth-proxy-2.11.5"
+}
+
 test_scripts_help_flag() {
     local -a scripts=(
         "check-chrome-upstream.sh"
@@ -118,6 +198,8 @@ test_scripts_help_flag() {
         "sync-chrome.sh"
         "update-amneziawg-modules.sh"
         "update-chrome.sh"
+        "update-mail-mcp.sh"
+        "update-mcp-auth-proxy.sh"
         "update-mcpelauncher.sh"
         "update-nightcap.sh"
         "update-vaultwarden-web.sh"
@@ -137,6 +219,8 @@ test_scripts_help_flag() {
 
     local -a env_updaters=(
         "update-amneziawg-modules.sh"
+        "update-mail-mcp.sh"
+        "update-mcp-auth-proxy.sh"
         "update-mcpelauncher.sh"
         "update-nightcap.sh"
         "update-vaultwarden-web.sh"
@@ -776,6 +860,8 @@ test_updater_validation_error_hints() {
 
     for script in \
         update-amneziawg-modules.sh \
+        update-mail-mcp.sh \
+        update-mcp-auth-proxy.sh \
         update-nightcap.sh \
         update-vaultwarden-web.sh \
         update-vaultwarden.sh \
@@ -1549,6 +1635,252 @@ test_vaultwarden_web_pr_branch_and_local_skip() {
     fi
 }
 
+test_mail_mcp_happy_path_and_failures_atomic() {
+    local work="${TMP_DIR}/mm-ok"
+    local pkg_dir="${work}/repo/net-mail/mail-mcp"
+    local src_stage="${work}/src-stage/mail-mcp-0.7.5"
+    local curl_log="${work}/curl.log"
+    local ebuild_content manifest_content output tags
+    local rc=0
+
+    setup_mail_mcp_work "${work}"
+    tags='1111111111111111111111111111111111111111\trefs/tags/v0.6.2\n'
+    tags+='2222222222222222222222222222222222222222\trefs/tags/v0.7.5\n'
+
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    CURL_LOG="${curl_log}" \
+    MOCK_GIT_LS_REMOTE_OUT="${tags}" \
+    NET_CURL_RETRIES=0 \
+    NET_GIT_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+        "${work}/repo/.scripts/update-mail-mcp.sh" >/dev/null || rc="${?}"
+
+    assert_eq "0" "${rc}" "update-mail-mcp.sh updates from tags"
+    if [[ -e "${pkg_dir}/mail-mcp-0.6.2.ebuild" ]]; then
+        fail "update-mail-mcp.sh did not remove old ebuild"
+    fi
+    ebuild_content="$(cat "${pkg_dir}/mail-mcp-0.7.5.ebuild")"
+    assert_contains "${ebuild_content}" 'RUST_MIN_VER="1.89.0"' \
+        "update-mail-mcp.sh normalizes rust-version 1.89 -> 1.89.0"
+    assert_contains "${ebuild_content}" "new-crate@2.0.0" \
+        "update-mail-mcp.sh adds new crate to CRATES"
+    assert_contains "${ebuild_content}" "reused-crate@1.0.0" \
+        "update-mail-mcp.sh preserves reused crate in CRATES"
+    manifest_content="$(cat "${pkg_dir}/Manifest")"
+    assert_contains "${manifest_content}" \
+        "DIST reused-crate-1.0.0.crate 42 BLAKE2B aa SHA512 bb" \
+        "update-mail-mcp.sh reuses existing Manifest hash"
+    assert_contains "${manifest_content}" "DIST new-crate-2.0.0.crate " \
+        "update-mail-mcp.sh adds fetched new crate to Manifest"
+    assert_not_contains "$(cat "${curl_log}")" "reused-crate-1.0.0.crate" \
+        "update-mail-mcp.sh skips downloading reused crate"
+    python3 "${SCRIPT_DIR}/check-manifests.py" "${work}/repo" >/dev/null
+
+    work="${TMP_DIR}/mm-fail"
+    pkg_dir="${work}/repo/net-mail/mail-mcp"
+    setup_mail_mcp_work "${work}"
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+    rc=0
+    CURL_FAIL_ON="new-crate-2.0.0.crate" \
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+        "${work}/repo/.scripts/update-mail-mcp.sh" "v0.7.5" \
+        >/dev/null 2>&1 || rc="${?}"
+    if (( rc == 0 )); then
+        fail "update-mail-mcp.sh should fail on crate download error"
+    fi
+    if [[ ! -f "${pkg_dir}/mail-mcp-0.6.2.ebuild" || \
+        -e "${pkg_dir}/mail-mcp-0.7.5.ebuild" ]]; then
+        fail "update-mail-mcp.sh mutated ebuilds on download failure"
+    fi
+    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
+        fail "update-mail-mcp.sh modified Manifest on download failure"
+    fi
+
+    work="${TMP_DIR}/mm-gitdep"
+    pkg_dir="${work}/repo/net-mail/mail-mcp"
+    src_stage="${work}/src-stage/mail-mcp-0.7.5"
+    setup_mail_mcp_work "${work}"
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+    cat >> "${src_stage}/Cargo.lock" << 'EOF'
+
+[[package]]
+name = "evil-git"
+version = "0.1.0"
+source = "git+https://github.com/org/evil-git#111111111111"
+EOF
+    tar --create --directory="${work}/src-stage" \
+        --file="${work}/fixtures/v0.7.5.tar.gz" --gzip "mail-mcp-0.7.5"
+    rc=0
+    output="$(
+        CURL_FIXTURES_DIR="${work}/fixtures" \
+        NET_CURL_RETRIES=0 \
+        NET_RETRY_DELAY=0 \
+        PATH="${work}/bin:${PATH}" \
+            "${work}/repo/.scripts/update-mail-mcp.sh" "v0.7.5" 2>&1
+    )" || rc="${?}"
+    if (( rc == 0 )); then
+        fail "update-mail-mcp.sh should reject non-crates.io dep"
+    fi
+    assert_contains "${output}" "unsupported non-crates.io dep" \
+        "update-mail-mcp.sh explains non-crates.io rejection"
+    if [[ ! -f "${pkg_dir}/mail-mcp-0.6.2.ebuild" || \
+        -e "${pkg_dir}/mail-mcp-0.7.5.ebuild" ]]; then
+        fail "update-mail-mcp.sh mutated ebuilds on git dep error"
+    fi
+    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
+        fail "update-mail-mcp.sh modified Manifest on git dep error"
+    fi
+}
+
+test_mail_mcp_pr_branch_and_local_skip() {
+    local work="${TMP_DIR}/mm-skip"
+    local repo_dir="${work}/repo"
+    local pkg_dir="${repo_dir}/net-mail/mail-mcp"
+    local out
+
+    init_test_repo_with_origin "${repo_dir}" "${work}/origin.git"
+    setup_mock_updater_repo "${SCRIPT_DIR}" "${repo_dir}" "update-mail-mcp.sh"
+    mkdir --parents "${pkg_dir}" "${work}/bin"
+    printf 'EAPI=8\nRUST_MIN_VER="1.85.0"\n' \
+        > "${pkg_dir}/mail-mcp-0.6.2.ebuild"
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="initial" --quiet
+    git -C "${repo_dir}" push --quiet origin main
+
+    out="$("${repo_dir}/.scripts/update-mail-mcp.sh" "v0.6.2")"
+    assert_contains "${out}" "already up to date (0.6.2)" \
+        "update-mail-mcp.sh skips matching local version"
+
+    push_pr_branch_ebuild "${repo_dir}" "auto-update/mail-mcp" \
+        "net-mail/mail-mcp" "mail-mcp-0.6.2.ebuild" "mail-mcp-0.7.5.ebuild"
+    install_mock_gh "${work}/bin"
+    out="$(
+        GITHUB_REPOSITORY="owner/repo" \
+        MOCK_GH_PR_OUT="46" \
+        PATH="${work}/bin:${PATH}" \
+        PR_BRANCH="auto-update/mail-mcp" \
+            "${repo_dir}/.scripts/update-mail-mcp.sh" "v0.7.5"
+    )"
+    assert_contains "${out}" \
+        "already up to date on origin/auto-update/mail-mcp (0.7.5)" \
+        "update-mail-mcp.sh skips version on open PR branch"
+}
+
+test_mcp_auth_proxy_happy_path_and_failures_atomic() {
+    local work="${TMP_DIR}/map-ok"
+    local pkg_dir="${work}/repo/net-proxy/mcp-auth-proxy"
+    local rel_dir="${work}/release-assets"
+    local ebuild_content manifest_content tags
+    local rc=0
+
+    setup_mcp_auth_proxy_work "${work}"
+    tags='1111111111111111111111111111111111111111\trefs/tags/v2.10.0\n'
+    tags+='2222222222222222222222222222222222222222\trefs/tags/v2.11.5\n'
+
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    MOCK_GIT_LS_REMOTE_OUT="${tags}" \
+    NET_CURL_RETRIES=0 \
+    NET_GIT_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+    RELEASE_ASSETS_DIR="${rel_dir}" \
+        "${work}/repo/.scripts/update-mcp-auth-proxy.sh" >/dev/null ||
+        rc="${?}"
+
+    assert_eq "0" "${rc}" "update-mcp-auth-proxy.sh updates from tags"
+    if [[ -e "${pkg_dir}/mcp-auth-proxy-2.10.0.ebuild" ]]; then
+        fail "update-mcp-auth-proxy.sh did not remove old ebuild"
+    fi
+    ebuild_content="$(cat "${pkg_dir}/mcp-auth-proxy-2.11.5.ebuild")"
+    assert_contains "${ebuild_content}" 'BDEPEND=">=dev-lang/go-1.26.2"' \
+        "update-mcp-auth-proxy.sh updates Go BDEPEND from go.mod"
+    manifest_content="$(cat "${pkg_dir}/Manifest")"
+    assert_contains "${manifest_content}" \
+        "DIST mcp-auth-proxy-2.11.5-deps.tar.xz " \
+        "Manifest includes deps tarball entry"
+    assert_contains "${manifest_content}" \
+        "DIST mcp-auth-proxy-2.11.5.tar.gz " \
+        "Manifest includes source tarball entry"
+    if [[ ! -f "${rel_dir}/mcp-auth-proxy-2.11.5-deps.tar.xz" ]]; then
+        fail "update-mcp-auth-proxy.sh did not stage deps tarball"
+    fi
+    assert_contains "$(cat "${rel_dir}/release.env")" \
+        "tag=deps/mcp-auth-proxy-2.11.5" \
+        "release.env records deps tag"
+    assert_contains "$(cat "${rel_dir}/release.env")" \
+        "asset=mcp-auth-proxy-2.11.5-deps.tar.xz" \
+        "release.env records deps asset filename"
+    python3 "${SCRIPT_DIR}/check-manifests.py" "${work}/repo" >/dev/null
+
+    work="${TMP_DIR}/map-fail"
+    pkg_dir="${work}/repo/net-proxy/mcp-auth-proxy"
+    rel_dir="${work}/release-assets"
+    setup_mcp_auth_proxy_work "${work}"
+    cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
+    rc=0
+    CURL_FAIL_ON="v2.11.5.tar.gz" \
+    CURL_FIXTURES_DIR="${work}/fixtures" \
+    NET_CURL_RETRIES=0 \
+    NET_RETRY_DELAY=0 \
+    PATH="${work}/bin:${PATH}" \
+    RELEASE_ASSETS_DIR="${rel_dir}" \
+        "${work}/repo/.scripts/update-mcp-auth-proxy.sh" "v2.11.5" \
+        >/dev/null 2>&1 || rc="${?}"
+    if (( rc == 0 )); then
+        fail "update-mcp-auth-proxy.sh should fail on download error"
+    fi
+    if [[ ! -f "${pkg_dir}/mcp-auth-proxy-2.10.0.ebuild" || \
+        -e "${pkg_dir}/mcp-auth-proxy-2.11.5.ebuild" ]]; then
+        fail "update-mcp-auth-proxy.sh mutated ebuilds on failure"
+    fi
+    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
+        fail "update-mcp-auth-proxy.sh modified Manifest on failure"
+    fi
+    if [[ -e "${rel_dir}" ]]; then
+        fail "update-mcp-auth-proxy.sh staged release assets on failure"
+    fi
+}
+
+test_mcp_auth_proxy_pr_branch_and_local_skip() {
+    local work="${TMP_DIR}/map-skip"
+    local repo_dir="${work}/repo"
+    local pkg_dir="${repo_dir}/net-proxy/mcp-auth-proxy"
+    local out
+
+    init_test_repo_with_origin "${repo_dir}" "${work}/origin.git"
+    setup_mock_updater_repo "${SCRIPT_DIR}" "${repo_dir}" \
+        "update-mcp-auth-proxy.sh"
+    mkdir --parents "${pkg_dir}" "${work}/bin"
+    printf 'EAPI=8\nBDEPEND=">=dev-lang/go-1.25.0"\n' \
+        > "${pkg_dir}/mcp-auth-proxy-2.10.0.ebuild"
+    git -C "${repo_dir}" add --all
+    git -C "${repo_dir}" commit --message="initial" --quiet
+    git -C "${repo_dir}" push --quiet origin main
+
+    out="$("${repo_dir}/.scripts/update-mcp-auth-proxy.sh" "v2.10.0")"
+    assert_contains "${out}" "already up to date (2.10.0)" \
+        "update-mcp-auth-proxy.sh skips matching local version"
+
+    push_pr_branch_ebuild "${repo_dir}" "auto-update/mcp-auth-proxy" \
+        "net-proxy/mcp-auth-proxy" "mcp-auth-proxy-2.10.0.ebuild" \
+        "mcp-auth-proxy-2.11.5.ebuild"
+    install_mock_gh "${work}/bin"
+    out="$(
+        GITHUB_REPOSITORY="owner/repo" \
+        MOCK_GH_PR_OUT="47" \
+        PATH="${work}/bin:${PATH}" \
+        PR_BRANCH="auto-update/mcp-auth-proxy" \
+            "${repo_dir}/.scripts/update-mcp-auth-proxy.sh" "v2.11.5"
+    )"
+    assert_contains "${out}" \
+        "already up to date on origin/auto-update/mcp-auth-proxy (2.11.5)" \
+        "update-mcp-auth-proxy.sh skips version on open PR branch"
+}
+
 test_scripts_help_flag
 test_git_crates_unit_tests
 test_windscribe_preserves_revision_ebuild
@@ -1568,6 +1900,10 @@ test_vaultwarden_git_crates_failures_atomic
 test_vaultwarden_web_happy_path
 test_vaultwarden_web_download_failure_atomic
 test_vaultwarden_web_pr_branch_and_local_skip
+test_mail_mcp_happy_path_and_failures_atomic
+test_mail_mcp_pr_branch_and_local_skip
+test_mcp_auth_proxy_happy_path_and_failures_atomic
+test_mcp_auth_proxy_pr_branch_and_local_skip
 test_pr_branch_skip_download_updaters
 test_pr_branch_orphaned_and_api_fail_download_updaters
 test_pr_branch_newer_version_and_manual_run

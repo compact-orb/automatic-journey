@@ -1,19 +1,21 @@
 [Unit]
 After=network.target
+ConditionPathExists=/etc/mail-mcp/config.toml
 Description=Secure IMAP/SMTP/EWS/Graph API MCP server
 
 [Service]
 CapabilityBoundingSet=
 ConfigurationDirectory=mail-mcp
+ConfigurationDirectoryMode=0700
 DynamicUser=yes
 EnvironmentFile=-/etc/mail-mcp/mail-mcp.env
-ExecStart=/usr/bin/mail-mcp
+ExecStart=/usr/bin/mail-mcp --config %d/config.toml
+LoadCredential=config.toml:/etc/mail-mcp/config.toml
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 NoNewPrivileges=yes
 PrivateDevices=yes
 PrivateTmp=yes
-ProcSubset=pid
 ProtectClock=yes
 ProtectControlGroups=yes
 ProtectHome=yes
@@ -30,6 +32,7 @@ RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 StateDirectory=mail-mcp mail-mcp/attachments
+StateDirectoryMode=0700
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
