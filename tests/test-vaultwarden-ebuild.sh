@@ -9,69 +9,28 @@ EBUILD_DIR="${REPO_ROOT}/app-admin/vaultwarden"
 
 # shellcheck source=tests/lib/assert.sh
 source "${TESTS_DIR}/lib/assert.sh"
-# shellcheck source=.scripts/ebuild-common.sh
-source "${REPO_ROOT}/.scripts/ebuild-common.sh"
+# shellcheck source=tests/lib/ebuild-helpers.sh
+source "${TESTS_DIR}/lib/ebuild-helpers.sh"
 
-if ! EBUILD="$(select_latest_ebuild "${EBUILD_DIR}" "vaultwarden")" ||
-    [[ -z "${EBUILD}" ]]; then
-    fail "could not resolve vaultwarden ebuild in ${EBUILD_DIR}"
-fi
-EBUILD_VERSION="$(extract_version "${EBUILD_DIR}" "${EBUILD}")"
-EBUILD_PV="${EBUILD_VERSION%-r[0-9]*}"
-EBUILD_P="vaultwarden-${EBUILD_PV}"
+resolve_package_ebuild "${EBUILD_DIR}" "vaultwarden"
 
-test_rust_min_ver_before_inherit_cargo() {
-    local out rc=0
-    local at_inherit="" final_ver=""
-
-    out="$(
-        set +euo pipefail
-        export PN="vaultwarden" PV="${EBUILD_PV}" P="${EBUILD_P}"
-        export FILESDIR="${EBUILD_DIR}/files"
-        at_inherit_cargo="NOT_CALLED"
-        inherit() {
-            local eclass
-            for eclass in "$@"; do
-                if [[ "${eclass}" == "cargo" ]]; then
-                    at_inherit_cargo="${RUST_MIN_VER-UNSET}"
-                fi
-            done
-        }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        printf 'AT_INHERIT=%s\n' "${at_inherit_cargo}"
-        printf 'FINAL=%s\n' "${RUST_MIN_VER-UNSET}"
-    )" || rc="${?}"
-
-    assert_eq "0" "${rc}" "sourcing vaultwarden ebuild succeeds"
-
-    at_inherit="$(sed --quiet 's/^AT_INHERIT=//p' <<< "${out}")"
-    final_ver="$(sed --quiet 's/^FINAL=//p' <<< "${out}")"
-
-    if [[ ! "${at_inherit}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
-        fail "RUST_MIN_VER not set to valid version at inherit cargo" \
-            "(got '${at_inherit}')"
-    fi
-    assert_eq "${final_ver}" "${at_inherit}" \
-        "RUST_MIN_VER at inherit cargo matches final RUST_MIN_VER"
+_pkg_setup_probe_cb() {
+    check-reqs_pkg_setup() { printf 'CHECK_REQS_PKG_SETUP\n'; }
+    rust_pkg_setup() { printf 'RUST_PKG_SETUP\n'; }
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    printf 'EAPI=%s\n' "${EAPI-}"
+    printf 'BEGIN_BDEPEND\n%s\nEND_BDEPEND\n' "${BDEPEND-}"
+    printf 'BEGIN_RDEPEND\n%s\nEND_RDEPEND\n' "${RDEPEND-}"
+    pkg_setup
 }
 
 test_vaultwarden_dependencies_and_pkg_setup() {
     local out bdepend rdepend rc=0
 
     out="$(
-        set +euo pipefail
-        export PN="vaultwarden" PV="${EBUILD_PV}" P="${EBUILD_P}"
-        export FILESDIR="${EBUILD_DIR}/files"
-        inherit() { :; }
-        check-reqs_pkg_setup() { printf 'CHECK_REQS_PKG_SETUP\n'; }
-        rust_pkg_setup() { printf 'RUST_PKG_SETUP\n'; }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        printf 'EAPI=%s\n' "${EAPI-}"
-        printf 'BEGIN_BDEPEND\n%s\nEND_BDEPEND\n' "${BDEPEND-}"
-        printf 'BEGIN_RDEPEND\n%s\nEND_RDEPEND\n' "${RDEPEND-}"
-        pkg_setup
+        run_ebuild_subshell "vaultwarden" "${EBUILD_PV}" \
+            "${EBUILD_DIR}/files" _pkg_setup_probe_cb
     )" || rc="${?}"
 
     bdepend="$(
@@ -99,22 +58,25 @@ test_vaultwarden_dependencies_and_pkg_setup() {
         "pkg_setup calls rust_pkg_setup"
 }
 
+_src_prepare_db_fail_cb() {
+    local work="${1}"
+
+    export T="${work}/missing"
+    default() { :; }
+    use() { [[ "${1}" == "mysql" ]]; }
+    die() { printf 'DIE_CALLED\n'; exit 42; }
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    src_prepare 2>&1
+}
+
 test_src_prepare_dies_when_db_conf_write_fails() {
     local work out rc=0
 
     work="$(mktemp --directory)"
     out="$(
-        set +euo pipefail
-        export PN="vaultwarden" PV="${EBUILD_PV}" P="${EBUILD_P}"
-        export FILESDIR="${EBUILD_DIR}/files"
-        export T="${work}/missing"
-        inherit() { :; }
-        default() { :; }
-        use() { [[ "${1}" == "mysql" ]]; }
-        die() { printf 'DIE_CALLED\n'; exit 42; }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        src_prepare 2>&1
+        run_ebuild_subshell "vaultwarden" "${EBUILD_PV}" \
+            "${EBUILD_DIR}/files" _src_prepare_db_fail_cb "${work}"
     )" || rc="${?}"
     rm --force --recursive "${work}"
 
@@ -124,47 +86,26 @@ test_src_prepare_dies_when_db_conf_write_fails() {
         "src_prepare invokes die when cat cannot write db.conf"
 }
 
-test_filesdir_entries_exist() {
-    local -a refs=()
-    local ref file
-
-    mapfile -t refs < <(
-        grep --extended-regexp --only-matching \
-            '\$\{FILESDIR\}(/"|"/|/)[^[:space:]"'"'"']+' "${EBUILD}"
-    )
-
-    if (( ${#refs[@]} == 0 )); then
-        fail "expected at least one FILESDIR reference in ${EBUILD}"
-    fi
-
-    for ref in "${refs[@]}"; do
-        file="${ref#\$\{FILESDIR\}}"
-        file="${file#\"}"
-        file="${file#/}"
-        file="${file#\"}"
-        if [[ ! -f "${EBUILD_DIR}/files/${file}" ]]; then
-            fail "missing FILESDIR file: ${EBUILD_DIR}/files/${file}"
-        fi
-    done
-}
-
-test_metadata_maintainer() {
+test_metadata_upstream_exclusions() {
     local metadata_file="${EBUILD_DIR}/metadata.xml"
     local content
 
-    if [[ ! -f "${metadata_file}" ]]; then
-        fail "missing metadata.xml at ${metadata_file}"
-    fi
+    assert_metadata_maintainer "${EBUILD_DIR}"
     content="$(cat "${metadata_file}")"
 
-    assert_contains "${content}" "<email>compact-orb@compact-orb.ovh</email>" \
-        "metadata.xml lists overlay maintainer email"
-    assert_contains "${content}" "<name>Compact Orb</name>" \
-        "metadata.xml lists overlay maintainer name"
     assert_not_contains "${content}" "me@rahil.rocks" \
         "metadata.xml omits upstream Gentoo maintainer me@rahil.rocks"
     assert_not_contains "${content}" "grobian@gentoo.org" \
         "metadata.xml omits upstream Gentoo maintainer grobian@gentoo.org"
+}
+
+_git_crates_probe_cb() {
+    local crate
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    for crate in "${!GIT_CRATES[@]}"; do
+        printf '%s\t%s\n' "${crate}" "${GIT_CRATES[${crate}]}"
+    done | LC_ALL=C sort
 }
 
 test_git_crates_manifest_coverage() {
@@ -179,15 +120,8 @@ test_git_crates_manifest_coverage() {
     ebuild_raw="$(cat "${EBUILD}")"
 
     out="$(
-        set +euo pipefail
-        export PN="vaultwarden" PV="${EBUILD_PV}" P="${EBUILD_P}"
-        export FILESDIR="${EBUILD_DIR}/files"
-        inherit() { :; }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        for crate in "${!GIT_CRATES[@]}"; do
-            printf '%s\t%s\n' "${crate}" "${GIT_CRATES[${crate}]}"
-        done | LC_ALL=C sort
+        run_ebuild_subshell "vaultwarden" "${EBUILD_PV}" \
+            "${EBUILD_DIR}/files" _git_crates_probe_cb
     )" || rc="${?}"
 
     assert_eq "0" "${rc}" "sourcing ebuild to inspect GIT_CRATES succeeds"
@@ -213,10 +147,10 @@ test_git_crates_manifest_coverage() {
     done <<< "${out}"
 }
 
-test_rust_min_ver_before_inherit_cargo
+assert_rust_min_ver_before_inherit_cargo "${EBUILD}" "vaultwarden"
 test_vaultwarden_dependencies_and_pkg_setup
 test_src_prepare_dies_when_db_conf_write_fails
-test_filesdir_entries_exist
-test_metadata_maintainer
+assert_filesdir_entries_exist "${EBUILD}" "${EBUILD_DIR}" "vaultwarden"
+test_metadata_upstream_exclusions
 test_git_crates_manifest_coverage
 echo "All vaultwarden ebuild tests passed."

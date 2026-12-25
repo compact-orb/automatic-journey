@@ -9,28 +9,15 @@ EBUILD_DIR="${REPO_ROOT}/games-util/nightcap"
 
 # shellcheck source=tests/lib/assert.sh
 source "${TESTS_DIR}/lib/assert.sh"
-# shellcheck source=.scripts/ebuild-common.sh
-source "${REPO_ROOT}/.scripts/ebuild-common.sh"
+# shellcheck source=tests/lib/ebuild-helpers.sh
+source "${TESTS_DIR}/lib/ebuild-helpers.sh"
 
-if ! EBUILD="$(select_latest_ebuild "${EBUILD_DIR}" "nightcap")" ||
-    [[ -z "${EBUILD}" ]]; then
-    fail "could not resolve nightcap ebuild in ${EBUILD_DIR}"
-fi
-EBUILD_VERSION="$(extract_version "${EBUILD_DIR}" "${EBUILD}")"
-EBUILD_PV="${EBUILD_VERSION%-r[0-9]*}"
-EBUILD_P="nightcap-${EBUILD_PV}"
+resolve_package_ebuild "${EBUILD_DIR}" "nightcap"
 
 test_bdepend_declarations() {
     local out rc=0
 
-    out="$(
-        set +euo pipefail
-        export PV="${EBUILD_PV}" P="${EBUILD_P}"
-        inherit() { :; }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        printf '%s\n' "${BDEPEND-}"
-    )" || rc="${?}"
+    out="$(read_ebuild_var "${EBUILD}" "BDEPEND")" || rc="${?}"
 
     assert_eq "0" "${rc}" "sourcing ebuild for BDEPEND succeeds"
     assert_contains "${out}" "dev-libs/libxml2" \
@@ -42,31 +29,16 @@ test_bdepend_declarations() {
 }
 
 test_common_depend_and_derived_deps() {
-    local out rc=0
+    local common_dep rdepend depend rc=0
 
-    out="$(
-        set +euo pipefail
-        export PV="${EBUILD_PV}" P="${EBUILD_P}"
-        inherit() { :; }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        printf 'COMMON_DEPEND:\n%s\n' "${COMMON_DEPEND-}"
-        printf 'RDEPEND:\n%s\n' "${RDEPEND-}"
-        printf 'DEPEND:\n%s\n' "${DEPEND-}"
-    )" || rc="${?}"
-
+    common_dep="$(read_ebuild_var "${EBUILD}" "COMMON_DEPEND")" || rc="${?}"
     assert_eq "0" "${rc}" "sourcing ebuild for COMMON_DEPEND succeeds"
 
-    local common_dep rdepend depend
-    common_dep="$(
-        sed -n '/^COMMON_DEPEND:$/,/^RDEPEND:$/p' <<< "${out}"
-    )"
-    rdepend="$(
-        sed -n '/^RDEPEND:$/,/^DEPEND:$/p' <<< "${out}"
-    )"
-    depend="$(
-        sed -n '/^DEPEND:$/,$p' <<< "${out}"
-    )"
+    rdepend="$(read_ebuild_var "${EBUILD}" "RDEPEND")" || rc="${?}"
+    assert_eq "0" "${rc}" "sourcing ebuild for RDEPEND succeeds"
+
+    depend="$(read_ebuild_var "${EBUILD}" "DEPEND")" || rc="${?}"
+    assert_eq "0" "${rc}" "sourcing ebuild for DEPEND succeeds"
 
     assert_contains "${common_dep}" "media-libs/libpng:0=" \
         "COMMON_DEPEND includes media-libs/libpng:0="
@@ -90,24 +62,26 @@ test_common_depend_and_derived_deps() {
         "DEPEND inherits >=media-libs/libsdl3-3.4"
 }
 
+_src_configure_cb() {
+    cmake_src_configure() {
+        printf 'CMAKE_SRC_CONFIGURE_CALLED\n'
+        local arg
+        # shellcheck disable=SC2154
+        for arg in "${mycmakeargs[@]}"; do
+            printf 'CMAKE_ARG:%s\n' "${arg}"
+        done
+    }
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    src_configure
+}
+
 test_src_configure_flags() {
     local out rc=0
 
     out="$(
-        set +euo pipefail
-        export PV="${EBUILD_PV}" P="${EBUILD_P}"
-        inherit() { :; }
-        cmake_src_configure() {
-            printf 'CMAKE_SRC_CONFIGURE_CALLED\n'
-            local arg
-            # shellcheck disable=SC2154
-            for arg in "${mycmakeargs[@]}"; do
-                printf 'CMAKE_ARG:%s\n' "${arg}"
-            done
-        }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        src_configure
+        run_ebuild_subshell "nightcap" "${EBUILD_PV}" "${EBUILD_DIR}/files" \
+            _src_configure_cb
     )" || rc="${?}"
 
     assert_eq "0" "${rc}" "src_configure exits 0"

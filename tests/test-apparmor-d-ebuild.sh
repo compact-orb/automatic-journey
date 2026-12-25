@@ -9,16 +9,10 @@ EBUILD_DIR="${REPO_ROOT}/sec-policy/apparmor-d"
 
 # shellcheck source=tests/lib/assert.sh
 source "${TESTS_DIR}/lib/assert.sh"
-# shellcheck source=.scripts/ebuild-common.sh
-source "${REPO_ROOT}/.scripts/ebuild-common.sh"
+# shellcheck source=tests/lib/ebuild-helpers.sh
+source "${TESTS_DIR}/lib/ebuild-helpers.sh"
 
-if ! EBUILD="$(select_latest_ebuild "${EBUILD_DIR}" "apparmor-d")" ||
-    [[ -z "${EBUILD}" ]]; then
-    fail "could not resolve apparmor-d ebuild in ${EBUILD_DIR}"
-fi
-EBUILD_VERSION="$(extract_version "${EBUILD_DIR}" "${EBUILD}")"
-EBUILD_PV="${EBUILD_VERSION%-r[0-9]*}"
-EBUILD_P="apparmor-d-${EBUILD_PV}"
+resolve_package_ebuild "${EBUILD_DIR}" "apparmor-d"
 
 TMP_DIR="$(mktemp --directory)"
 trap 'rm --force --recursive "${TMP_DIR}"' EXIT
@@ -52,21 +46,23 @@ stage_prepare_tree() {
         > "${work}/apparmor.d/tunables/multiarch.d/system"
 }
 
+_run_src_prepare_cb() {
+    local work="${1}"
+
+    cd "${work}" || exit 1
+    export WORKDIR="${work}"
+    default() { :; }
+    die() { printf 'DIE:%s\n' "${1}" >&2; exit 42; }
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    src_prepare
+}
+
 run_src_prepare() {
     local work="${1}"
 
-    (
-        set +e
-        cd "${work}" || exit 1
-        export PN="apparmor-d" PV="${EBUILD_PV}" P="${EBUILD_P}"
-        export WORKDIR="${work}" FILESDIR="${work}/files"
-        inherit() { :; }
-        default() { :; }
-        die() { printf 'DIE:%s\n' "${1}" >&2; exit 42; }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        src_prepare
-    )
+    run_ebuild_subshell "apparmor-d" "${EBUILD_PV}" "${work}/files" \
+        _run_src_prepare_cb "${work}"
 }
 
 test_src_prepare_passes() {
@@ -153,23 +149,18 @@ write_postinst_stubs() {
     local active_rc="${4}"
     local reload_rc="${5}"
 
-    cat << EOF > "${work}/usr/bin/aa-install"
-#!/usr/bin/env bash
+    write_executable_stub "${work}/usr/bin/aa-install" << EOF
 printf 'aa-install DISTRIBUTION=%s args=%s\n' "\${DISTRIBUTION-}" "\${*}" \
     >> "${work}/calls.log"
 exit ${aa_rc}
 EOF
-    chmod +x "${work}/usr/bin/aa-install"
 
-    cat << EOF > "${work}/usr/share/apparmor/apparmor_load.sh"
-#!/usr/bin/env bash
+    write_executable_stub "${work}/usr/share/apparmor/apparmor_load.sh" << EOF
 printf 'apparmor_load.sh\n' >> "${work}/calls.log"
 exit ${load_rc}
 EOF
-    chmod +x "${work}/usr/share/apparmor/apparmor_load.sh"
 
-    cat << EOF > "${work}/bin/systemctl"
-#!/usr/bin/env bash
+    write_executable_stub "${work}/bin/systemctl" << EOF
 printf 'systemctl %s\n' "\${*}" >> "${work}/calls.log"
 if [[ "\${1-}" == "is-active" ]]; then
     exit ${active_rc}
@@ -179,7 +170,26 @@ if [[ "\${1-}" == "daemon-reload" ]]; then
 fi
 exit 0
 EOF
-    chmod +x "${work}/bin/systemctl"
+}
+
+_run_pkg_postinst_cb() {
+    local work="${1}"
+    local root_val="${2}"
+    local replacing="${3}"
+    local use_tools="${4}"
+    local booted_rc="${5}"
+
+    export PATH="${work}/bin:${PATH}"
+    export WORKDIR="${work}"
+    export ROOT="${root_val}"
+    export REPLACING_VERSIONS="${replacing}"
+    elog() { printf 'ELOG:%s\n' "${*}"; }
+    ewarn() { printf 'EWARN:%s\n' "${*}"; }
+    use() { [[ "${1}" == "tools" && "${use_tools}" == "1" ]]; }
+    systemd_is_booted() { return "${booted_rc}"; }
+    # shellcheck disable=SC1091
+    source "${work}/apparmor-d.ebuild"
+    pkg_postinst
 }
 
 run_pkg_postinst() {
@@ -189,22 +199,9 @@ run_pkg_postinst() {
     local use_tools="${4}"
     local booted_rc="${5}"
 
-    (
-        set +e
-        export PATH="${work}/bin:${PATH}"
-        export PN="apparmor-d" PV="${EBUILD_PV}" P="${EBUILD_P}"
-        export WORKDIR="${work}" FILESDIR="${work}/files"
-        export ROOT="${root_val}"
-        export REPLACING_VERSIONS="${replacing}"
-        inherit() { :; }
-        elog() { printf 'ELOG:%s\n' "${*}"; }
-        ewarn() { printf 'EWARN:%s\n' "${*}"; }
-        use() { [[ "${1}" == "tools" && "${use_tools}" == "1" ]]; }
-        systemd_is_booted() { return "${booted_rc}"; }
-        # shellcheck disable=SC1091
-        source "${work}/apparmor-d.ebuild"
-        pkg_postinst
-    )
+    run_ebuild_subshell "apparmor-d" "${EBUILD_PV}" "${work}/files" \
+        _run_pkg_postinst_cb "${work}" "${root_val}" "${replacing}" \
+        "${use_tools}" "${booted_rc}"
 }
 
 test_postinst_fresh_install() {
@@ -382,33 +379,36 @@ stage_install_tree() {
     : > "${work}/.build/systemd/user/gpg-agent.service"
 }
 
+_run_src_install_cb() {
+    local work="${1}"
+    local eprefix_val="${2}"
+
+    cd "${work}" || exit 1
+    export WORKDIR="${work}"
+    export EPREFIX="${eprefix_val}"
+    systemd_get_systemunitdir() {
+        printf '%s/usr/lib/systemd/system\n' "${EPREFIX}"
+    }
+    systemd_get_userunitdir() {
+        printf '%s/usr/lib/systemd/user\n' "${EPREFIX}"
+    }
+    insinto() { printf 'insinto %s\n' "${*}" >> "${work}/calls.log"; }
+    doins() { printf 'doins %s\n' "${*}" >> "${work}/calls.log"; }
+    newins() { printf 'newins %s\n' "${*}" >> "${work}/calls.log"; }
+    keepdir() { printf 'keepdir %s\n' "${*}" >> "${work}/calls.log"; }
+    use() { return 1; }
+    die() { printf 'DIE:%s\n' "${1}" >&2; exit 42; }
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    src_install
+}
+
 run_src_install() {
     local work="${1}"
     local eprefix_val="${2}"
 
-    (
-        set +e
-        cd "${work}" || exit 1
-        export PN="apparmor-d" PV="${EBUILD_PV}" P="${EBUILD_P}"
-        export WORKDIR="${work}" FILESDIR="${work}/files"
-        export EPREFIX="${eprefix_val}"
-        inherit() { :; }
-        systemd_get_systemunitdir() {
-            printf '%s/usr/lib/systemd/system\n' "${EPREFIX}"
-        }
-        systemd_get_userunitdir() {
-            printf '%s/usr/lib/systemd/user\n' "${EPREFIX}"
-        }
-        insinto() { printf 'insinto %s\n' "${*}" >> "${work}/calls.log"; }
-        doins() { printf 'doins %s\n' "${*}" >> "${work}/calls.log"; }
-        newins() { printf 'newins %s\n' "${*}" >> "${work}/calls.log"; }
-        keepdir() { printf 'keepdir %s\n' "${*}" >> "${work}/calls.log"; }
-        use() { return 1; }
-        die() { printf 'DIE:%s\n' "${1}" >&2; exit 42; }
-        # shellcheck disable=SC1090
-        source "${EBUILD}"
-        src_install
-    )
+    run_ebuild_subshell "apparmor-d" "${EBUILD_PV}" "${work}/files" \
+        _run_src_install_cb "${work}" "${eprefix_val}"
 }
 
 test_src_install_eprefix_systemd_dropins() {

@@ -202,6 +202,8 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
   - `tests/test-doc-consistency.sh`: `README.md` test inventory parity and
     package version checks.
   - `tests/test-ebuild-common.sh`: `ebuild-common.sh` and `lib-net.sh` helpers.
+  - `tests/test-ebuild-helpers.sh`: `tests/lib/ebuild-helpers.sh` shared ebuild
+    test helpers.
   - `tests/test-fetch-chrome-tree.sh`: `.scripts/fetch-chrome-tree.sh`.
   - `tests/test-github-pr.sh`: `.scripts/github-pr.sh` PR helpers.
   - `tests/test-glowing-computing-machine-ebuild.sh`:
