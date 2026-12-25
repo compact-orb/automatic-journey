@@ -179,7 +179,8 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
 
 - Shell syntax (`bash -n`), `shellcheck --severity=warning`, and 80-column
   limits across `lint.sh`, `.scripts/*.sh`, `env/*.conf`, `lib-package-env.sh`,
-  `profile.bashrc`, and `tests/`.
+  `profile.bashrc`, and `tests/`, plus `BASH_SOURCE[0]` source-guard checks on
+  executable `.scripts/*.sh` files.
 - Python syntax (`py_compile`) and 80-column limits across `.scripts/*.py` and
   `tests/*.py`.
 - Profile `package.env` atom syntax and target resolution under
