@@ -26,12 +26,17 @@ Options:
 Environment:
   ARTIFACT_DIR        Package artifact directory (restore-artifact)
   COMMIT_MESSAGE      Optional commit/PR message override (open-pr)
+  GH_TOKEN            GitHub token for gh CLI auth (run-update,
+                      publish-release, open-pr)
   GITHUB_EVENT_NAME   Exports PR_BRANCH=auto-update/<pkg> when set to schedule
                       (run-update)
   GITHUB_OUTPUT       File path for workflow outputs (validate-target,
                       check-changes)
-  RELEASE_ASSETS_DIR  Optional directory for staged deps tarball and
-                      release.env (check-changes, publish-release)
+  GITHUB_REPOSITORY   Optional owner/repo for release API lookup
+                      (publish-release; default: {owner}/{repo})
+  RELEASE_ASSETS_DIR  Directory for staged deps tarball and release.env
+                      (required for publish-release; optional for
+                      run-update, check-changes)
   SCRIPT              Updater script path to execute (run-update)
   SCRIPT_ARG          Optional argument passed to SCRIPT (run-update)
   TARGET              Package directory as category/package (all subcommands)
@@ -150,17 +155,252 @@ cmd_restore_artifact() {
     cp --archive -- "${artifact_dir}/." "${target}/"
 }
 
+_parse_release_env() {
+    local meta_file="${1}"
+    local line="" key="" val=""
+
+    _RELEASE_TAG=""
+    _RELEASE_ASSET=""
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        [[ -z "${line}" ]] && continue
+        if [[ "${line}" != *=* ]]; then
+            printf 'Error: Invalid release.env line: %s\n' "${line}" >&2
+            exit 1
+        fi
+        key="${line%%=*}"
+        val="${line#*=}"
+        case "${key}" in
+            tag)
+                if [[ -n "${_RELEASE_TAG}" ]]; then
+                    echo "Error: Duplicate tag in release.env." >&2
+                    exit 1
+                fi
+                _RELEASE_TAG="${val}"
+                ;;
+            asset)
+                if [[ -n "${_RELEASE_ASSET}" ]]; then
+                    echo "Error: Duplicate asset in release.env." >&2
+                    exit 1
+                fi
+                _RELEASE_ASSET="${val}"
+                ;;
+            *)
+                printf 'Error: Unknown key in release.env: %s\n' "${key}" >&2
+                exit 1
+                ;;
+        esac
+    done < "${meta_file}"
+}
+
+_validate_release_meta() {
+    local target="${1}"
+    local tag="${2}"
+    local asset="${3}"
+    local pkg="${target##*/}"
+    local tag_re='^deps/[A-Za-z0-9._-]+-[0-9][A-Za-z0-9._-]*$'
+    local asset_re='^[A-Za-z0-9._-]+-deps\.tar\.xz$'
+    local expected_prefix="deps/${pkg}-"
+    local expected_asset=""
+
+    if [[ -z "${tag}" ]]; then
+        printf 'Error: Missing release tag in release.env ' >&2
+        printf '(expected deps/<name>-<version>).\n' >&2
+        exit 1
+    fi
+    if [[ ! "${tag}" =~ ${tag_re} || "${tag}" == *..* ]]; then
+        printf 'Error: Invalid release tag: %s ' "${tag}" >&2
+        printf '(expected deps/<name>-<version>).\n' >&2
+        exit 1
+    fi
+    if [[ "${tag}" != "${expected_prefix}"* ||
+        ! "${tag#"${expected_prefix}"}" =~ ^[0-9][A-Za-z0-9._-]*$ ]]; then
+        printf 'Error: Release tag %s does not match target %s ' \
+            "${tag}" "${target}" >&2
+        printf '(expected deps/%s-<version>).\n' "${pkg}" >&2
+        exit 1
+    fi
+
+    if [[ -z "${asset}" ]]; then
+        printf 'Error: Missing release asset name in release.env ' >&2
+        printf '(expected <name>-deps.tar.xz).\n' >&2
+        exit 1
+    fi
+    if [[ ! "${asset}" =~ ${asset_re} || "${asset}" == *..* ]]; then
+        printf 'Error: Invalid release asset name: %s ' "${asset}" >&2
+        printf '(expected <name>-deps.tar.xz).\n' >&2
+        exit 1
+    fi
+    expected_asset="${tag#deps/}-deps.tar.xz"
+    if [[ "${asset}" != "${expected_asset}" ]]; then
+        printf 'Error: Release asset %s does not match tag %s ' \
+            "${asset}" "${tag}" >&2
+        printf '(expected %s).\n' "${expected_asset}" >&2
+        exit 1
+    fi
+}
+
+_release_lookup_attempt() {
+    local endpoint="${1}"
+    local out_file="${2}"
+    local err_file="${3}"
+    local rc=0
+    local err_text=""
+
+    : > "${out_file}"
+    : > "${err_file}"
+    net_gh_once api "${endpoint}" >"${out_file}" 2>"${err_file}" || rc="${?}"
+    if (( rc == 0 )); then
+        return 0
+    fi
+
+    err_text="$(cat "${err_file}")"
+    # Exit 75 is a local sentinel for a missing release (stops retries);
+    # remap any genuine gh exit 75 to 1 so transient errors still retry.
+    if [[ "${err_text}" == *"HTTP 404"* ||
+        "${err_text}" == *"release not found"* ]]; then
+        return 75
+    fi
+    if (( rc == 75 )); then
+        return 1
+    fi
+    return "${rc}"
+}
+
+_fetch_release_json() {
+    local tag="${1}"
+    local repo="{owner}/{repo}"
+    if [[ -n "${GITHUB_REPOSITORY:-}" ]]; then
+        repo="${GITHUB_REPOSITORY}"
+    fi
+    local endpoint="repos/${repo}/releases/tags/${tag}"
+
+    (
+        tmp_dir="$(mktemp --directory)"
+        trap 'rm --force --recursive -- "${tmp_dir}"' EXIT
+        out_file="${tmp_dir}/stdout"
+        err_file="${tmp_dir}/stderr"
+        rc=0
+
+        if NET_RETRY_ATTEMPTS="${NET_GH_RETRIES:-4}" \
+            NET_RETRY_LABEL="gh api ${endpoint}" \
+            NET_RETRY_STOP_RC=75 \
+            net_retry _release_lookup_attempt \
+                "${endpoint}" "${out_file}" "${err_file}"; then
+            cat "${out_file}"
+            exit 0
+        else
+            rc="${?}"
+        fi
+
+        if (( rc == 75 )); then
+            exit 75
+        fi
+        if [[ -s "${err_file}" ]]; then
+            cat "${err_file}" >&2
+        fi
+        printf 'Error: Failed to query release %s (exit %d).\n' \
+            "${tag}" "${rc}" >&2
+        exit 1
+    )
+}
+
+_check_release_asset_digest() {
+    local asset="${1}"
+    local local_sha="${2}"
+    local release_json="${3}"
+
+    python3 - "${asset}" "${local_sha}" "${release_json}" << 'EOF'
+import json
+import sys
+
+name, local_sha, raw = sys.argv[1], sys.argv[2], sys.argv[3]
+if not raw.strip():
+    sys.exit(1)
+try:
+    data = json.loads(raw)
+except json.JSONDecodeError:
+    sys.exit(1)
+if not isinstance(data, dict):
+    sys.exit(1)
+assets = data.get("assets")
+if not isinstance(assets, list):
+    sys.exit(1)
+
+for entry in assets:
+    if not isinstance(entry, dict):
+        continue
+    if entry.get("name") == name:
+        digest = entry.get("digest")
+        if not isinstance(digest, str) or not digest.startswith("sha256:"):
+            print("missing-digest")
+            sys.exit(0)
+        remote_sha = digest[7:]
+        if not remote_sha:
+            print("missing-digest")
+        elif remote_sha.lower() != local_sha.lower():
+            print(f"mismatch {remote_sha}")
+        else:
+            print("exists")
+        sys.exit(0)
+print("missing")
+EOF
+}
+
+_sync_existing_release_asset() {
+    local tag="${1}"
+    local asset="${2}"
+    local asset_path="${3}"
+    local release_json="${4}"
+    local local_sha="" check_out="" status="" remote_sha=""
+
+    local_sha="$(sha256sum "${asset_path}" | awk '{print $1}')"
+    if ! check_out="$(_check_release_asset_digest \
+        "${asset}" "${local_sha}" "${release_json}")"; then
+        printf 'Error: Invalid release API response for %s.\n' "${tag}" >&2
+        exit 1
+    fi
+    IFS=' ' read -r status remote_sha <<< "${check_out}"
+    case "${status}" in
+        exists)
+            printf 'Release %s already contains %s; skipping upload.\n' \
+                "${tag}" "${asset}"
+            ;;
+        missing)
+            printf 'Uploading %s to existing release %s...\n' \
+                "${asset}" "${tag}"
+            NET_GH_TIMEOUT="${NET_GH_TIMEOUT:-300}" \
+                net_gh release upload "${tag}" "${asset_path}"
+            ;;
+        mismatch)
+            printf 'Error: Release %s already has %s with different ' \
+                "${tag}" "${asset}" >&2
+            printf 'sha256 digest (local: %s, remote: %s).\n' \
+                "${local_sha}" "${remote_sha}" >&2
+            exit 1
+            ;;
+        missing-digest)
+            printf 'Error: Release %s asset %s is missing a sha256 ' \
+                "${tag}" "${asset}" >&2
+            echo "digest." >&2
+            exit 1
+            ;;
+        *)
+            printf 'Error: Unexpected release asset check status: %s\n' \
+                "${status}" >&2
+            exit 1
+            ;;
+    esac
+}
+
 cmd_publish_release() {
     local release_dir="${RELEASE_ASSETS_DIR:-}"
     local target="${TARGET:-}"
     target="${target%/}"
     local symlink_path=""
     local meta_file=""
-    local line="" key="" val=""
+    local _RELEASE_TAG="" _RELEASE_ASSET=""
     local tag="" asset="" asset_path=""
-    local tag_re='^deps/[A-Za-z0-9._-]+-[0-9][A-Za-z0-9._-]*$'
-    local asset_re='^[A-Za-z0-9._-]+-deps\.tar\.xz$'
-    local assets_json="" status="" local_sha=""
+    local release_json="" rc=0
 
     if [[ -z "${target}" ]]; then
         echo "Error: TARGET is required." >&2
@@ -187,101 +427,36 @@ cmd_publish_release() {
         exit 1
     fi
 
-    while IFS= read -r line || [[ -n "${line}" ]]; do
-        [[ -z "${line}" ]] && continue
-        if [[ "${line}" != *=* ]]; then
-            printf 'Error: Invalid release.env line: %s\n' "${line}" >&2
-            exit 1
-        fi
-        key="${line%%=*}"
-        val="${line#*=}"
-        case "${key}" in
-            tag)
-                if [[ -n "${tag}" ]]; then
-                    echo "Error: Duplicate tag in release.env." >&2
-                    exit 1
-                fi
-                tag="${val}"
-                ;;
-            asset)
-                if [[ -n "${asset}" ]]; then
-                    echo "Error: Duplicate asset in release.env." >&2
-                    exit 1
-                fi
-                asset="${val}"
-                ;;
-            *)
-                printf 'Error: Unknown key in release.env: %s\n' "${key}" >&2
-                exit 1
-                ;;
-        esac
-    done < "${meta_file}"
+    _parse_release_env "${meta_file}"
+    tag="${_RELEASE_TAG}"
+    asset="${_RELEASE_ASSET}"
+    _validate_release_meta "${target}" "${tag}" "${asset}"
 
-    if [[ ! "${tag}" =~ ${tag_re} || "${tag}" == *..* ]]; then
-        printf 'Error: Invalid release tag: %s\n' "${tag}" >&2
-        exit 1
-    fi
-    if [[ ! "${asset}" =~ ${asset_re} || "${asset}" == *..* ]]; then
-        printf 'Error: Invalid release asset name: %s\n' "${asset}" >&2
-        exit 1
-    fi
     asset_path="${release_dir}/${asset}"
     if [[ ! -f "${asset_path}" || -L "${asset_path}" ]]; then
         printf 'Error: Release asset file missing: %s\n' "${asset_path}" >&2
         exit 1
     fi
 
-    if ! assets_json="$(gh release view "${tag}" --json assets 2>/dev/null)"
-    then
+    # shellcheck source=.scripts/lib-net.sh
+    source "${SCRIPT_DIR}/lib-net.sh"
+
+    release_json="$(_fetch_release_json "${tag}")" || rc="${?}"
+    if (( rc == 75 )); then
         echo "Creating release ${tag} with asset ${asset}..."
-        gh release create "${tag}" \
-            --notes "Go module dependency cache for ${tag#deps/}" \
-            --title "${tag}" \
-            "${asset_path}"
+        NET_GH_TIMEOUT="${NET_GH_TIMEOUT:-300}" \
+            net_gh release create "${tag}" \
+                --notes "Go module dependency cache for ${tag#deps/}" \
+                --title "${tag}" \
+                "${asset_path}"
         return 0
     fi
+    if (( rc != 0 )); then
+        exit 1
+    fi
 
-    local_sha="$(sha256sum "${asset_path}" | awk '{print $1}')"
-    status="$(
-        python3 - "${asset}" "${local_sha}" "${assets_json}" << 'EOF'
-import json
-import sys
-
-name, local_sha, raw = sys.argv[1], sys.argv[2], sys.argv[3]
-data = json.loads(raw)
-for entry in data.get("assets", []):
-    if entry.get("name") == name:
-        digest = entry.get("digest") or ""
-        if digest.startswith("sha256:") and digest[7:] != local_sha:
-            print("mismatch")
-        else:
-            print("exists")
-        sys.exit(0)
-print("missing")
-EOF
-    )"
-    case "${status}" in
-        exists)
-            printf 'Release %s already contains %s; skipping upload.\n' \
-                "${tag}" "${asset}"
-            ;;
-        missing)
-            printf 'Uploading %s to existing release %s...\n' \
-                "${asset}" "${tag}"
-            gh release upload "${tag}" "${asset_path}"
-            ;;
-        mismatch)
-            printf 'Error: Release %s already has %s with different ' \
-                "${tag}" "${asset}" >&2
-            echo "sha256 digest." >&2
-            exit 1
-            ;;
-        *)
-            printf 'Error: Unexpected release asset check status: %s\n' \
-                "${status}" >&2
-            exit 1
-            ;;
-    esac
+    _sync_existing_release_asset \
+        "${tag}" "${asset}" "${asset_path}" "${release_json}"
 }
 
 cmd_open_pr() {
