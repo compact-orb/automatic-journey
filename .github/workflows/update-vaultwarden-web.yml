@@ -1,0 +1,24 @@
+name: Update Vaultwarden Web
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 20 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-update/vaultwarden-web
+  cancel-in-progress: false
+
+jobs:
+  update-vaultwarden-web:
+    name: Update Vaultwarden Web
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/reusable-package-update.yml
+    with:
+      script: ./.scripts/update-vaultwarden-web.sh
+      target: www-apps/vaultwarden-web

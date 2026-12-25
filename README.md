@@ -132,7 +132,7 @@ For the full list of PlayStation 4 graphics patches and their origins, see
 
 ## Packages
 
-The overlay maintains 14 packages across 8 categories:
+The overlay maintains 15 packages across 9 categories:
 
 - **`acct-group`**:
   - `acct-group/gcm-control`: Group for `net-vpn/glowing-computing-machine`.
@@ -157,6 +157,8 @@ The overlay maintains 14 packages across 8 categories:
 - **`sec-policy`**:
   - `sec-policy/apparmor-d`: AppArmor profiles and abstractions from
     `apparmor.d`.
+- **`www-apps`**:
+  - `www-apps/vaultwarden-web`: Prebuilt web vault frontend for Vaultwarden.
 - **`www-client`**:
   - `www-client/google-chrome`: Google Chrome browser ebuilds synced from
     `gentoo-mirror/gentoo` with Widevine support.
@@ -207,8 +209,9 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
   - `tests/test-update-chrome.sh`: `.scripts/update-chrome.sh`.
   - `tests/test-updaters.sh`: package updater scripts (`update-windscribe.sh`,
     `update-amneziawg-modules.sh`, `update-mcpelauncher.sh`,
-    `update-nightcap.sh`, and `update-vaultwarden.sh`) and
-    `tests/test_git_crates.py` (unit tests for `.scripts/git_crates.py`).
+    `update-nightcap.sh`, `update-vaultwarden.sh`, and
+    `update-vaultwarden-web.sh`) and `tests/test_git_crates.py` (unit tests
+    for `.scripts/git_crates.py`).
   - `tests/test-vaultwarden-ebuild.sh`: `app-admin/vaultwarden` ebuild metadata
     and hook tests.
   - `tests/test-windscribe-bin-ebuild.sh`: `net-vpn/windscribe-bin` ebuild
@@ -219,9 +222,9 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
 
 ## Automated Update Workflows
 
-Six workflows under `.github/workflows/` run daily at `20:00 UTC` and support
-manual `workflow_dispatch`. All six delegate to `reusable-package-update.yml`,
-which splits execution into two jobs:
+Seven workflows under `.github/workflows/` run daily at `20:00 UTC` and
+support manual `workflow_dispatch`. All seven delegate to
+`reusable-package-update.yml`, which splits execution into two jobs:
 
 - **`update`** (read-only permissions): Runs the updater script, checks for
   changes in the target package directory, runs `./lint.sh` only when changes
@@ -253,6 +256,8 @@ Workflows:
   `reusable-package-update.yml`.
 - **`update-nightcap.yml`**: Updates `games-util/nightcap` via
   `.scripts/update-nightcap.sh` and `reusable-package-update.yml`.
+- **`update-vaultwarden-web.yml`**: Updates `www-apps/vaultwarden-web` via
+  `.scripts/update-vaultwarden-web.sh` and `reusable-package-update.yml`.
 - **`update-vaultwarden.yml`**: Updates `app-admin/vaultwarden` via
   `.scripts/update-vaultwarden.sh` and `reusable-package-update.yml`.
 - **`update-windscribe.yml`**: Updates `net-vpn/windscribe-bin` via
