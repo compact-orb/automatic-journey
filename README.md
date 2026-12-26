@@ -178,13 +178,15 @@ pushes to `main`, installing missing tools via
 
 `./lint.sh` performs these offline checks:
 
-- Shell syntax (`bash -n`), `shellcheck --severity=warning`, and 80-column
-  limits across `lint.sh`, `.scripts/*.sh`, `env/*.conf`, `lib-package-env.sh`,
-  `profile.bashrc`, and `tests/`, plus `BASH_SOURCE[0]` source-guard checks and
-  a runtime subshell probe (`_probe_script_source_safety`) on executable
-  `.scripts/*.sh` files verifying that sourcing them in an isolated subshell
-  does not exit early, write to `TMPDIR`, or mutate shell flags (`$-`),
-  `pipefail`, `nullglob`, `EXIT` traps, `SCRIPT_DIR`, `REPO_ROOT`, or `PWD`.
+- Shell syntax (`bash -n`), `shellcheck --external-sources --severity=warning`
+  (run in parallel across up to `LINT_JOBS` workers, defaulting to `nproc`,
+  with deterministic output order), and 80-column limits across `lint.sh`,
+  `.scripts/*.sh`, `env/*.conf`, `lib-package-env.sh`, `profile.bashrc`, and
+  `tests/`, plus `BASH_SOURCE[0]` source-guard checks and a runtime subshell
+  probe (`_probe_script_source_safety`) on executable `.scripts/*.sh` files
+  verifying that sourcing them in an isolated subshell does not exit early,
+  write to `TMPDIR`, or mutate shell flags (`$-`), `pipefail`, `nullglob`,
+  `EXIT` traps, `SCRIPT_DIR`, `REPO_ROOT`, or `PWD`.
 - Python syntax (`py_compile`), 80-column limits, `flake8`, and `mypy` across
   `.scripts/*.py` and `tests/*.py`.
 - Profile `package.env` atom syntax and target resolution under
