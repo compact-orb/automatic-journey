@@ -4,6 +4,13 @@
 Updates the inline fallback metadata so navigator.userAgentData and Sec-CH-UA-*
 headers report platform "Chrome OS" and platformVersion "14541.0.0" even when
 --user-agent is set.
+
+Patch stages:
+- Patch 1: replaces the inline "Linux" SSO store with "Chrome OS".
+- Patch 2: overwrites the 6-byte je (je_va) into kUACHOverrideBlank with NOPs,
+  disabling the blank-override path and freeing its body as a dead code cave.
+- Patch 3: redirects the platform_version return-move block to a trampoline in
+  that freed dead code cave to write "14541.0.0", then jumps back.
 """
 
 from __future__ import annotations
@@ -21,10 +28,17 @@ import sys
 import tempfile
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
+# NUL-terminated base::Feature name in .rodata anchoring kUACHOverrideBlank.
 ANCHOR_STR = b"UACHOverrideBlank\x00"
+# 9-byte platform and platformVersion values written via libc++ SSO stores
+# (8-byte qword + 2-byte word including NUL). Keep VERSION_BYTES unadorned;
+# .scripts/update-chrome.sh parses this exact line.
 PLATFORM_BYTES = b"Chrome OS"
 VERSION_BYTES = b"14541.0.0"
+# libc++ 24-byte short-string length byte (bit 7 = 0 for inline SSO).
 SSO_LEN_OFFSET = 0x17
+# blink::UserAgentMetadata::platform_version offsets in output and source
+# structs during the return-move block.
 OUT_PV_OFFSET = 0x60
 SRC_PV_OFFSET = 0x30
 
@@ -44,6 +58,8 @@ R_X86_64_RELATIVE = 8
 
 MAX_FUNC_BACK = 0x4000
 MAX_FUNC_FWD = 0x4000
+# Minimum bytes in the freed kUACHOverrideBlank cave for Patch 3's trampoline
+# (8-insn body plus trailing 5-byte jmp rel32).
 MIN_DEAD_BLOCK = 46
 
 # Register indices used in decoders/emitters:
@@ -1557,6 +1573,8 @@ def _analyze_candidate(
 
     patches: List[Tuple[int, bytes]] = []
     patches.extend(_find_patch1_plan(insns, targets, func_start, func_end))
+    # Patch 2: 6-byte NOP over je_va disables kUACHOverrideBlank and frees its
+    # body as a dead code cave for Patch 3's trampoline.
     patches.append((je_va, b"\x90" * 6))
     patches.extend(_find_patch3_plan(insns, targets, dead_start, dead_end))
     return func_start, patches

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Update Google Chrome ebuilds with ChromeOS Widevine CDM.
+# Update Google Chrome ebuilds with ChromeOS Widevine CDM and
+# UA Client Hints patching.
 
 _UPDATE_CHROME_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _UPDATE_CHROME_REPO_ROOT="$(cd "${_UPDATE_CHROME_DIR}/.." && pwd)"
@@ -29,7 +30,8 @@ usage() {
     cat << 'EOF'
 Usage: update-chrome.sh [options] [upstream_dir] [overlay_dir] [widevine_url]
 
-Update Google Chrome ebuilds with ChromeOS Widevine CDM.
+Update Google Chrome ebuilds with ChromeOS Widevine CDM and
+UA Client Hints patching.
 
 Options:
   --help, -h          Show this help message
@@ -376,6 +378,8 @@ src_install() {
     __UACH_PATCH_CMD__ \
         "${ED}/${CHROME_HOME}/chrome" || \
         __UACH_PATCH_DIE__
+    # Re-apply PaX markings; apply_patches_atomic() replaces the binary via
+    # os.replace() and drops prior markings.
     __PAX_MARK_CMD__
 
     einfo "Installing ChromeOS Atlas libwidevinecdm.so..."
