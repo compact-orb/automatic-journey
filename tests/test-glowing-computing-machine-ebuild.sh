@@ -359,6 +359,7 @@ _src_test_epython_cb() {
     cd "${work}" || exit 1
     export PATH="${work}/bin"
     export PYTHON_DEPS="" EPYTHON="python3.13"
+    tc-getAR() { printf 'llvm-ar\n'; }
     tc-getCXX() { printf 'c++\n'; }
     emake() { printf 'emake %s\n' "${*}" >> "${work}/calls.log"; }
     die() { printf 'DIE:%s\n' "${*}" >&2; exit 42; }
@@ -369,15 +370,12 @@ _src_test_epython_cb() {
 
 test_src_test_uses_epython() {
     local work="${TMP_DIR}/src-test-epython"
-    local script calls rc=0
+    local calls rc=0
 
-    for script in lint.sh unit_hashed_cidr.sh \
-        test_windscribe_api.sh test_p2p_control.sh; do
-        write_executable_stub "${work}/tests/${script}" << EOF
-printf 'script %s\n' "${script}" >> "${work}/calls.log"
+    write_executable_stub "${work}/tests/lint.sh" << EOF
+printf 'script lint.sh\n' >> "${work}/calls.log"
 exit 0
 EOF
-    done
 
     write_executable_stub "${work}/bin/python3.13" << EOF
 printf 'epython %s\n' "\${*}" >> "${work}/calls.log"
@@ -394,6 +392,13 @@ EOF
     calls="$(cat "${work}/calls.log")"
 
     assert_eq "0" "${rc}" "src_test exits 0 with EPYTHON stub"
+    assert_contains "${calls}" \
+        "emake AR=llvm-ar CXX=c++ -C control-server test-unit" \
+        "src_test passes tc-getAR and tc-getCXX to control-server test-unit"
+    assert_contains "${calls}" "script lint.sh" \
+        "src_test invokes tests/lint.sh"
+    assert_contains "${calls}" "emake test-shell" \
+        "src_test invokes emake test-shell"
     assert_contains "${calls}" \
         "epython -m unittest discover -s tests -p test_*.py -v" \
         "src_test invokes EPYTHON for unittest"
