@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+from dataclasses import dataclass, replace
 import hashlib
 import importlib.util
 import io
@@ -81,92 +82,167 @@ def _jmp_rel32(ins_va: int, target_va: int) -> bytes:
     return b"\xe9" + struct.pack("<i", disp)
 
 
-def _build_uam_func(
-    feat_va: int,
-    *,
-    func_va: int = TEXT_VA,
-    base_disp: int = -0x1C0,
-    out_reg: int = 3,
-    src_reg: int = 14,
-    zero_reg: int = 1,
-    zero_xmm: int = 0,
-    resume_loads_scratch: bool = True,
-    resume_has_66: bool = False,
-    resume_sib_indexed: bool = False,
-    p3_movups_f3: bool = False,
-    linux_rex_w: bool = False,
-    ja_bad_target: bool = False,
-    rax_read_after_p1: bool = False,
-    dead_extra_branch_target: bool = False,
-    dead_small: bool = False,
-    jump_into_p1a: bool = False,
-    jump_into_p1b: bool = False,
-    jump_into_p3: bool = False,
-    include_linux: bool = True,
-) -> bytes:
-    """Assemble a synthetic GetUserAgentMetadata()-like x86-64 function."""
-    buf = bytearray()
+@dataclass(frozen=True)
+class UamFuncConfig:
+    """Configuration for assembling a synthetic GetUserAgentMetadata()."""
 
-    def cur_va() -> int:
-        return func_va + len(buf)
+    func_va: int = TEXT_VA
+    base_disp: int = -0x1C0
+    out_reg: int = 3
+    src_reg: int = 14
+    zero_reg: int = 1
+    zero_xmm: int = 0
+    resume_loads_scratch: bool = True
+    resume_has_66: bool = False
+    resume_sib_indexed: bool = False
+    p3_movups_f3: bool = False
+    linux_rex_w: bool = False
+    ja_bad_target: bool = False
+    rax_read_after_p1: bool = False
+    dead_extra_branch_target: bool = False
+    dead_small: bool = False
+    jump_into_p1a: bool = False
+    jump_into_p1b: bool = False
+    jump_into_p3: bool = False
+    include_linux: bool = True
 
-    def pad_to_16() -> None:
-        while len(buf) % 16 != 0:
-            buf.append(0xCC)
 
-    # Prologue: push rbp; mov rbp, rsp
-    buf.extend(b"\x55\x48\x89\xe5")
-    # Patch 1A window: mov byte [rbp+disp+0x17], 5 + dead overlap check (35B).
-    buf.extend(_mov_byte_rbp(base_disp + 0x17, 5))  # 7B
-    p1a_mid_va = cur_va()
-    buf.extend(_lea_reg_rip(0, cur_va(), RODATA_VA))  # 7B
+@dataclass(frozen=True)
+class SyntheticElfConfig:
+    """Configuration for building a synthetic ELF64 Chrome test binary."""
+
+    rodata: bytes = ANCHOR_DEFAULT
+    use_relr: bool = False
+    relr_bitmap: bool = False
+    relr_bad_order: bool = False
+    relr_entsize: int = 8
+    rela_entsize: int = 24
+    rela_bad_size: bool = False
+    include_reloc: bool = True
+    include_second_xref: bool = True
+    duplicate_uam: bool = False
+    elf_class: int = 2
+    elf_data: int = 1
+    e_machine: int = 62
+    anchor_str_offset: int = 1
+    uam: UamFuncConfig = UamFuncConfig()
+
+
+@dataclass(frozen=True)
+class _ElfSectionSpec:
+    """Metadata and raw bytes for one ELF64 section."""
+
+    name: str
+    sh_type: int
+    sh_flags: int
+    sh_addr: int
+    raw: bytes
+    sh_addralign: int
+    sh_entsize: int = 0
+
+
+def _pad_buf_to(buf: bytearray, align: int, fill: int) -> None:
+    while len(buf) % align != 0:
+        buf.append(fill)
+
+
+def _emit_patch1a(buf: bytearray, cfg: UamFuncConfig) -> tuple[int, int]:
+    """Emit Patch 1A window (35B) and return (p1a_mid_va, ud2_jmp_off)."""
+    buf.extend(_mov_byte_rbp(cfg.base_disp + 0x17, 5))  # 7B
+    p1a_mid_va = cfg.func_va + len(buf)
+    buf.extend(_lea_reg_rip(0, p1a_mid_va, RODATA_VA))  # 7B
     buf.extend(b"\x49\x39\xc7")  # cmp r15, rax (3B)
     ja_ok_off = len(buf)
     buf.extend(b"\x77\x10")  # ja +0x10 (2B -> lands on keep_lea)
-    buf.extend(_lea_reg_rbp(1, base_disp + 5))  # lea rcx, [rbp+disp+5] (7B)
+    buf.extend(_lea_reg_rbp(1, cfg.base_disp + 5))  # lea rcx, [rbp+disp+5]
     buf.extend(b"\x48\x39\xc1")  # cmp rcx, rax (3B)
     ud2_jmp_off = len(buf)
     buf.extend(b"\x0f\x87\x00\x00\x00\x00")  # ja ud2 (6B)
     # Preserved lea r14, [rbp-0x288] (7B)
     buf.extend(_lea_reg_rbp(14, -0x288))
-    if ja_bad_target:
+    if cfg.ja_bad_target:
         # Redirect ja into interior of Window A (backwards to p1a_mid_va).
-        buf[ja_ok_off + 1] = (p1a_mid_va - (func_va + ja_ok_off + 2)) & 0xFF
-    # Patch 1B window: "Linu" + "x\0" (19B)
-    p1b_va = cur_va()
-    if include_linux:
-        if linux_rex_w:
+        rel8 = (p1a_mid_va - (cfg.func_va + ja_ok_off + 2)) & 0xFF
+        buf[ja_ok_off + 1] = rel8
+    return p1a_mid_va, ud2_jmp_off
+
+
+def _emit_patch1b_and_liveness(
+    buf: bytearray, cfg: UamFuncConfig
+) -> tuple[int, int, int | None]:
+    """Emit Patch 1B ("Linux") and rax liveness tail."""
+    p1b_va = cfg.func_va + len(buf)
+    if cfg.include_linux:
+        if cfg.linux_rex_w:
             buf.append(0x48)
-        buf.extend(_mov_dword_rbp(base_disp, 0x756E694C))
-        p1b_mid_va = cur_va()
-        buf.extend(_mov_word_rbp(base_disp + 4, 0x0078))
+        buf.extend(_mov_dword_rbp(cfg.base_disp, 0x756E694C))
+        p1b_mid_va = cfg.func_va + len(buf)
+        buf.extend(_mov_word_rbp(cfg.base_disp + 4, 0x0078))
     else:
-        p1b_mid_va = cur_va()
+        p1b_mid_va = cfg.func_va + len(buf)
         buf.extend(b"\x90" * 19)
 
-    if rax_read_after_p1:
+    if cfg.rax_read_after_p1:
         buf.extend(b"\x48\x89\xc7")  # mov rdi, rax (reads rax!)
-    else:
-        # cmp byte [r14+0x17], 0; js long_free (skipped); mov rax, [rbp+disp+16]
-        buf.extend(b"\x41\x80\x7e\x17\x00")
-        js_off = len(buf)
-        buf.extend(b"\x0f\x88\x00\x00\x00\x00")
-        buf.extend(b"\x48\x8b\x85" + struct.pack("<i", base_disp + 0x10))
+        return p1b_va, p1b_mid_va, None
 
-    # Optional test branches targeting interiors to verify fail-closed checks.
-    if jump_into_p1a:
-        buf.extend(_jmp_rel32(cur_va(), p1a_mid_va))
-    if jump_into_p1b:
-        buf.extend(_jmp_rel32(cur_va(), p1b_mid_va))
+    # cmp byte [r14+0x17], 0; js long_free (skipped); mov rax, [rbp+disp+16]
+    buf.extend(b"\x41\x80\x7e\x17\x00")
+    js_off = len(buf)
+    buf.extend(b"\x0f\x88\x00\x00\x00\x00")
+    buf.extend(b"\x48\x8b\x85" + struct.pack("<i", cfg.base_disp + 0x10))
+    return p1b_va, p1b_mid_va, js_off
+
+
+def _emit_interior_jumps(
+    buf: bytearray,
+    cfg: UamFuncConfig,
+    p1a_mid_va: int,
+    p1b_mid_va: int,
+) -> tuple[int | None, int | None]:
+    """Emit optional branches into patch/dead interiors for negative tests."""
+    if cfg.jump_into_p1a:
+        buf.extend(_jmp_rel32(cfg.func_va + len(buf), p1a_mid_va))
+    if cfg.jump_into_p1b:
+        buf.extend(_jmp_rel32(cfg.func_va + len(buf), p1b_mid_va))
     p3_mid_jmp_off = None
-    if jump_into_p3:
+    if cfg.jump_into_p3:
         p3_mid_jmp_off = len(buf)
         buf.extend(b"\xe9\x00\x00\x00\x00")
     ext_dead_jmp_off = None
-    if dead_extra_branch_target:
+    if cfg.dead_extra_branch_target:
         ext_dead_jmp_off = len(buf)
         buf.extend(b"\xe9\x00\x00\x00\x00")
+    return p3_mid_jmp_off, ext_dead_jmp_off
 
+
+def _emit_resume_insn(buf: bytearray, cfg: UamFuncConfig) -> None:
+    """Emit the resume instruction following Patch 3."""
+    if cfg.resume_sib_indexed:
+        # mov rdx, [r14 + rdx*8 + 0x58] (REX.WB=0x49, SIB=0xd6)
+        buf.extend(b"\x49\x8b\x54\xd6\x58")
+    elif cfg.resume_has_66:
+        # mov dx, [src_reg + 0x58] (16-bit override; leaves upper bits live)
+        buf.extend(
+            b"\x66"
+            + patcher._emit_rex(False, r=2, b=cfg.src_reg)
+            + b"\x8b"
+            + patcher._emit_modrm_disp(2, cfg.src_reg, 0x58)
+        )
+    elif cfg.resume_loads_scratch:
+        buf.extend(
+            patcher._emit_rex(True, r=2, b=cfg.src_reg)
+            + b"\x8b"
+            + patcher._emit_modrm_disp(2, cfg.src_reg, 0x58)
+        )
+    else:
+        buf.extend(b"\x48\x83\xc2\x01")
+
+
+def _emit_patch2_and_patch3(
+    buf: bytearray, cfg: UamFuncConfig
+) -> tuple[int, int]:
+    """Emit Patch 2 branch, Patch 3 zeroing sequence, and resume insn."""
     # Patch 2: cmp r15b, 1; je dead_block
     buf.extend(b"\x41\x80\xff\x01")
     je_dead_off = len(buf)
@@ -174,103 +250,105 @@ def _build_uam_func(
 
     # Patch 3: zero [out+0x60..0x77] and [src+0x30..0x47]
     buf.extend(
-        patcher._emit_mov_qword_mem_reg(out_reg, 0x70, zero_reg)
+        patcher._emit_mov_qword_mem_reg(cfg.out_reg, 0x70, cfg.zero_reg)
     )
-    p3_mid_va = cur_va()
-    if p3_movups_f3:
+    p3_mid_va = cfg.func_va + len(buf)
+    if cfg.p3_movups_f3:
         buf.append(0xF3)  # movss instead of movups
     buf.extend(
-        patcher._emit_movups_mem_xmm(out_reg, 0x60, zero_xmm)
+        patcher._emit_movups_mem_xmm(cfg.out_reg, 0x60, cfg.zero_xmm)
     )
     buf.extend(
-        patcher._emit_mov_qword_mem_reg(src_reg, 0x40, zero_reg)
+        patcher._emit_mov_qword_mem_reg(cfg.src_reg, 0x40, cfg.zero_reg)
     )
     buf.extend(
-        patcher._emit_movups_mem_xmm(src_reg, 0x30, zero_xmm)
+        patcher._emit_movups_mem_xmm(cfg.src_reg, 0x30, cfg.zero_xmm)
     )
-    # resume_va: safe load, 16-bit load, SIB-indexed load, or add rdx, 1.
-    if resume_sib_indexed:
-        # mov rdx, [r14 + rdx*8 + 0x58] (REX.WB=0x49, SIB=0xd6)
-        buf.extend(b"\x49\x8b\x54\xd6\x58")
-    elif resume_has_66:
-        # mov dx, [src_reg + 0x58] (16-bit override; leaves upper bits live)
-        buf.extend(
-            b"\x66"
-            + patcher._emit_rex(False, r=2, b=src_reg)
-            + b"\x8b"
-            + patcher._emit_modrm_disp(2, src_reg, 0x58)
-        )
-    elif resume_loads_scratch:
-        buf.extend(
-            patcher._emit_rex(True, r=2, b=src_reg)
-            + b"\x8b"
-            + patcher._emit_modrm_disp(2, src_reg, 0x58)
-        )
-    else:
-        buf.extend(b"\x48\x83\xc2\x01")
+    _emit_resume_insn(buf, cfg)
+    return je_dead_off, p3_mid_va
 
-    epilogue_va = cur_va()
+
+def _emit_dead_block(
+    buf: bytearray,
+    cfg: UamFuncConfig,
+    feat_va: int,
+    epilogue_va: int,
+) -> tuple[int, int]:
+    """Emit the dead block anchored by lea rdi, [rip + feat_va]."""
+    dead_va = cfg.func_va + len(buf)
+    buf.extend(_lea_reg_rip(7, dead_va, feat_va))
+    if cfg.dead_small:
+        buf.extend(b"\xe8\x00\x00\x00\x00")  # call IsEnabled
+        buf.extend(_jmp_rel32(cfg.func_va + len(buf), epilogue_va))
+        return dead_va, dead_va + 7
+
+    buf.extend(b"\xe8\x00\x00\x00\x00")  # call IsEnabled
+    buf.extend(b"\x84\xc0")  # test al, al
+    arm2_jcc_off = len(buf)
+    buf.extend(b"\x75\x00")  # jne arm2
+    buf.extend(_lea_reg_rbp(6, -0x2D0))
+    buf.extend(b"\x48\x89\xdf")  # mov rdi, rbx
+    buf.extend(b"\xe8\x00\x00\x00\x00")  # call copy_ctor
+    buf.extend(_jmp_rel32(cfg.func_va + len(buf), epilogue_va))
+    dead_mid_va = cfg.func_va + len(buf)
+    buf[arm2_jcc_off + 1] = dead_mid_va - (cfg.func_va + arm2_jcc_off + 2)
+    buf.extend(b"\xba\xe8\x00\x00\x00")  # mov edx, 0xe8
+    buf.extend(b"\x48\x89\xdf")  # mov rdi, rbx
+    buf.extend(b"\x31\xf6")  # xor esi, esi
+    buf.extend(b"\xe8\x00\x00\x00\x00")  # call memset
+    buf.extend(_jmp_rel32(cfg.func_va + len(buf), epilogue_va))
+    return dead_va, dead_mid_va
+
+
+def _patch_rel32_branches(
+    buf: bytearray,
+    func_va: int,
+    fixups: list[tuple[int, int, int]],
+) -> None:
+    """Backpatch deferred rel32 branch displacements in place."""
+    for instr_off, opcode_len, target_va in fixups:
+        disp = target_va - (func_va + instr_off + opcode_len + 4)
+        struct.pack_into("<i", buf, instr_off + opcode_len, disp)
+
+
+def _build_uam_func(
+    feat_va: int, cfg: UamFuncConfig = UamFuncConfig()
+) -> bytes:
+    """Assemble a synthetic GetUserAgentMetadata()-like x86-64 function."""
+    buf = bytearray(b"\x55\x48\x89\xe5")  # push rbp; mov rbp, rsp
+    p1a_mid_va, ud2_jmp_off = _emit_patch1a(buf, cfg)
+    p1b_va, p1b_mid_va, js_off = _emit_patch1b_and_liveness(buf, cfg)
+    p3_mid_jmp_off, ext_dead_jmp_off = _emit_interior_jumps(
+        buf, cfg, p1a_mid_va, p1b_mid_va
+    )
+    je_dead_off, p3_mid_va = _emit_patch2_and_patch3(buf, cfg)
+
+    epilogue_va = cfg.func_va + len(buf)
     buf.extend(b"\x5d\xc3")  # pop rbp; ret
 
-    ud2_va = cur_va()
+    ud2_va = cfg.func_va + len(buf)
     buf.extend(b"\x0f\x0b")  # ud2
 
-    long_free_va = cur_va()
+    long_free_va = cfg.func_va + len(buf)
     # Safe long-free block ending in call + jmp back to mov rax, [rbp+...]
     buf.extend(b"\x48\x8b\xbd" + struct.pack("<i", -0x288))  # mov rdi, [rbp..]
     buf.extend(b"\xe8\x00\x00\x00\x00")  # call free
-    buf.extend(_jmp_rel32(cur_va(), p1b_va + 19 + 5 + 6))
+    buf.extend(_jmp_rel32(cfg.func_va + len(buf), p1b_va + 19 + 5 + 6))
 
-    # Dead block anchored by lea rdi, [rip + feat_va]
-    dead_va = cur_va()
-    buf.extend(_lea_reg_rip(7, cur_va(), feat_va))
-    if dead_small:
-        buf.extend(b"\xe8\x00\x00\x00\x00")  # call IsEnabled
-        buf.extend(_jmp_rel32(cur_va(), epilogue_va))
-        dead_mid_va = dead_va + 7
-    else:
-        buf.extend(b"\xe8\x00\x00\x00\x00")  # call IsEnabled
-        buf.extend(b"\x84\xc0")  # test al, al
-        arm2_jcc_off = len(buf)
-        buf.extend(b"\x75\x00")  # jne arm2
-        buf.extend(_lea_reg_rbp(6, -0x2D0))
-        buf.extend(b"\x48\x89\xdf")  # mov rdi, rbx
-        buf.extend(b"\xe8\x00\x00\x00\x00")  # call copy_ctor
-        buf.extend(_jmp_rel32(cur_va(), epilogue_va))
-        dead_mid_va = cur_va()
-        buf[arm2_jcc_off + 1] = dead_mid_va - (func_va + arm2_jcc_off + 2)
-        buf.extend(b"\xba\xe8\x00\x00\x00")  # mov edx, 0xe8
-        buf.extend(b"\x48\x89\xdf")  # mov rdi, rbx
-        buf.extend(b"\x31\xf6")  # xor esi, esi
-        buf.extend(b"\xe8\x00\x00\x00\x00")  # call memset
-        buf.extend(_jmp_rel32(cur_va(), epilogue_va))
+    dead_va, dead_mid_va = _emit_dead_block(buf, cfg, feat_va, epilogue_va)
 
-    # Patch relative branches.
-    struct.pack_into(
-        "<i", buf, ud2_jmp_off + 2, ud2_va - (func_va + ud2_jmp_off + 6)
-    )
-    if not rax_read_after_p1:
-        struct.pack_into(
-            "<i", buf, js_off + 2, long_free_va - (func_va + js_off + 6)
-        )
-    struct.pack_into(
-        "<i", buf, je_dead_off + 2, dead_va - (func_va + je_dead_off + 6)
-    )
+    fixups: list[tuple[int, int, int]] = [
+        (ud2_jmp_off, 2, ud2_va),
+        (je_dead_off, 2, dead_va),
+    ]
+    if js_off is not None:
+        fixups.append((js_off, 2, long_free_va))
     if p3_mid_jmp_off is not None:
-        struct.pack_into(
-            "<i",
-            buf,
-            p3_mid_jmp_off + 1,
-            p3_mid_va - (func_va + p3_mid_jmp_off + 5),
-        )
+        fixups.append((p3_mid_jmp_off, 1, p3_mid_va))
     if ext_dead_jmp_off is not None:
-        struct.pack_into(
-            "<i",
-            buf,
-            ext_dead_jmp_off + 1,
-            dead_mid_va - (func_va + ext_dead_jmp_off + 5),
-        )
-    pad_to_16()
+        fixups.append((ext_dead_jmp_off, 1, dead_mid_va))
+    _patch_rel32_branches(buf, cfg.func_va, fixups)
+    _pad_buf_to(buf, 16, 0xCC)
     return bytes(buf)
 
 
@@ -281,124 +359,104 @@ def _build_second_xref_func(feat_va: int, func_va: int = FUNC2_VA) -> bytes:
     buf.extend(_lea_reg_rip(7, func_va + len(buf), feat_va))
     buf.extend(b"\xe8\x00\x00\x00\x00")  # call IsEnabled
     buf.extend(b"\x5d\xc3")  # pop rbp; ret
-    while len(buf) % 16 != 0:
-        buf.append(0xCC)
+    _pad_buf_to(buf, 16, 0xCC)
     return bytes(buf)
 
 
-def build_synthetic_elf(
-    *,
-    rodata: bytes = ANCHOR_DEFAULT,
-    use_relr: bool = False,
-    relr_bitmap: bool = False,
-    relr_bad_order: bool = False,
-    relr_entsize: int = 8,
-    rela_entsize: int = 24,
-    rela_bad_size: bool = False,
-    include_reloc: bool = True,
-    include_second_xref: bool = True,
-    duplicate_uam: bool = False,
-    elf_class: int = 2,
-    elf_data: int = 1,
-    e_machine: int = 62,
-    anchor_str_offset: int = 1,
-    uam_kwargs: dict | None = None,
-) -> bytes:
-    """Build a minimal valid ELF64 binary for testing patch-chrome-uach.py."""
-    str_va = RODATA_VA + anchor_str_offset
-    feat_va = DATA_VA + (8 if relr_bitmap else 0)
-    data_bytes = bytearray(0x20)
-    if use_relr and include_reloc:
-        struct.pack_into("<Q", data_bytes, feat_va - DATA_VA, str_va)
-
-    kw = dict(uam_kwargs or {})
-    uam_bytes = _build_uam_func(feat_va, **kw)
-    text = bytearray(uam_bytes)
-    if duplicate_uam:
+def _build_text_section(feat_va: int, cfg: SyntheticElfConfig) -> bytes:
+    """Assemble the synthetic .text section with optional duplicate/xref."""
+    text = bytearray(_build_uam_func(feat_va, cfg.uam))
+    if cfg.duplicate_uam:
         while (TEXT_VA + len(text)) % 16 != 0:
             text.append(0xCC)
         dup_va = TEXT_VA + len(text)
-        text.extend(_build_uam_func(feat_va, func_va=dup_va, **kw))
-    if include_second_xref:
+        dup_cfg = replace(cfg.uam, func_va=dup_va)
+        text.extend(_build_uam_func(feat_va, dup_cfg))
+    if cfg.include_second_xref:
         while (TEXT_VA + len(text)) < FUNC2_VA:
             text.append(0xCC)
         text.extend(_build_second_xref_func(feat_va, func_va=FUNC2_VA))
+    return bytes(text)
 
-    rel_name = ".relr.dyn" if use_relr else ".rela.dyn"
-    rel_type = 19 if use_relr else 4
-    rel_entsize = relr_entsize if use_relr else rela_entsize
+
+def _build_reloc_section(
+    feat_va: int, str_va: int, cfg: SyntheticElfConfig
+) -> tuple[str, int, int, bytes]:
+    """Build .rela.dyn or .relr.dyn section metadata and payload bytes."""
+    rel_name = ".relr.dyn" if cfg.use_relr else ".rela.dyn"
+    rel_type = 19 if cfg.use_relr else 4
+    rel_entsize = cfg.relr_entsize if cfg.use_relr else cfg.rela_entsize
     rel_bytes = bytearray()
-    if include_reloc:
-        if use_relr:
-            if relr_bad_order:
-                rel_bytes.extend(struct.pack("<Q", 0x3))
-            elif relr_bitmap:
-                # Base even entry at DATA_VA, then bitmap marking bit 1 (+8).
-                rel_bytes.extend(struct.pack("<Q", DATA_VA))
-                rel_bytes.extend(struct.pack("<Q", (1 << 1) | 1))
-            else:
-                rel_bytes.extend(struct.pack("<Q", feat_va))
-        else:
-            ent = struct.pack("<QQq", feat_va, 8, str_va)
-            if rela_entsize > 24:
-                ent += b"\x00" * (rela_entsize - 24)
-            rel_bytes.extend(ent)
-            if rela_bad_size:
-                rel_bytes.extend(b"\x00" * 4)
+    if not cfg.include_reloc:
+        return rel_name, rel_type, rel_entsize, bytes(rel_bytes)
 
-    shstr_names = [
-        "", ".rodata", ".text", ".data.rel.ro", rel_name, ".shstrtab"
-    ]
+    if cfg.use_relr:
+        if cfg.relr_bad_order:
+            rel_bytes.extend(struct.pack("<Q", 0x3))
+        elif cfg.relr_bitmap:
+            # Base even entry at DATA_VA, then bitmap marking bit 1 (+8).
+            rel_bytes.extend(struct.pack("<Q", DATA_VA))
+            rel_bytes.extend(struct.pack("<Q", (1 << 1) | 1))
+        else:
+            rel_bytes.extend(struct.pack("<Q", feat_va))
+    else:
+        ent = struct.pack("<QQq", feat_va, 8, str_va)
+        if cfg.rela_entsize > 24:
+            ent += b"\x00" * (cfg.rela_entsize - 24)
+        rel_bytes.extend(ent)
+        if cfg.rela_bad_size:
+            rel_bytes.extend(b"\x00" * 4)
+    return rel_name, rel_type, rel_entsize, bytes(rel_bytes)
+
+
+def _pack_elf64(
+    sections: list[_ElfSectionSpec], cfg: SyntheticElfConfig
+) -> bytes:
+    """Pack section payloads, section header table, and ELF64 header."""
+    shstr_names = ["", *(s.name for s in sections), ".shstrtab"]
     shstr = bytearray()
-    name_offs = []
-    for n in shstr_names:
+    name_offs: list[int] = []
+    for name in shstr_names:
         name_offs.append(len(shstr))
-        shstr.extend(n.encode("utf-8") + b"\x00")
+        shstr.extend(name.encode("utf-8") + b"\x00")
 
     payload = bytearray(64)
+    sec_offs: list[int] = []
+    for sec in sections:
+        _pad_buf_to(payload, 16, 0)
+        sec_offs.append(len(payload))
+        payload.extend(sec.raw)
+    shstr_off = len(payload)
+    payload.extend(shstr)
 
-    def append_sec(raw: bytes, align: int = 16) -> int:
-        while len(payload) % align != 0:
-            payload.append(0)
-        off = len(payload)
-        payload.extend(raw)
-        return off
-
-    ro_off = append_sec(rodata)
-    text_off = append_sec(bytes(text))
-    data_off = append_sec(bytes(data_bytes))
-    rel_off = append_sec(bytes(rel_bytes))
-    shstr_off = append_sec(bytes(shstr), align=1)
-
-    while len(payload) % 8 != 0:
-        payload.append(0)
+    _pad_buf_to(payload, 8, 0)
     shoff = len(payload)
 
-    shdrs = [
-        (0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
-        (name_offs[1], 1, 2, RODATA_VA, ro_off, len(rodata), 0, 0, 16, 0),
-        (name_offs[2], 1, 6, TEXT_VA, text_off, len(text), 0, 0, 16, 0),
-        (name_offs[3], 1, 3, DATA_VA, data_off, len(data_bytes), 0, 0, 8, 0),
-        (
-            name_offs[4],
-            rel_type,
-            2,
-            0,
-            rel_off,
-            len(rel_bytes),
-            0,
-            0,
-            8,
-            rel_entsize,
-        ),
-        (name_offs[5], 3, 0, 0, shstr_off, len(shstr), 0, 0, 1, 0),
-    ]
+    shdrs: list[tuple[int, ...]] = [(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)]
+    for idx, sec in enumerate(sections, start=1):
+        shdrs.append(
+            (
+                name_offs[idx],
+                sec.sh_type,
+                sec.sh_flags,
+                sec.sh_addr,
+                sec_offs[idx - 1],
+                len(sec.raw),
+                0,
+                0,
+                sec.sh_addralign,
+                sec.sh_entsize,
+            )
+        )
+    shdrs.append(
+        (name_offs[-1], 3, 0, 0, shstr_off, len(shstr), 0, 0, 1, 0)
+    )
     for sh in shdrs:
         payload.extend(struct.pack("<IIQQQQIIQQ", *sh))
 
     e_ident = (
         b"\x7fELF"
-        + bytes([elf_class, elf_data, 1, 0])
+        + bytes([cfg.elf_class, cfg.elf_data, 1, 0])
         + b"\x00" * 8
     )
     struct.pack_into(
@@ -407,7 +465,7 @@ def build_synthetic_elf(
         0,
         e_ident,
         3,  # ET_DYN
-        e_machine,
+        cfg.e_machine,
         1,
         TEXT_VA,
         0,
@@ -418,9 +476,36 @@ def build_synthetic_elf(
         0,
         64,
         len(shdrs),
-        5,
+        len(sections) + 1,
     )
     return bytes(payload)
+
+
+def build_synthetic_elf(
+    cfg: SyntheticElfConfig = SyntheticElfConfig(),
+) -> bytes:
+    """Build a minimal valid ELF64 binary for testing patch-chrome-uach.py."""
+    str_va = RODATA_VA + cfg.anchor_str_offset
+    feat_va = DATA_VA + (8 if cfg.relr_bitmap else 0)
+    data_bytes = bytearray(0x20)
+    if cfg.use_relr and cfg.include_reloc:
+        struct.pack_into("<Q", data_bytes, feat_va - DATA_VA, str_va)
+
+    text = _build_text_section(feat_va, cfg)
+    rel_name, rel_type, rel_entsize, rel_bytes = _build_reloc_section(
+        feat_va, str_va, cfg
+    )
+    sections = [
+        _ElfSectionSpec(".rodata", 1, 2, RODATA_VA, cfg.rodata, 16),
+        _ElfSectionSpec(".text", 1, 6, TEXT_VA, text, 16),
+        _ElfSectionSpec(
+            ".data.rel.ro", 1, 3, DATA_VA, bytes(data_bytes), 8
+        ),
+        _ElfSectionSpec(
+            rel_name, rel_type, 2, 0, rel_bytes, 8, rel_entsize
+        ),
+    ]
+    return _pack_elf64(sections, cfg)
 
 
 def _sha256(path: Path) -> str:
@@ -435,8 +520,24 @@ class TestPatchChromeUach(unittest.TestCase):
         os.chmod(p, mode)
         return p
 
+    def _assert_fail_closed(
+        self,
+        data: bytes,
+        expected_error: str,
+        *,
+        expected_rc: int = 1,
+        cli_args: tuple[str, ...] = (),
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write_temp(td, "chrome", data)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = patcher.main([*cli_args, str(p)])
+        self.assertEqual(rc, expected_rc)
+        self.assertIn(expected_error, err.getvalue())
+
     def test_round_trip_rela_check_dry_run_idempotent(self) -> None:
-        raw = build_synthetic_elf(use_relr=False)
+        raw = build_synthetic_elf(SyntheticElfConfig(use_relr=False))
         with tempfile.TemporaryDirectory() as td:
             p = self._write_temp(td, "chrome", raw, mode=0o751)
             orig_hash = _sha256(p)
@@ -487,7 +588,9 @@ class TestPatchChromeUach(unittest.TestCase):
     def test_round_trip_relr_even_and_bitmap(self) -> None:
         for bitmap in (False, True):
             with self.subTest(bitmap=bitmap):
-                raw = build_synthetic_elf(use_relr=True, relr_bitmap=bitmap)
+                raw = build_synthetic_elf(
+                    SyntheticElfConfig(use_relr=True, relr_bitmap=bitmap)
+                )
                 with tempfile.TemporaryDirectory() as td:
                     p = self._write_temp(td, "chrome", raw)
                     with contextlib.redirect_stdout(io.StringIO()):
@@ -497,13 +600,15 @@ class TestPatchChromeUach(unittest.TestCase):
     def test_non_default_registers(self) -> None:
         # Use out_reg=r12, src_reg=r13, zero_reg=r8, zero_xmm=1, disp=-0x200
         raw = build_synthetic_elf(
-            uam_kwargs={
-                "base_disp": -0x200,
-                "out_reg": 12,
-                "src_reg": 13,
-                "zero_reg": 8,
-                "zero_xmm": 1,
-            }
+            SyntheticElfConfig(
+                uam=UamFuncConfig(
+                    base_disp=-0x200,
+                    out_reg=12,
+                    src_reg=13,
+                    zero_reg=8,
+                    zero_xmm=1,
+                )
+            )
         )
         with tempfile.TemporaryDirectory() as td:
             p = self._write_temp(td, "chrome", raw)
@@ -519,129 +624,211 @@ class TestPatchChromeUach(unittest.TestCase):
             "<Q", overflow_shdr, shoff + 3 * 64 + 16, (1 << 64) - 8
         )
         cases = [
-            ("empty", b""),
-            ("non_elf", b"not-an-elf" * 10),
-            ("truncated", b"\x7fELF" + b"\x00" * 10),
-            ("elf32", build_synthetic_elf(elf_class=1)),
-            ("big_endian", build_synthetic_elf(elf_data=2)),
-            ("arm64", build_synthetic_elf(e_machine=183)),
-            ("shdr_past_eof", build_synthetic_elf()[:-4]),
-            ("addr_overflow", bytes(overflow_shdr)),
+            ("empty", b"", "File is empty"),
+            ("non_elf", b"not-an-elf" * 10, "Not an ELF binary"),
+            (
+                "truncated",
+                b"\x7fELF" + b"\x00" * 10,
+                "too small to be an ELF64 binary",
+            ),
+            (
+                "elf32",
+                build_synthetic_elf(SyntheticElfConfig(elf_class=1)),
+                "Unsupported ELF class 1",
+            ),
+            (
+                "big_endian",
+                build_synthetic_elf(SyntheticElfConfig(elf_data=2)),
+                "Unsupported ELF endianness",
+            ),
+            (
+                "arm64",
+                build_synthetic_elf(SyntheticElfConfig(e_machine=183)),
+                "Unsupported ELF machine 183",
+            ),
+            (
+                "shdr_past_eof",
+                build_synthetic_elf()[:-4],
+                "Section header table extends past end of file",
+            ),
+            (
+                "addr_overflow",
+                bytes(overflow_shdr),
+                "virtual address range overflows",
+            ),
         ]
-        for label, data in cases:
+        for label, data, expected in cases:
             with self.subTest(label=label):
-                with tempfile.TemporaryDirectory() as td:
-                    p = self._write_temp(td, "chrome", data)
-                    err = io.StringIO()
-                    with contextlib.redirect_stderr(err):
-                        rc = patcher.main(["--check", str(p)])
-                    self.assertEqual(rc, 2)
-                    self.assertIn("Error:", err.getvalue())
+                self._assert_fail_closed(
+                    data, expected, expected_rc=2, cli_args=("--check",)
+                )
 
     def test_fail_closed_anchor_and_reloc_errors(self) -> None:
         cases = [
-            ("missing_anchor", build_synthetic_elf(rodata=b"nope\x00")),
+            (
+                "missing_anchor",
+                build_synthetic_elf(SyntheticElfConfig(rodata=b"nope\x00")),
+                "UACHOverrideBlank' string in .rodata, found 0",
+            ),
             (
                 "duplicate_anchor",
                 build_synthetic_elf(
-                    rodata=b"kUACHOverrideBlank\x00kUACHOverrideBlank\x00"
+                    SyntheticElfConfig(
+                        rodata=(
+                            b"kUACHOverrideBlank\x00kUACHOverrideBlank\x00"
+                        )
+                    )
                 ),
+                "UACHOverrideBlank' string in .rodata, found 2",
             ),
-            ("missing_reloc", build_synthetic_elf(include_reloc=False)),
+            (
+                "missing_reloc",
+                build_synthetic_elf(SyntheticElfConfig(include_reloc=False)),
+                "relocation referencing UACHOverrideBlank, found 0",
+            ),
             (
                 "bad_rela_entsize",
-                build_synthetic_elf(use_relr=False, rela_entsize=16),
+                build_synthetic_elf(
+                    SyntheticElfConfig(use_relr=False, rela_entsize=16)
+                ),
+                "Invalid SHT_RELA sh_entsize 16",
             ),
             (
                 "bad_rela_size",
-                build_synthetic_elf(use_relr=False, rela_bad_size=True),
+                build_synthetic_elf(
+                    SyntheticElfConfig(use_relr=False, rela_bad_size=True)
+                ),
+                "size is not a multiple of sh_entsize",
             ),
             (
                 "bad_relr_entsize",
-                build_synthetic_elf(use_relr=True, relr_entsize=16),
+                build_synthetic_elf(
+                    SyntheticElfConfig(use_relr=True, relr_entsize=16)
+                ),
+                "Invalid SHT_RELR sh_entsize 16",
             ),
             (
                 "bad_relr_order",
-                build_synthetic_elf(use_relr=True, relr_bad_order=True),
+                build_synthetic_elf(
+                    SyntheticElfConfig(use_relr=True, relr_bad_order=True)
+                ),
+                "bitmap before address",
             ),
         ]
-        for label, data in cases:
+        for label, data, expected in cases:
             with self.subTest(label=label):
-                with tempfile.TemporaryDirectory() as td:
-                    p = self._write_temp(td, "chrome", data)
-                    err = io.StringIO()
-                    with contextlib.redirect_stderr(err):
-                        rc = patcher.main([str(p)])
-                    self.assertEqual(rc, 1)
-                    self.assertIn("Error:", err.getvalue())
+                self._assert_fail_closed(data, expected)
 
     def test_fail_closed_cfg_and_liveness_errors(self) -> None:
         cases = [
             (
                 "no_linux",
-                build_synthetic_elf(uam_kwargs={"include_linux": False}),
+                build_synthetic_elf(
+                    SyntheticElfConfig(uam=UamFuncConfig(include_linux=False))
+                ),
+                "Could not locate GetUserAgentMetadata()",
             ),
-            ("duplicate_uam", build_synthetic_elf(duplicate_uam=True)),
+            (
+                "duplicate_uam",
+                build_synthetic_elf(SyntheticElfConfig(duplicate_uam=True)),
+                "Ambiguous GetUserAgentMetadata() candidates",
+            ),
             (
                 "small_dead",
-                build_synthetic_elf(uam_kwargs={"dead_small": True}),
+                build_synthetic_elf(
+                    SyntheticElfConfig(uam=UamFuncConfig(dead_small=True))
+                ),
+                "is too small (",
             ),
             (
                 "ext_dead_jmp",
                 build_synthetic_elf(
-                    uam_kwargs={"dead_extra_branch_target": True}
+                    SyntheticElfConfig(
+                        uam=UamFuncConfig(dead_extra_branch_target=True)
+                    )
                 ),
+                "External branch targets dead block interior",
             ),
             (
                 "jmp_p1a",
-                build_synthetic_elf(uam_kwargs={"jump_into_p1a": True}),
+                build_synthetic_elf(
+                    SyntheticElfConfig(uam=UamFuncConfig(jump_into_p1a=True))
+                ),
+                "Patch 1A window",
             ),
             (
                 "jmp_p1b",
-                build_synthetic_elf(uam_kwargs={"jump_into_p1b": True}),
+                build_synthetic_elf(
+                    SyntheticElfConfig(uam=UamFuncConfig(jump_into_p1b=True))
+                ),
+                "Patch 1B window",
             ),
             (
                 "jmp_p3",
-                build_synthetic_elf(uam_kwargs={"jump_into_p3": True}),
+                build_synthetic_elf(
+                    SyntheticElfConfig(uam=UamFuncConfig(jump_into_p3=True))
+                ),
+                "Patch 3 window",
             ),
             (
                 "rax_live",
-                build_synthetic_elf(uam_kwargs={"rax_read_after_p1": True}),
+                build_synthetic_elf(
+                    SyntheticElfConfig(
+                        uam=UamFuncConfig(rax_read_after_p1=True)
+                    )
+                ),
+                "Cannot verify rax is dead",
             ),
             (
                 "no_safe_scratch",
-                build_synthetic_elf(uam_kwargs={"resume_loads_scratch": False}),
+                build_synthetic_elf(
+                    SyntheticElfConfig(
+                        uam=UamFuncConfig(resume_loads_scratch=False)
+                    )
+                ),
+                "does not overwrite a safe scratch register",
             ),
             (
                 "resume_has_66",
-                build_synthetic_elf(uam_kwargs={"resume_has_66": True}),
+                build_synthetic_elf(
+                    SyntheticElfConfig(uam=UamFuncConfig(resume_has_66=True))
+                ),
+                "does not overwrite a safe scratch register",
             ),
             (
                 "resume_sib_indexed",
-                build_synthetic_elf(uam_kwargs={"resume_sib_indexed": True}),
+                build_synthetic_elf(
+                    SyntheticElfConfig(
+                        uam=UamFuncConfig(resume_sib_indexed=True)
+                    )
+                ),
+                "does not overwrite a safe scratch register",
             ),
             (
                 "p3_movups_f3",
-                build_synthetic_elf(uam_kwargs={"p3_movups_f3": True}),
+                build_synthetic_elf(
+                    SyntheticElfConfig(uam=UamFuncConfig(p3_movups_f3=True))
+                ),
+                "Could not find platform_version return-move block",
             ),
             (
                 "linux_rex_w",
-                build_synthetic_elf(uam_kwargs={"linux_rex_w": True}),
+                build_synthetic_elf(
+                    SyntheticElfConfig(uam=UamFuncConfig(linux_rex_w=True))
+                ),
+                "Could not locate GetUserAgentMetadata()",
             ),
             (
                 "ja_bad_target",
-                build_synthetic_elf(uam_kwargs={"ja_bad_target": True}),
+                build_synthetic_elf(
+                    SyntheticElfConfig(uam=UamFuncConfig(ja_bad_target=True))
+                ),
+                "Unexpected ja target in Patch 1A",
             ),
         ]
-        for label, data in cases:
+        for label, data, expected in cases:
             with self.subTest(label=label):
-                with tempfile.TemporaryDirectory() as td:
-                    p = self._write_temp(td, "chrome", data)
-                    err = io.StringIO()
-                    with contextlib.redirect_stderr(err):
-                        rc = patcher.main([str(p)])
-                    self.assertEqual(rc, 1)
-                    self.assertIn("Error:", err.getvalue())
+                self._assert_fail_closed(data, expected)
 
     def test_symlink_and_directory_rejected(self) -> None:
         raw = build_synthetic_elf()
@@ -662,7 +849,9 @@ class TestPatchChromeUach(unittest.TestCase):
     def test_already_patched_rejects_unrelated_bytes(self) -> None:
         # Build a decoy with movups + movabs "14541.0." + bare 0x09 byte,
         # without the real Patch 1/Patch 3 instruction sequences.
-        raw = build_synthetic_elf(uam_kwargs={"include_linux": False})
+        raw = build_synthetic_elf(
+            SyntheticElfConfig(uam=UamFuncConfig(include_linux=False))
+        )
         data = bytearray(raw)
         buf = bytearray(b"\x55\x48\x89\xe5")
         buf.extend(b"\x0f\x11\x43\x60")  # movups [rbx+0x60], xmm0
@@ -675,13 +864,12 @@ class TestPatchChromeUach(unittest.TestCase):
         t_sz = struct.unpack_from("<Q", data, shoff + 2 * 64 + 32)[0]
         buf.extend(b"\xcc" * max(0, t_sz - len(buf)))
         data[t_off:t_off + t_sz] = buf[:t_sz]
-        with tempfile.TemporaryDirectory() as td:
-            p = self._write_temp(td, "chrome", bytes(data))
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err):
-                rc = patcher.main(["--check", str(p)])
-            self.assertEqual(rc, 2)
-            self.assertIn("Error:", err.getvalue())
+        self._assert_fail_closed(
+            bytes(data),
+            "Could not locate GetUserAgentMetadata() among 0",
+            expected_rc=2,
+            cli_args=("--check",),
+        )
 
     def test_fchmod_after_write_and_toctou_rejected(self) -> None:
         raw = build_synthetic_elf()
