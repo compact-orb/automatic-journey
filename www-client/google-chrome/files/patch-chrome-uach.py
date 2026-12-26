@@ -179,15 +179,14 @@ def _parse_elf_header(
     return e_shoff, e_shentsize, e_shnum, e_shstrndx
 
 
-def _parse_section_headers(
+def _parse_raw_section_headers(
     buf: mmap.mmap,
     file_size: int,
     e_shoff: int,
     e_shentsize: int,
     e_shnum: int,
-    e_shstrndx: int,
-) -> List[Section]:
-    """Decode and bounds-check all ELF64 section headers."""
+) -> List[Tuple[int, int, int, int, int, int, int]]:
+    """Unpack and bounds-check raw ELF64 section header entries."""
     raw_secs: List[Tuple[int, int, int, int, int, int, int]] = []
     for i in range(e_shnum):
         off = e_shoff + i * e_shentsize
@@ -211,7 +210,15 @@ def _parse_section_headers(
             (sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size,
              sh_entsize)
         )
+    return raw_secs
 
+
+def _resolve_section_names(
+    buf: mmap.mmap,
+    raw_secs: Sequence[Tuple[int, int, int, int, int, int, int]],
+    e_shstrndx: int,
+) -> List[Section]:
+    """Validate .shstrtab and resolve raw section headers into Sections."""
     str_meta = raw_secs[e_shstrndx]
     if str_meta[1] != SHT_STRTAB:
         raise PatchError(".shstrtab section does not have SHT_STRTAB type.")
@@ -230,6 +237,21 @@ def _parse_section_headers(
         sections.append(Section(name, sh_type, sh_flags, sh_addr, sh_off,
                                 sh_sz, sh_ent))
     return sections
+
+
+def _parse_section_headers(
+    buf: mmap.mmap,
+    file_size: int,
+    e_shoff: int,
+    e_shentsize: int,
+    e_shnum: int,
+    e_shstrndx: int,
+) -> List[Section]:
+    """Decode and bounds-check all ELF64 section headers."""
+    raw_secs = _parse_raw_section_headers(
+        buf, file_size, e_shoff, e_shentsize, e_shnum
+    )
+    return _resolve_section_names(buf, raw_secs, e_shstrndx)
 
 
 def parse_elf64(buf: mmap.mmap) -> Elf64:
@@ -634,6 +656,45 @@ def _read_prefixes(
     return pos, rex, has_66, has_67, has_f2_f3, has_seg, has_lock
 
 
+_NO_OPERAND_1B_OPS = frozenset((
+    *range(0x40, 0x60),
+    0x90, 0x98, 0x99, 0x9C, 0x9D, 0x9E, 0x9F,
+    0xA4, 0xA5, 0xA6, 0xA7, 0xAA, 0xAB, 0xAC, 0xAD,
+    0xAE, 0xAF, 0xC9, 0xCC, 0xCF, 0xF4, 0xF8, 0xF9,
+    0xFC, 0xFD,
+))
+
+_IMM_ONLY_1B_OPS = frozenset((
+    0x04, 0x05, 0x0C, 0x0D, 0x14, 0x15, 0x1C, 0x1D,
+    0x24, 0x25, 0x2C, 0x2D, 0x34, 0x35, 0x3C, 0x3D,
+    0x68, 0x6A, 0xA8, 0xA9, 0xC8, 0xCD, 0xE4, 0xE5, 0xE6, 0xE7,
+    *range(0xB0, 0xC0),
+))
+
+
+def _read_rel_target(
+    buf: mmap.mmap,
+    va: int,
+    start: int,
+    pos: int,
+    end: int,
+    size: int,
+    label: str,
+) -> Tuple[int, int]:
+    """Decode a signed rel8/rel32 displacement and return (new_pos, target)."""
+    if pos + size > end:
+        raise PatchError(f"Truncated {label} at VA 0x{va:x}.")
+    if size == 1:
+        fmt = "<b"
+    elif size == 4:
+        fmt = "<i"
+    else:
+        raise ValueError(f"Unsupported relative branch size: {size}")
+    (rel,) = struct.unpack_from(fmt, buf, pos)
+    pos += size
+    return pos, va + (pos - start) + rel
+
+
 def _decode_2b_opcode(
     buf: mmap.mmap, va: int, start: int, pos: int, end: int
 ) -> Tuple[
@@ -652,11 +713,9 @@ def _decode_2b_opcode(
     is_cond_jcc = False
 
     if 0x80 <= op <= 0x8F:
-        if pos + 4 > end:
-            raise PatchError(f"Truncated jcc rel32 at VA 0x{va:x}.")
-        (rel,) = struct.unpack_from("<i", buf, pos)
-        pos += 4
-        target = va + (pos - start) + rel
+        pos, target = _read_rel_target(
+            buf, va, start, pos, end, 4, "jcc rel32"
+        )
         is_cond_jcc = True
     elif op in (0x05, 0x0B, 0x31, 0xA2, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC,
                 0xCD, 0xCE, 0xCF):
@@ -706,30 +765,22 @@ def _decode_1b_opcode(
     is_call = False
 
     if 0x70 <= op <= 0x7F or 0xE0 <= op <= 0xE3:
-        if pos + 1 > end:
-            raise PatchError(f"Truncated rel8 branch at VA 0x{va:x}.")
-        (rel,) = struct.unpack_from("<b", buf, pos)
-        pos += 1
-        target = va + (pos - start) + rel
+        pos, target = _read_rel_target(
+            buf, va, start, pos, end, 1, "rel8 branch"
+        )
         is_cond_jcc = True
     elif op == 0xEB:
-        if pos + 1 > end:
-            raise PatchError(f"Truncated jmp rel8 at VA 0x{va:x}.")
-        (rel,) = struct.unpack_from("<b", buf, pos)
-        pos += 1
-        target = va + (pos - start) + rel
+        pos, target = _read_rel_target(
+            buf, va, start, pos, end, 1, "jmp rel8"
+        )
         is_uncond_jmp = True
     elif op in (0xE8, 0xE9):
-        if pos + 4 > end:
-            raise PatchError(f"Truncated rel32 branch at VA 0x{va:x}.")
-        (rel,) = struct.unpack_from("<i", buf, pos)
-        pos += 4
-        target = va + (pos - start) + rel
-        if op == 0xE8:
-            is_call = True
-        else:
-            is_uncond_jmp = True
-    elif op in (0xC3, 0xCB):
+        pos, target = _read_rel_target(
+            buf, va, start, pos, end, 4, "rel32 branch"
+        )
+        is_call = op == 0xE8
+        is_uncond_jmp = op == 0xE9
+    elif op in (0xC3, 0xCB) or op in _NO_OPERAND_1B_OPS:
         pass
     elif op in (0xC2, 0xCA):
         imm = _read_imm(buf, pos, end, 2)
@@ -744,20 +795,7 @@ def _decode_1b_opcode(
             is_uncond_jmp = True
         elif op == 0xFF and ((modrm >> 3) & 7) in (2, 3):
             is_call = True
-    elif (
-        0x40 <= op <= 0x5F
-        or op in (0x90, 0x98, 0x99, 0x9C, 0x9D, 0x9E, 0x9F,
-                  0xA4, 0xA5, 0xA6, 0xA7, 0xAA, 0xAB, 0xAC, 0xAD,
-                  0xAE, 0xAF, 0xC9, 0xCC, 0xCF, 0xF4, 0xF8, 0xF9,
-                  0xFC, 0xFD)
-    ):
-        pass
-    elif (
-        op in (0x04, 0x05, 0x0C, 0x0D, 0x14, 0x15, 0x1C, 0x1D,
-               0x24, 0x25, 0x2C, 0x2D, 0x34, 0x35, 0x3C, 0x3D,
-               0x68, 0x6A, 0xA8, 0xA9, 0xC8, 0xCD, 0xE4, 0xE5, 0xE6, 0xE7)
-        or 0xB0 <= op <= 0xBF
-    ):
+    elif op in _IMM_ONLY_1B_OPS:
         imsz = _imm_size_1b(op, None, rex_w, has_66)
         imm = _read_imm(buf, pos, end, imsz)
         pos += imsz
@@ -1104,10 +1142,6 @@ def _emit_modrm_disp(reg: int, base: int, disp: int) -> bytes:
     return bytes(out)
 
 
-def _emit_mov_byte_rbp(disp: int, val: int) -> bytes:
-    return b"\xc6" + _emit_modrm_disp(0, RBP, disp) + bytes([val & 0xFF])
-
-
 def _emit_movabs(reg: int, val: int) -> bytes:
     return _emit_rex(True, b=reg) + bytes([0xB8 + (reg & 7)]) + struct.pack(
         "<Q", val
@@ -1222,11 +1256,37 @@ def _build_patch1a_payload(base_disp: int) -> bytes:
     q0, w1 = _unpack_sso9(PLATFORM_BYTES, "PLATFORM_BYTES")
     len_disp = base_disp + SSO_LEN_OFFSET
     return (
-        _emit_mov_byte_rbp(len_disp, len(PLATFORM_BYTES))
+        _emit_mov_byte_mem_imm(RBP, len_disp, len(PLATFORM_BYTES))
         + _emit_movabs(RAX, q0)
         + _emit_mov_qword_mem_reg(RBP, base_disp, RAX)
         + _emit_mov_word_mem_imm(RBP, base_disp + 8, w1)
     )
+
+
+def _validate_patch1a_window(
+    insns: Sequence[Insn],
+    sso_idx: int,
+    win_a_end_idx: int,
+    func_start: int,
+    win_a_end: int,
+) -> None:
+    """Ensure Window A only holds dead overlap checks and clean ja exits."""
+    for i in range(sso_idx + 1, win_a_end_idx):
+        ins = insns[i]
+        is_ja = ins.is_cond_jcc and (
+            (not ins.twobyte and ins.opcode == 0x77)
+            or (ins.twobyte and ins.opcode == 0x87)
+        )
+        if is_ja:
+            tgt = ins.target
+            if tgt is None or (func_start <= tgt < win_a_end):
+                raise PatchError(
+                    f"Unexpected ja target in Patch 1A at 0x{ins.va:x}."
+                )
+        elif not _match_insn(ins, opcodes=(0x8D, 0x39)):
+            raise PatchError(
+                f"Unexpected instruction at 0x{ins.va:x} in Patch 1 window."
+            )
 
 
 def _locate_patch1_windows(
@@ -1277,26 +1337,9 @@ def _locate_patch1_windows(
     win_b_start = insns[linu_idx].va
     win_b_end = insns[linu_idx + 1].va + insns[linu_idx + 1].size
 
-    # Confirm everything in Window A is the SSO store or dead overlap check,
-    # and any ja branch leaves Window A cleanly (never jumps into interior).
-    for i in range(sso_idx + 1, win_a_end_idx):
-        ins = insns[i]
-        is_ja = ins.is_cond_jcc and (
-            (not ins.twobyte and ins.opcode == 0x77)
-            or (ins.twobyte and ins.opcode == 0x87)
-        )
-        is_alu_lea = _match_insn(ins, opcodes=(0x8D, 0x39))
-        if is_ja:
-            tgt = ins.target
-            if tgt is None or (func_start <= tgt < win_a_end):
-                raise PatchError(
-                    f"Unexpected ja target in Patch 1A at 0x{ins.va:x}."
-                )
-        elif not is_alu_lea:
-            raise PatchError(
-                f"Unexpected instruction at 0x{ins.va:x} in Patch 1 window."
-            )
-
+    _validate_patch1a_window(
+        insns, sso_idx, win_a_end_idx, func_start, win_a_end
+    )
     return linu_idx, base_disp, win_a_start, win_a_end, win_b_start, win_b_end
 
 
@@ -1607,6 +1650,27 @@ def _has_patched_platform_insns(
     return False
 
 
+def _extract_trampoline_regs(
+    t0: Insn, t1: Insn, t4: Insn, t6: Insn
+) -> Optional[Tuple[int, int, int, int, int]]:
+    """Validate trampoline anchor insns and return register tuple."""
+    if not (
+        _match_insn(
+            t0, twobyte=True, opcode=0x11, reg_disp=True, disp=OUT_PV_OFFSET
+        )
+        and _match_insn(t1, opcodes=range(0xB8, 0xC0), rex_w=True)
+        and _match_insn(t4, opcode=0x89, rex_w=True, reg_disp=True)
+        and _match_insn(t6, opcode=0x89, rex_w=True, reg_disp=True)
+    ):
+        return None
+    out_reg = _mem_base_reg(t0)
+    zero_xmm = _modrm_reg(t0)
+    scratch = (t1.opcode - 0xB8) | (8 if (t1.rex & 1) else 0)
+    zero_reg = _modrm_reg(t4)
+    src_reg = _mem_base_reg(t6)
+    return out_reg, src_reg, zero_reg, zero_xmm, scratch
+
+
 def _has_patched_trampoline(
     buf: mmap.mmap,
     elf: Elf64,
@@ -1630,25 +1694,10 @@ def _has_patched_trampoline(
         and func_start <= t8.target < func_end
     ):
         return False
-    if not (
-        _match_insn(
-            t0, twobyte=True, opcode=0x11, reg_disp=True, disp=OUT_PV_OFFSET
-        )
-        and _match_insn(t1, rex_w=True)
-        and 0xB8 <= t1.opcode <= 0xBF
-        and _match_insn(t4, opcode=0x89, rex_w=True, reg_disp=True)
-        and _match_insn(t6, opcode=0x89, rex_w=True, reg_disp=True)
-    ):
+    regs = _extract_trampoline_regs(t0, t1, t4, t6)
+    if regs is None:
         return False
-
-    out_reg = _mem_base_reg(t0)
-    zero_xmm = _modrm_reg(t0)
-    scratch = (t1.opcode - 0xB8) | (8 if (t1.rex & 1) else 0)
-    zero_reg = _modrm_reg(t4)
-    src_reg = _mem_base_reg(t6)
-    expected = _build_patch3_trampoline_body(
-        out_reg, src_reg, zero_reg, zero_xmm, scratch
-    )
+    expected = _build_patch3_trampoline_body(*regs)
     if t0.va + len(expected) != t8.va:
         return False
     off = elf.vaddr_to_offset(t0.va, len(expected))
@@ -1658,8 +1707,8 @@ def _has_patched_trampoline(
 def _is_already_patched(buf: mmap.mmap, elf: Elf64) -> bool:
     """Detect a binary previously patched by this script."""
     text = elf.text
-    pv_q0_int, _ = _unpack_sso9(VERSION_BYTES, "VERSION_BYTES")
-    pv_q0 = struct.pack("<Q", pv_q0_int)
+    _unpack_sso9(VERSION_BYTES, "VERSION_BYTES")
+    pv_q0 = VERSION_BYTES[:8]
 
     idx = text.sh_offset
     matches = 0
