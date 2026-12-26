@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline unit tests for .scripts/update-vaultwarden.sh and git_crates.py.
+# Offline unit tests for .scripts/update-vaultwarden.sh.
 
 set -euo pipefail
 
