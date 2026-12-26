@@ -19,7 +19,6 @@ CHROME_UPSTREAM_SRC_INSTALL='upstream_src_install()'
 CHROME_UACH_PATCH_CMD='"${EPYTHON}" "${FILESDIR}/patch-chrome-uach.py"'
 CHROME_UACH_PATCH_DIE='die "Failed to patch Chrome UA Client Hints"'
 CHROME_PAX_MARK_CMD='pax-mark m "${ED}/${CHROME_HOME}/chrome"'
-CHROME_CROS_UA='CrOS x86_64 14541.0.0'
 CHROME_LEGACY_CROS_UA_VER='10066.0.0'
 CHROME_NOFETCH_MSG='Please wait 24 hours and sync the '
 CHROME_NOFETCH_MSG+='automatic-journey overlay before reporting a bug '
@@ -88,6 +87,36 @@ parse_args() {
         echo "Error: WIDEVINE_URL must use https://: ${WIDEVINE_URL}" >&2
         return 1
     fi
+}
+
+# shellcheck disable=SC2120
+chrome_cros_ua() {
+    local patcher_path="${1:-${DEFAULT_OVERLAY}/files/patch-chrome-uach.py}"
+    local version
+
+    if [[ ! -f "${patcher_path}" ]]; then
+        echo "Error: Missing UA-CH patcher: ${patcher_path}" >&2
+        return 1
+    fi
+
+    version="$(
+        awk -F '"' '
+            /^VERSION_BYTES = b"[^"]+"$/ {
+                print $2
+                count++
+            }
+            END {
+                if (count != 1) {
+                    exit 1
+                }
+            }
+        ' "${patcher_path}"
+    )" || {
+        echo "Error: Failed to read VERSION_BYTES from ${patcher_path}." >&2
+        return 1
+    }
+
+    printf 'CrOS x86_64 %s\n' "${version}"
 }
 
 chrome_deb_filename() {
@@ -320,12 +349,14 @@ _render_chrome_ebuild() {
 _append_chrome_src_install() {
     local staged_ebuild="${1}"
     local widevine_dist="${2}"
-    local uach_cmd_repl uach_die_repl pax_mark_repl cros_ua_repl wv_dist_repl
+    local cros_ua uach_cmd_repl uach_die_repl pax_mark_repl cros_ua_repl
+    local wv_dist_repl
 
+    cros_ua="$(chrome_cros_ua)" || return 1
     uach_cmd_repl="$(_escape_sed_replacement "${CHROME_UACH_PATCH_CMD}")"
     uach_die_repl="$(_escape_sed_replacement "${CHROME_UACH_PATCH_DIE}")"
     pax_mark_repl="$(_escape_sed_replacement "${CHROME_PAX_MARK_CMD}")"
-    cros_ua_repl="$(_escape_sed_replacement "${CHROME_CROS_UA}")"
+    cros_ua_repl="$(_escape_sed_replacement "${cros_ua}")"
     wv_dist_repl="$(_escape_sed_replacement "${widevine_dist}")"
 
     # Append custom src_install (ebuilds use tabs)
@@ -511,8 +542,9 @@ _verify_staged_chrome_ebuild() {
     local ebuild_name="${2}"
     local widevine_url="${3}"
     local widevine_dist="${4}"
-    local inherit_re
+    local inherit_re cros_ua
 
+    cros_ua="$(chrome_cros_ua)" || return 1
     inherit_re="^inherit (.*[[:space:]])?${CHROME_PYTHON_ECLASS}"
     inherit_re+="([[:space:]]|\$)"
     _require_file_line "${staged_ebuild}" "${CHROME_PYTHON_COMPAT}" \
@@ -531,7 +563,7 @@ _verify_staged_chrome_ebuild() {
         "Missing patcher die guard in ${ebuild_name}." || return 1
     _require_file_fixed "${staged_ebuild}" "${CHROME_PAX_MARK_CMD}" \
         "Missing pax-mark call in ${ebuild_name}." || return 1
-    _require_file_fixed "${staged_ebuild}" "${CHROME_CROS_UA}" \
+    _require_file_fixed "${staged_ebuild}" "${cros_ua}" \
         "Invalid ChromeOS UA version in ${ebuild_name}." || return 1
     _forbid_file_fixed "${staged_ebuild}" "${CHROME_LEGACY_CROS_UA_VER}" \
         "Invalid ChromeOS UA version in ${ebuild_name}." || return 1

@@ -808,6 +808,75 @@ class TestPatchChromeUach(unittest.TestCase):
                 insns = self._decode_insns(cmp_bytes + kill_rax)
                 patcher._verify_reg_dead_after_patch1(insns, 0)
 
+    def test_rejects_invalid_sso_lengths_and_nul_bytes(self) -> None:
+        raw = build_synthetic_elf()
+        cases = [
+            ("platform_8b", "PLATFORM_BYTES", b"Chrome O"),
+            ("platform_10b", "PLATFORM_BYTES", b"Chrome OS!"),
+            ("platform_11b", "PLATFORM_BYTES", b"Chrome OS!!"),
+            ("platform_nul", "PLATFORM_BYTES", b"Chrome\x00OS"),
+            ("version_8b", "VERSION_BYTES", b"14541.0."),
+            ("version_10b", "VERSION_BYTES", b"15117.11.0"),
+            ("version_11b", "VERSION_BYTES", b"15117.111.0"),
+            ("version_nul", "VERSION_BYTES", b"14541\x000.0"),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write_temp(td, "chrome", raw)
+            orig_hash = _sha256(p)
+            for label, attr, bad_val in cases:
+                with self.subTest(label=label):
+                    with self.assertRaises(patcher.PatchError):
+                        patcher._unpack_sso9(bad_val, attr)
+                    err = io.StringIO()
+                    with (
+                        mock.patch.object(patcher, attr, bad_val),
+                        contextlib.redirect_stderr(err),
+                    ):
+                        rc = patcher.main([str(p)])
+                    self.assertEqual(rc, 1)
+                    self.assertIn("Error:", err.getvalue())
+                    self.assertEqual(_sha256(p), orig_hash)
+
+    def test_idempotency_rejects_mutated_patch_or_jump(self) -> None:
+        raw = build_synthetic_elf()
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write_temp(td, "chrome", raw)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(patcher.main([str(p)]), 0)
+            patched = p.read_bytes()
+
+            # Mutate the last character of Patch 1A's platform word store.
+            mut_p1a = bytearray(patched)
+            p1a_needle = b"Chrome O"
+            p1a_pos = mut_p1a.index(p1a_needle)
+            word_pos = mut_p1a.index(b"S\x00", p1a_pos)
+            mut_p1a[word_pos] = ord("X")
+
+            # Mutate the last character of Patch 3's version word store.
+            mut_p3 = bytearray(patched)
+            p3_needle = b"14541.0."
+            p3_pos = mut_p3.index(p3_needle)
+            vword_pos = mut_p3.index(b"0\x00", p3_pos)
+            mut_p3[vword_pos] = ord("9")
+
+            # Mutate Patch 3's trailing jmp rel32 to jump outside the function.
+            mut_jmp = bytearray(patched)
+            jmp_pos = mut_jmp.index(b"\xe9", p3_pos + 8)
+            struct.pack_into("<i", mut_jmp, jmp_pos + 1, 0x1000)
+
+            for label, mutated in (
+                ("mutated_p1a", bytes(mut_p1a)),
+                ("mutated_p3_body", bytes(mut_p3)),
+                ("out_of_bounds_jmp", bytes(mut_jmp)),
+            ):
+                with self.subTest(label=label):
+                    mp = self._write_temp(td, f"{label}.bin", mutated)
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        rc = patcher.main(["--check", str(mp)])
+                    self.assertEqual(rc, 2)
+                    self.assertIn("Error:", err.getvalue())
+
     def test_cli_help(self) -> None:
         proc = subprocess.run(
             [sys.executable, "-B", str(PATCHER_PATH), "--help"],
@@ -819,6 +888,16 @@ class TestPatchChromeUach(unittest.TestCase):
         self.assertIn("--check", proc.stdout)
         self.assertIn("--dry-run", proc.stdout)
         self.assertIn("CHROME_BINARY", proc.stdout)
+        self.assertIn(patcher.PLATFORM_BYTES.decode("ascii"), proc.stdout)
+        self.assertIn(patcher.VERSION_BYTES.decode("ascii"), proc.stdout)
+
+        with (
+            mock.patch.object(patcher, "PLATFORM_BYTES", b"Test OS 9"),
+            mock.patch.object(patcher, "VERSION_BYTES", b"99999.0.0"),
+        ):
+            desc = patcher._build_parser().description or ""
+        self.assertIn('"Test OS 9"', desc)
+        self.assertIn('"99999.0.0"', desc)
 
 
 if __name__ == "__main__":

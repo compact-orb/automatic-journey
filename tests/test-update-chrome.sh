@@ -142,8 +142,10 @@ test_chrome_offline_render_and_rewrites() {
     assert_contains "${ebuild_text}" \
         "${CHROME_PAX_MARK_CMD}" \
         "rendered ebuild re-applies pax-mark after patching chrome"
-    assert_contains "${ebuild_text}" "${CHROME_CROS_UA}" \
-        "rendered ebuild updates ChromeOS UA version to 14541.0.0"
+    local expected_cros_ua
+    expected_cros_ua="$(chrome_cros_ua)"
+    assert_contains "${ebuild_text}" "${expected_cros_ua}" \
+        "rendered ebuild updates ChromeOS UA version from patcher"
     assert_not_contains "${ebuild_text}" "${CHROME_LEGACY_CROS_UA_VER}" \
         "rendered ebuild drops old ChromeOS UA version 10066.0.0"
     assert_not_contains "${ebuild_text}" "CHROME_OS_UA" \
@@ -620,8 +622,8 @@ EOF
         "$(cat "${ed_dir}/${cdm_rel}/libwidevinecdm.so")" \
         "src_install installs libwidevinecdm.so"
     assert_contains "$(cat "${ed_dir}/etc/default/google-chrome")" \
-        "${CHROME_CROS_UA}" \
-        "src_install writes ChromeOS 14541.0.0 user agent"
+        "$(chrome_cros_ua)" \
+        "src_install writes ChromeOS user agent version from patcher"
     assert_contains "$(cat "${ed_dir}/etc/default/google-chrome")" \
         'Chrome/130.0.0.0' \
         "src_install writes ChromeOS user agent to /etc/default/google-chrome"
@@ -960,7 +962,9 @@ test_chrome_verify_staged_ebuild_rejects_mutations() {
         "Error: Missing pax-mark call in ${ebuild_name}." \
         "verifier rejects missing pax-mark call"
 
-    sed --expression="s|${CHROME_CROS_UA}|CrOS x86_64 99999.0.0|" \
+    local expected_cros_ua
+    expected_cros_ua="$(chrome_cros_ua)"
+    sed --expression="s|${expected_cros_ua}|CrOS x86_64 99999.0.0|" \
         "${base_staged}" > "${mutated}"
     assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
         "${wv_url}" "${wv_dist}" \
@@ -1016,6 +1020,33 @@ test_chrome_verify_staged_ebuild_rejects_mutations() {
         "verifier rejects invalid bash syntax"
 }
 
+test_chrome_cros_ua_reads_patcher_version() {
+    local work="${TMP_DIR}/cros-ua-helper"
+    local fake_patcher="${work}/patch-chrome-uach.py"
+
+    mkdir --parents "${work}"
+    # shellcheck source=.scripts/update-chrome.sh
+    source "${SCRIPT_DIR}/update-chrome.sh"
+
+    assert_eq "CrOS x86_64 14541.0.0" "$(chrome_cros_ua)" \
+        "chrome_cros_ua reads VERSION_BYTES from default patcher"
+
+    printf 'VERSION_BYTES = b"15117.0.0"\n' > "${fake_patcher}"
+    assert_eq "CrOS x86_64 15117.0.0" \
+        "$(chrome_cros_ua "${fake_patcher}")" \
+        "chrome_cros_ua reflects updated VERSION_BYTES"
+
+    printf '# no version constant\n' > "${fake_patcher}"
+    if chrome_cros_ua "${fake_patcher}" >/dev/null 2>&1; then
+        fail "chrome_cros_ua should fail when VERSION_BYTES is missing"
+    fi
+
+    if chrome_cros_ua "${work}/missing.py" >/dev/null 2>&1; then
+        fail "chrome_cros_ua should fail when patcher file is missing"
+    fi
+}
+
+test_chrome_cros_ua_reads_patcher_version
 test_chrome_deb_filename_and_version
 test_chrome_manifest_helpers
 test_chrome_stage_metadata_and_ebuild_units
