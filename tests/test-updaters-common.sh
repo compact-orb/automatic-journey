@@ -307,13 +307,11 @@ test_pr_branch_newer_version_and_manual_run() {
         "manual run without PR_BRANCH bypasses PR skip"
 }
 
-test_pr_branch_skip_git_tag_updaters() {
-    local work="${TMP_DIR}/pr-skip-git-tag"
+setup_git_tag_pr_branch_repo() {
+    local work="${1}"
     local repo_dir="${work}/repo"
     local bin_dir="${work}/bin"
-    local ls_log="${work}/ls-remote.log"
     local pkg
-    local output
     local egit_init='EAPI=8\n'
     egit_init+='EGIT_COMMIT="0000000000000000000000000000000000000000"'
     local egit_pr='EAPI=8\n'
@@ -324,6 +322,7 @@ test_pr_branch_skip_git_tag_updaters() {
         "update-mcpelauncher.sh" "update-nightcap.sh"
     mkdir --parents "${bin_dir}"
     install_mock_gh "${bin_dir}"
+    install_mock_git "${bin_dir}" "${REAL_GIT}"
 
     for pkg in mcpelauncher mcpelauncher-ui-qt nightcap; do
         mkdir --parents "${repo_dir}/games-util/${pkg}"
@@ -339,11 +338,18 @@ test_pr_branch_skip_git_tag_updaters() {
             "games-util/${pkg}" "${pkg}-1.0.0.ebuild" "${pkg}-1.2.0.ebuild" \
             "$(printf '%b' "${egit_pr}")"
     done
+}
 
-    local ls_tags
+test_pr_branch_skip_git_tag_updaters_open_pr() {
+    local work="${TMP_DIR}/pr-skip-git-tag-open"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local ls_log="${work}/ls-remote.log"
+    local ls_tags pkg output
+
+    setup_git_tag_pr_branch_repo "${work}"
     ls_tags='2222222222222222222222222222222222222222\trefs/tags/v1.2.0-qt6\n'
     ls_tags+='2222222222222222222222222222222222222222\trefs/tags/v1.2.0\n'
-    install_mock_git "${bin_dir}" "${REAL_GIT}"
 
     for pkg in mcpelauncher mcpelauncher-ui-qt; do
         : > "${ls_log}"
@@ -377,8 +383,19 @@ test_pr_branch_skip_git_tag_updaters() {
         "already up to date on origin/auto-update/nightcap" \
         "nightcap skips on PR branch match"
     assert_eq "" "$(cat "${ls_log}")" "nightcap skips resolve_tag_commit"
+}
 
-    # Orphaned PR branches proceed with tag resolution and ebuild creation
+test_pr_branch_orphaned_git_tag_updaters() {
+    local work="${TMP_DIR}/pr-skip-git-tag-orphan"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local ls_log="${work}/ls-remote.log"
+    local ls_tags pkg
+
+    setup_git_tag_pr_branch_repo "${work}"
+    ls_tags='2222222222222222222222222222222222222222\trefs/tags/v1.2.0-qt6\n'
+    ls_tags+='2222222222222222222222222222222222222222\trefs/tags/v1.2.0\n'
+
     for pkg in mcpelauncher mcpelauncher-ui-qt; do
         : > "${ls_log}"
         GITHUB_REPOSITORY="compact-orb/automatic-journey" \
@@ -610,17 +627,15 @@ test_updaters_source_tmp_dir_and_stubs() {
         "sourcing another updater preserves post-source library stubs"
 }
 
-test_updater_internal_helpers_direct() {
-    local work="${TMP_DIR}/direct-helpers"
+test_updater_extract_helpers_direct() {
+    local work="${TMP_DIR}/direct-extract-helpers"
     local go_mod="${work}/go.mod"
     local rust_stage="${work}/rust-stage/vaultwarden-2.0.0"
     local rust_tar="${work}/vaultwarden-2.0.0.tar.gz"
     local out
-    local rc=0
 
     mkdir --parents "${work}" "${rust_stage}"
 
-    # Direct unit tests for update-mcp-auth-proxy.sh: extract_go_min_ver
     cat << 'EOF' > "${go_mod}"
 module example.com/mcp-auth-proxy
 
@@ -636,8 +651,6 @@ EOF
     assert_eq "1.26.2" "${out}" \
         "extract_go_min_ver parses go directive directly on sourced script"
 
-    # Direct unit tests for update-vaultwarden.sh:
-    # extract_rust_min_ver and latest_common_tag
     printf '[workspace.package]\nrust-version = "1.99.0"\n' \
         > "${rust_stage}/Cargo.toml"
     tar --create --directory="${work}/rust-stage" \
@@ -669,9 +682,19 @@ EOF
     )"
     assert_eq "1.10.0" "${out}" \
         "latest_common_tag intersects tags directly on sourced script"
+}
 
-    # Direct unit test for update-mail-mcp.sh: fetch_crate_dist path guard
-    rc=0
+test_updater_stage_and_path_helpers_direct() {
+    local work="${TMP_DIR}/direct-stage-helpers"
+    local mcpe_repo="${work}/mcpe-repo"
+    local mcpe_sha="1234567890abcdef1234567890abcdef12345678"
+    local out
+    local rc=0
+
+    mkdir --parents "${mcpe_repo}/games-util/mcpelauncher"
+    printf 'EAPI=8\nEGIT_COMMIT="0000000000000000000000000000000000000000"\n' \
+        > "${mcpe_repo}/games-util/mcpelauncher/mcpelauncher-1.0.0.ebuild"
+
     out="$(
         # shellcheck source=.scripts/update-mail-mcp.sh
         source "${SCRIPT_DIR}/update-mail-mcp.sh"
@@ -682,7 +705,6 @@ EOF
     assert_contains "${out}" "crate path escapes work dir" \
         "fetch_crate_dist reports path escape error"
 
-    # Direct unit test for update-mcpelauncher.sh: stage_pkg without mktemp
     rc=0
     out="$(
         # shellcheck source=.scripts/update-mcpelauncher.sh
@@ -694,12 +716,6 @@ EOF
     assert_contains "${out}" \
         "Error: Invalid version format for mcpelauncher: badver" \
         "stage_pkg delegates validation to validate_updater_version"
-
-    # Direct unit test for update-mcpelauncher.sh: stage_pkg UPDATER_TMP_DIR
-    local mcpe_repo="${work}/mcpe-repo"
-    mkdir --parents "${mcpe_repo}/games-util/mcpelauncher"
-    printf 'EAPI=8\nEGIT_COMMIT="0000000000000000000000000000000000000000"\n' \
-        > "${mcpe_repo}/games-util/mcpelauncher/mcpelauncher-1.0.0.ebuild"
 
     rc=0
     out="$(
@@ -713,7 +729,6 @@ EOF
     assert_contains "${out}" "Error: Staging directory is not set." \
         "stage_pkg reports unset staging directory"
 
-    local mcpe_sha="1234567890abcdef1234567890abcdef12345678"
     out="$(
         # shellcheck source=.scripts/update-mcpelauncher.sh
         source "${SCRIPT_DIR}/update-mcpelauncher.sh"
@@ -731,11 +746,13 @@ EOF
 
 test_scripts_help_flag
 test_updaters_source_tmp_dir_and_stubs
-test_updater_internal_helpers_direct
+test_updater_extract_helpers_direct
+test_updater_stage_and_path_helpers_direct
 test_pr_branch_skip_download_updaters
 test_pr_branch_orphaned_and_api_fail_download_updaters
 test_pr_branch_newer_version_and_manual_run
-test_pr_branch_skip_git_tag_updaters
+test_pr_branch_skip_git_tag_updaters_open_pr
+test_pr_branch_orphaned_git_tag_updaters
 test_updaters_select_latest_template
 test_updater_validation_error_hints
 echo "All common updater tests passed."

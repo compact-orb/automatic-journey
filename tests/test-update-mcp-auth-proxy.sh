@@ -79,7 +79,7 @@ EOF
         "mcp-auth-proxy-2.11.5"
 }
 
-test_mcp_auth_proxy_happy_path_and_failures_atomic() {
+test_mcp_auth_proxy_happy_path_and_determinism() {
     local work="${TMP_DIR}/map-ok"
     local pkg_dir="${work}/repo/net-proxy/mcp-auth-proxy"
     local rel_dir="${work}/release-assets"
@@ -150,13 +150,16 @@ test_mcp_auth_proxy_happy_path_and_failures_atomic() {
     fi
     assert_eq "${manifest_content}" "$(cat "${pkg_dir2}/Manifest")" \
         "update-mcp-auth-proxy.sh produces identical Manifest across runs"
+}
 
-    work="${TMP_DIR}/map-fail"
-    pkg_dir="${work}/repo/net-proxy/mcp-auth-proxy"
-    rel_dir="${work}/release-assets"
+test_mcp_auth_proxy_download_failure_atomic() {
+    local work="${TMP_DIR}/map-fail"
+    local pkg_dir="${work}/repo/net-proxy/mcp-auth-proxy"
+    local rel_dir="${work}/release-assets"
+    local rc=0
+
     setup_mcp_auth_proxy_work "${work}"
     cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
-    rc=0
     CURL_FAIL_ON="v2.11.5.tar.gz" \
     CURL_FIXTURES_DIR="${work}/fixtures" \
     NET_CURL_RETRIES=0 \
@@ -168,16 +171,7 @@ test_mcp_auth_proxy_happy_path_and_failures_atomic() {
     if (( rc == 0 )); then
         fail "update-mcp-auth-proxy.sh should fail on download error"
     fi
-    if [[ ! -f "${pkg_dir}/mcp-auth-proxy-2.10.0.ebuild" || \
-        -e "${pkg_dir}/mcp-auth-proxy-2.11.5.ebuild" ]]; then
-        fail "update-mcp-auth-proxy.sh mutated ebuilds on failure"
-    fi
-    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
-        fail "update-mcp-auth-proxy.sh modified Manifest on failure"
-    fi
-    if [[ -e "${rel_dir}" ]]; then
-        fail "update-mcp-auth-proxy.sh staged release assets on failure"
-    fi
+    assert_mcp_auth_proxy_atomic_failure "${work}" "download failure"
 }
 
 test_mcp_auth_proxy_unset_release_assets_dir() {
@@ -365,7 +359,7 @@ test_mcp_auth_proxy_go_mod_download_retries_and_timeout() {
         "go mod download timeout failure"
 }
 
-test_mcp_auth_proxy_error_guards() {
+test_mcp_auth_proxy_missing_go_and_gomod_guards() {
     local work pkg_dir rel_dir no_go_bin tool out rc
 
     work="${TMP_DIR}/map-no-go"
@@ -414,6 +408,10 @@ test_mcp_auth_proxy_error_guards() {
     assert_contains "${out}" "Error: Missing go.mod in" \
         "missing go.mod logs clear error"
     assert_mcp_auth_proxy_atomic_failure "${work}" "missing go.mod"
+}
+
+test_mcp_auth_proxy_gomod_directive_and_bdepend_guards() {
+    local work pkg_dir rel_dir out rc
 
     work="${TMP_DIR}/map-missing-go-dir"
     pkg_dir="${work}/repo/net-proxy/mcp-auth-proxy"
@@ -596,9 +594,11 @@ test_stage_release_assets_direct() {
 
 test_update_go_bdepend_direct
 test_stage_release_assets_direct
-test_mcp_auth_proxy_happy_path_and_failures_atomic
+test_mcp_auth_proxy_happy_path_and_determinism
+test_mcp_auth_proxy_download_failure_atomic
 test_mcp_auth_proxy_unset_release_assets_dir
 test_mcp_auth_proxy_pr_branch_and_local_skip
 test_mcp_auth_proxy_go_mod_download_retries_and_timeout
-test_mcp_auth_proxy_error_guards
+test_mcp_auth_proxy_missing_go_and_gomod_guards
+test_mcp_auth_proxy_gomod_directive_and_bdepend_guards
 echo "All update-mcp-auth-proxy tests passed."

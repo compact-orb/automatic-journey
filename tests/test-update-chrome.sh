@@ -470,37 +470,11 @@ test_chrome_stage_metadata_and_ebuild_units() {
     fi
 }
 
-test_chrome_src_install_execution() {
-    local work="${TMP_DIR}/src-install-exec"
-    local upstream_dir="${work}/upstream"
-    local staged="${work}/google-chrome-130.0.6723.58.ebuild"
-    local distdir="${work}/distdir"
-    local wv_url="https://example.invalid/libwidevinecdm.so"
-    local wv_dist="libwidevinecdm-0123456789abcdef.so"
-    local chrome_home="opt/google/chrome"
-    local cdm_rel="${chrome_home}/WidevineCdm/_platform_specific/linux_x64"
-    local ed_dir launcher err_out rc
-
-    mkdir --parents "${distdir}"
-    printf 'mock-widevine-so\n' > "${distdir}/${wv_dist}"
-    write_upstream_chrome_fixture "${upstream_dir}" "130.0.6723.58"
-
-    # shellcheck source=.scripts/update-chrome.sh
-    source "${SCRIPT_DIR}/update-chrome.sh"
-    stage_ebuild \
-        "${upstream_dir}/google-chrome-130.0.6723.58.ebuild" \
-        "${staged}" \
-        "${wv_url}" \
-        "${wv_dist}"
-
-    # 1. Valid launcher succeeds and writes config + launcher hook
-    ed_dir="${work}/ed-valid"
-    launcher="${ed_dir}/${chrome_home}/google-chrome"
-    mkdir --parents "${ed_dir}/${cdm_rel}"
-    cat << 'EOF' > "${launcher}"
-#!/bin/bash
-exec -a "$0" "$HERE/chrome" "$@"
-EOF
+run_staged_chrome_src_install() {
+    local staged="${1}"
+    local distdir="${2}"
+    local ed_dir="${3}"
+    local chrome_home="${4}"
 
     (
         set +euo pipefail
@@ -520,6 +494,47 @@ EOF
         upstream_src_install() { :; }
         src_install
     )
+}
+
+stage_chrome_src_install_fixture() {
+    local work="${1}"
+    local upstream_dir="${work}/upstream"
+    local staged="${work}/google-chrome-130.0.6723.58.ebuild"
+    local distdir="${work}/distdir"
+    local wv_url="https://example.invalid/libwidevinecdm.so"
+    local wv_dist="libwidevinecdm-0123456789abcdef.so"
+
+    mkdir --parents "${distdir}"
+    printf 'mock-widevine-so\n' > "${distdir}/${wv_dist}"
+    write_upstream_chrome_fixture "${upstream_dir}" "130.0.6723.58"
+
+    # shellcheck source=.scripts/update-chrome.sh
+    source "${SCRIPT_DIR}/update-chrome.sh"
+    stage_ebuild \
+        "${upstream_dir}/google-chrome-130.0.6723.58.ebuild" \
+        "${staged}" \
+        "${wv_url}" \
+        "${wv_dist}"
+}
+
+test_chrome_src_install_valid_launcher() {
+    local work="${TMP_DIR}/src-install-valid"
+    local staged="${work}/google-chrome-130.0.6723.58.ebuild"
+    local distdir="${work}/distdir"
+    local chrome_home="opt/google/chrome"
+    local cdm_rel="${chrome_home}/WidevineCdm/_platform_specific/linux_x64"
+    local ed_dir="${work}/ed-valid"
+    local launcher="${ed_dir}/${chrome_home}/google-chrome"
+
+    stage_chrome_src_install_fixture "${work}"
+    mkdir --parents "${ed_dir}/${cdm_rel}"
+    cat << 'EOF' > "${launcher}"
+#!/bin/bash
+exec -a "$0" "$HERE/chrome" "$@"
+EOF
+
+    run_staged_chrome_src_install \
+        "${staged}" "${distdir}" "${ed_dir}" "${chrome_home}"
 
     assert_eq "mock-widevine-so" \
         "$(cat "${ed_dir}/${cdm_rel}/libwidevinecdm.so")" \
@@ -536,8 +551,18 @@ EOF
     assert_contains "$(cat "${launcher}")" \
         'exec -a "$0" "$HERE/chrome" "$@"' \
         "src_install preserves exec -a line in launcher"
+}
 
-    # 2. Unmatched launcher fails verification
+test_chrome_src_install_failure_guards() {
+    local work="${TMP_DIR}/src-install-fail"
+    local staged="${work}/google-chrome-130.0.6723.58.ebuild"
+    local distdir="${work}/distdir"
+    local chrome_home="opt/google/chrome"
+    local cdm_rel="${chrome_home}/WidevineCdm/_platform_specific/linux_x64"
+    local ed_dir launcher err_out rc
+
+    stage_chrome_src_install_fixture "${work}"
+
     ed_dir="${work}/ed-unmatched"
     launcher="${ed_dir}/${chrome_home}/google-chrome"
     mkdir --parents "${ed_dir}/${cdm_rel}"
@@ -548,24 +573,9 @@ EOF
 
     rc=0
     err_out="$(
-        set +euo pipefail
-        export PV="130.0.6723.58"
-        export DISTDIR="${distdir}"
-        export ED="${ed_dir}"
-        export CHROME_HOME="${chrome_home}"
-        einfo() { :; }
-        dodir() { mkdir --parents "${ED}/${1}"; }
-        insinto() { _INSDIR="${ED}/${1#/}"; mkdir --parents "${_INSDIR}"; }
-        newins() {
-            install -m 0644 "${1}" "${_INSDIR}/${2}" || die "newins failed"
-        }
-        die() { printf '%s\n' "${*}" >&2; exit 1; }
-        # shellcheck source=/dev/null
-        source "${staged}"
-        upstream_src_install() { :; }
-        src_install 2>&1
+        run_staged_chrome_src_install \
+            "${staged}" "${distdir}" "${ed_dir}" "${chrome_home}" 2>&1
     )" || rc="${?}"
-
     if (( rc == 0 )); then
         fail "src_install should fail when launcher lacks exec -a line"
     fi
@@ -573,7 +583,6 @@ EOF
         "Failed to verify google-chrome launcher patch" \
         "src_install reports launcher patch verification failure"
 
-    # 3. Read-only /etc/default fails config write
     ed_dir="${work}/ed-readonly"
     launcher="${ed_dir}/${chrome_home}/google-chrome"
     mkdir --parents "${ed_dir}/${cdm_rel}" "${ed_dir}/etc/default"
@@ -585,25 +594,10 @@ EOF
 
     rc=0
     err_out="$(
-        set +euo pipefail
-        export PV="130.0.6723.58"
-        export DISTDIR="${distdir}"
-        export ED="${ed_dir}"
-        export CHROME_HOME="${chrome_home}"
-        einfo() { :; }
-        dodir() { mkdir --parents "${ED}/${1}"; }
-        insinto() { _INSDIR="${ED}/${1#/}"; mkdir --parents "${_INSDIR}"; }
-        newins() {
-            install -m 0644 "${1}" "${_INSDIR}/${2}" || die "newins failed"
-        }
-        die() { printf '%s\n' "${*}" >&2; exit 1; }
-        # shellcheck source=/dev/null
-        source "${staged}"
-        upstream_src_install() { :; }
-        src_install 2>&1
+        run_staged_chrome_src_install \
+            "${staged}" "${distdir}" "${ed_dir}" "${chrome_home}" 2>&1
     )" || rc="${?}"
     chmod 0755 "${ed_dir}/etc/default"
-
     if (( rc == 0 )); then
         fail "src_install should fail when /etc/default is read-only"
     fi
@@ -612,14 +606,13 @@ EOF
         "src_install reports /etc/default/google-chrome write failure"
 }
 
-test_chrome_env_widevine_url() {
+test_chrome_env_widevine_url_and_http_rejection() {
     local work="${TMP_DIR}/env-widevine-url"
     local bin_dir="${work}/bin"
     local upstream_dir="${work}/upstream"
     local overlay_dir="${work}/overlay"
     local curl_log="${work}/curl.log"
     local custom_url="https://mirror.invalid/custom/libwidevinecdm.so"
-    local pos_url="https://positional.invalid/libwidevinecdm.so"
     local rendered="${overlay_dir}/google-chrome-133.0.0.1.ebuild"
     local help_out rerun_out err_out before_manifest rc
 
@@ -630,7 +623,6 @@ test_chrome_env_widevine_url() {
     install_mock_curl "${bin_dir}"
     write_upstream_chrome_fixture "${upstream_dir}" "133.0.0.1"
 
-    # 1. Two-argument call honors HTTPS WIDEVINE_URL from environment
     : > "${curl_log}"
     CURL_LOG="${curl_log}" \
     CURL_STATIC_BODY="mock-widevine-env" \
@@ -660,7 +652,6 @@ test_chrome_env_widevine_url() {
     assert_eq "Google Chrome is already up to date." "${rerun_out}" \
         "two-arg update-chrome.sh converges on rerun with env WIDEVINE_URL"
 
-    # 2. Two-argument call rejects non-HTTPS WIDEVINE_URL before curl or writes
     before_manifest="$(cat "${overlay_dir}/Manifest")"
     : > "${curl_log}"
     rc=0
@@ -682,8 +673,22 @@ test_chrome_env_widevine_url() {
         "non-HTTPS env WIDEVINE_URL fails before fetching"
     assert_eq "${before_manifest}" "$(cat "${overlay_dir}/Manifest")" \
         "non-HTTPS env WIDEVINE_URL leaves Manifest unchanged"
+}
 
-    # 3. Positional third argument takes precedence over env WIDEVINE_URL
+test_chrome_positional_and_empty_widevine_url() {
+    local work="${TMP_DIR}/pos-widevine-url"
+    local bin_dir="${work}/bin"
+    local upstream_dir="${work}/upstream"
+    local overlay_dir="${work}/overlay"
+    local curl_log="${work}/curl.log"
+    local custom_url="https://mirror.invalid/custom/libwidevinecdm.so"
+    local pos_url="https://positional.invalid/libwidevinecdm.so"
+    local rendered="${overlay_dir}/google-chrome-133.0.0.1.ebuild"
+    local default_url
+
+    install_mock_curl "${bin_dir}"
+    write_upstream_chrome_fixture "${upstream_dir}" "133.0.0.1"
+
     : > "${curl_log}"
     CURL_LOG="${curl_log}" \
     CURL_STATIC_BODY="mock-widevine-pos" \
@@ -701,8 +706,6 @@ test_chrome_env_widevine_url() {
     assert_contains "$(cat "${curl_log}")" "GET ${pos_url}" \
         "positional widevine_url overrides env WIDEVINE_URL for fetch"
 
-    # 4. Empty WIDEVINE_URL falls back to DEFAULT_WV_URL
-    local default_url
     default_url="$(
         # shellcheck source=.scripts/ebuild-common.sh
         source "${SCRIPT_DIR}/ebuild-common.sh"
@@ -726,9 +729,11 @@ test_chrome_env_widevine_url() {
 test_chrome_deb_filename_and_version
 test_chrome_manifest_helpers
 test_chrome_stage_metadata_and_ebuild_units
-test_chrome_src_install_execution
+test_chrome_src_install_valid_launcher
+test_chrome_src_install_failure_guards
 test_chrome_rejects_http_widevine_url
-test_chrome_env_widevine_url
+test_chrome_env_widevine_url_and_http_rejection
+test_chrome_positional_and_empty_widevine_url
 test_chrome_offline_render_and_rewrites
 test_chrome_idempotent_rerun
 test_chrome_fails_on_missing_maintainer

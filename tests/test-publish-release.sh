@@ -172,23 +172,27 @@ test_publish_release_validation() {
         TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}"
 }
 
-test_publish_release_api() {
-    local work="${TMP_DIR}/pub-api"
+setup_publish_release_work() {
+    local work="${1}"
+    local rel="${work}/rel"
+    local asset="demo-1.0-deps.tar.xz"
+
+    mkdir --parents "${rel}"
+    install_mock_gh "${work}/bin"
+    printf 'payload\n' > "${rel}/${asset}"
+    printf 'tag=deps/demo-1.0\nasset=%s\n' "${asset}" > "${rel}/release.env"
+}
+
+test_publish_release_create_and_recovery() {
+    local work="${TMP_DIR}/pub-api-create"
     local bin_dir="${work}/bin"
     local rel="${work}/rel"
     local gh_log="${work}/gh.log"
     local gh_state="${work}/gh-state"
-    mkdir --parents "${rel}"
-    install_mock_gh "${bin_dir}"
-
     local asset="demo-1.0-deps.tar.xz"
-    printf 'payload\n' > "${rel}/${asset}"
-    printf 'tag=deps/demo-1.0\nasset=%s\n' "${asset}" > "${rel}/release.env"
-    local sha
-    sha="$(sha256sum "${rel}/${asset}" | awk '{print $1}')"
 
-    # 404 stops retries immediately, creates release, then uploads asset.
-    # Also exercises reusable-package-update.sh publish-release delegation.
+    setup_publish_release_work "${work}"
+
     : > "${gh_log}"
     rm --force --recursive "${gh_state}"
     PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" \
@@ -212,7 +216,6 @@ test_publish_release_api() {
     assert_eq "3" "$(cat "${gh_state}/all")" \
         "publish-release separates create and upload after HTTP 404"
 
-    # Failed create recovers if release already exists on re-query.
     : > "${gh_log}"
     rm --force --recursive "${gh_state}"
     PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" \
@@ -231,7 +234,6 @@ test_publish_release_api() {
     assert_eq "4" "$(cat "${gh_state}/all")" \
         "publish-release recovers from failed create via re-query"
 
-    # Fallback {owner}/{repo} when GITHUB_REPOSITORY is unset.
     : > "${gh_log}"
     rm --force --recursive "${gh_state}"
     (
@@ -245,8 +247,20 @@ test_publish_release_api() {
     assert_contains "$(cat "${gh_log}")" \
         "api repos/{owner}/{repo}/releases/tags/deps/demo-1.0" \
         "publish-release falls back to {owner}/{repo}"
+}
 
-    # Persistent 500 fails closed without creating a release.
+test_publish_release_api_errors_and_retries() {
+    local work="${TMP_DIR}/pub-api-errors"
+    local bin_dir="${work}/bin"
+    local rel="${work}/rel"
+    local gh_log="${work}/gh.log"
+    local gh_state="${work}/gh-state"
+    local asset="demo-1.0-deps.tar.xz"
+    local sha ok_json out
+
+    setup_publish_release_work "${work}"
+    sha="$(sha256sum "${rel}/${asset}" | awk '{print $1}')"
+
     : > "${gh_log}"
     rm --force --recursive "${gh_state}"
     _assert_publish_err "Internal Server Error (HTTP 500)" \
@@ -260,7 +274,6 @@ test_publish_release_api() {
     assert_eq "2" "$(cat "${gh_state}/all")" \
         "publish-release retries 500 lookup up to NET_GH_RETRIES"
 
-    # Genuine gh exit 75 without 404 is remapped and retried, not created.
     : > "${gh_log}"
     rm --force --recursive "${gh_state}"
     _assert_publish_err "Error: Failed to query release deps/demo-1.0" \
@@ -274,13 +287,10 @@ test_publish_release_api() {
     assert_eq "2" "$(cat "${gh_state}/all")" \
         "non-404 exit 75 is retried"
 
-    # Transient 502 recovers on retry and skips upload when digest matches.
     : > "${gh_log}"
     rm --force --recursive "${gh_state}"
-    local ok_json
     ok_json="$(printf '{"assets":[{"name":"%s","digest":"sha256:%s"}]}' \
         "${asset}" "${sha}")"
-    local out=""
     out="$(
         PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" \
         MOCK_GH_STATE_DIR="${gh_state}" MOCK_GH_API_MODE="flaky_ok" \
@@ -292,8 +302,17 @@ test_publish_release_api() {
         "publish-release skips upload when remote digest matches"
     assert_eq "2" "$(cat "${gh_state}/all")" \
         "publish-release retried transient 502 before succeeding"
+}
 
-    # Persistent 500 during create recovery uses linear single-attempt lookups.
+test_publish_release_linear_recovery_lookups() {
+    local work="${TMP_DIR}/pub-api-linear"
+    local bin_dir="${work}/bin"
+    local rel="${work}/rel"
+    local gh_log="${work}/gh.log"
+    local gh_state="${work}/gh-state"
+
+    setup_publish_release_work "${work}"
+
     : > "${gh_log}"
     rm --force --recursive "${gh_state}"
     _assert_publish_err "Internal Server Error (HTTP 500)" \
@@ -309,7 +328,6 @@ test_publish_release_api() {
     assert_eq "9" "$(cat "${gh_state}/all")" \
         "publish-release avoids nested retries during create recovery"
 
-    # Persistent 500 during upload refetch uses linear single-attempt lookups.
     : > "${gh_log}"
     rm --force --recursive "${gh_state}"
     _assert_publish_err "Internal Server Error (HTTP 500)" \
@@ -327,25 +345,19 @@ test_publish_release_api() {
         "publish-release avoids nested retries during upload refetch"
 }
 
-test_publish_release_digests() {
-    local work="${TMP_DIR}/pub-digests"
+test_publish_release_digest_validation_errors() {
+    local work="${TMP_DIR}/pub-digests-err"
     local bin_dir="${work}/bin"
     local rel="${work}/rel"
     local gh_log="${work}/gh.log"
     local gh_state="${work}/gh-state"
-    mkdir --parents "${rel}"
-    install_mock_gh "${bin_dir}"
-
     local asset="demo-1.0-deps.tar.xz"
-    printf 'payload\n' > "${rel}/${asset}"
-    printf 'tag=deps/demo-1.0\nasset=%s\n' "${asset}" > "${rel}/release.env"
-    local sha
+    local sha other bad_json no_digest_json
+
+    setup_publish_release_work "${work}"
     sha="$(sha256sum "${rel}/${asset}" | awk '{print $1}')"
-    local other
     other="0000000000000000000000000000000000000000000000000000000000000000"
 
-    # Digest mismatch reports both local and remote sha256 digests.
-    local bad_json
     bad_json="$(printf '{"assets":[{"name":"%s","digest":"sha256:%s"}]}' \
         "${asset}" "${other}")"
     _assert_publish_err "local: ${sha}, remote: ${other}" \
@@ -355,8 +367,7 @@ test_publish_release_digests() {
         MOCK_GH_API_JSON="${bad_json}" NET_GH_RETRIES=1 NET_RETRY_DELAY=0 \
         NET_GH_TIMEOUT=0 TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}"
 
-    # Existing asset missing sha256 digest fails closed.
-    local no_digest_json="{\"assets\":[{\"name\":\"${asset}\"}]}"
+    no_digest_json="{\"assets\":[{\"name\":\"${asset}\"}]}"
     _assert_publish_err "is missing a sha256 digest." \
         "publish-release fails closed when remote digest is absent" \
         PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" \
@@ -365,7 +376,6 @@ test_publish_release_digests() {
         NET_RETRY_DELAY=0 NET_GH_TIMEOUT=0 \
         TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}"
 
-    # Malformed REST JSON fails closed before upload.
     _assert_publish_err \
         "Error: Invalid release API response for deps/demo-1.0." \
         "publish-release rejects malformed REST JSON" \
@@ -373,8 +383,20 @@ test_publish_release_digests() {
         MOCK_GH_STATE_DIR="${gh_state}" MOCK_GH_API_MODE="ok" \
         MOCK_GH_API_JSON="not-json" NET_GH_RETRIES=1 NET_RETRY_DELAY=0 \
         NET_GH_TIMEOUT=0 TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}"
+}
 
-    # Missing asset uploads to existing release and retries transient failure.
+test_publish_release_starter_and_retry_uploads() {
+    local work="${TMP_DIR}/pub-digests-upload"
+    local bin_dir="${work}/bin"
+    local rel="${work}/rel"
+    local gh_log="${work}/gh.log"
+    local gh_state="${work}/gh-state"
+    local asset="demo-1.0-deps.tar.xz"
+    local sha starter_json retry_starter_json uploaded_ok_json retry_out
+
+    setup_publish_release_work "${work}"
+    sha="$(sha256sum "${rel}/${asset}" | awk '{print $1}')"
+
     : > "${gh_log}"
     rm --force --recursive "${gh_state}"
     PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" \
@@ -390,10 +412,8 @@ test_publish_release_digests() {
     assert_eq "4" "$(cat "${gh_state}/all")" \
         "publish-release re-fetches release state before retrying upload"
 
-    # Initial starter asset with null digest is deleted and re-uploaded.
     : > "${gh_log}"
     rm --force --recursive "${gh_state}"
-    local starter_json
     starter_json="$(printf \
         '{"assets":[{"id":42,"name":"%s","state":"starter","digest":null}]}' \
         "${asset}")"
@@ -415,10 +435,8 @@ test_publish_release_digests() {
     assert_eq "3" "$(cat "${gh_state}/all")" \
         "publish-release queries, deletes starter, and uploads"
 
-    # Interrupted upload leaving starter asset is cleaned up on retry.
     : > "${gh_log}"
     rm --force --recursive "${gh_state}"
-    local retry_starter_json
     retry_starter_json="$(printf \
         '{"assets":[{"id":99,"name":"%s","state":"starter","digest":null}]}' \
         "${asset}")"
@@ -439,14 +457,11 @@ test_publish_release_digests() {
     assert_eq "5" "$(cat "${gh_state}/all")" \
         "publish-release re-fetches, deletes starter, and re-uploads"
 
-    # Interrupted upload that succeeded server-side skips re-upload on retry.
     : > "${gh_log}"
     rm --force --recursive "${gh_state}"
-    local uploaded_ok_json
     uploaded_ok_json="$(printf \
         '{"assets":[{"name":"%s","state":"uploaded","digest":"sha256:%s"}]}' \
         "${asset}" "${sha}")"
-    local retry_out=""
     retry_out="$(
         PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" \
         MOCK_GH_STATE_DIR="${gh_state}" MOCK_GH_API_MODE="ok" \
@@ -460,11 +475,23 @@ test_publish_release_digests() {
         "publish-release skips retry upload if server already has asset"
     assert_eq "3" "$(cat "${gh_state}/all")" \
         "publish-release stops after re-fetch sees matching digest"
+}
 
-    # Uploaded asset with missing digest fails closed without retry or delete.
+test_publish_release_uploaded_asset_fail_closed() {
+    local work="${TMP_DIR}/pub-digests-closed"
+    local bin_dir="${work}/bin"
+    local rel="${work}/rel"
+    local gh_log="${work}/gh.log"
+    local gh_state="${work}/gh-state"
+    local asset="demo-1.0-deps.tar.xz"
+    local sha other uploaded_null_json uploaded_bad_json bad_id bad_id_json
+
+    setup_publish_release_work "${work}"
+    sha="$(sha256sum "${rel}/${asset}" | awk '{print $1}')"
+    other="0000000000000000000000000000000000000000000000000000000000000000"
+
     : > "${gh_log}"
     rm --force --recursive "${gh_state}"
-    local uploaded_null_json
     uploaded_null_json="$(printf \
         '{"assets":[{"id":7,"name":"%s","state":"uploaded","digest":null}]}' \
         "${asset}")"
@@ -480,10 +507,8 @@ test_publish_release_digests() {
     assert_eq "1" "$(cat "${gh_state}/all")" \
         "publish-release does not retry missing-digest error"
 
-    # Uploaded asset with mismatched digest fails closed without retry.
     : > "${gh_log}"
     rm --force --recursive "${gh_state}"
-    local uploaded_bad_json
     uploaded_bad_json="$(printf \
         '{"assets":[{"id":8,"name":"%s","state":"uploaded","digest":"%s"}]}' \
         "${asset}" "sha256:${other}")"
@@ -499,8 +524,6 @@ test_publish_release_digests() {
     assert_eq "1" "$(cat "${gh_state}/all")" \
         "publish-release does not retry digest mismatch error"
 
-    # Starter asset with boolean or non-positive ID fails closed.
-    local bad_id bad_id_json
     for bad_id in true 0; do
         bad_id_json="$(printf \
             '{"assets":[{"id":%s,"name":"%s","state":"starter"}]}' \
@@ -522,24 +545,21 @@ test_publish_release_digests() {
     done
 }
 
-test_publish_release_helpers_direct() {
-    local work="${TMP_DIR}/publish-helpers-direct"
+test_publish_release_parse_and_validate_direct() {
+    local work="${TMP_DIR}/publish-parse-direct"
     local valid_env="${work}/valid.env"
     local bad_line_env="${work}/bad-line.env"
     local dup_tag_env="${work}/dup-tag.env"
     local unknown_key_env="${work}/unknown-key.env"
-    local rel_dir="${work}/release"
     local out=""
 
-    mkdir --parents "${rel_dir}"
-
+    mkdir --parents "${work}"
     printf 'tag=deps/demo-1.2.3\nasset=demo-1.2.3-deps.tar.xz\n' \
         > "${valid_env}"
     printf 'not-a-kv-line\n' > "${bad_line_env}"
     printf 'tag=deps/demo-1.0\ntag=deps/demo-2.0\n' > "${dup_tag_env}"
     printf 'foo=bar\n' > "${unknown_key_env}"
 
-    # 1. Direct _parse_release_env tests using explicit nameref outputs
     out="$(
         bash --noprofile --norc -c '
             source "${1}"
@@ -564,7 +584,6 @@ test_publish_release_helpers_direct() {
     assert_contains "${out}" "rc=1,1,1|alive=yes" \
         "_parse_release_env returns 1 on errors without killing caller"
 
-    # 2. Direct _validate_release_meta tests
     out="$(
         bash --noprofile --norc -c '
             source "${1}"
@@ -585,10 +604,13 @@ test_publish_release_helpers_direct() {
     )"
     assert_eq "ok=0|tag=1|asset=1|alive=yes" "${out}" \
         "_validate_release_meta returns status without killing caller"
+}
 
-    # 3. Direct _check_release_asset_digest tests
+test_publish_release_check_digest_direct() {
     local sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     local alt="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    local out=""
+
     out="$(
         bash --noprofile --norc -c '
             source "${1}"
@@ -629,8 +651,15 @@ test_publish_release_helpers_direct() {
         "_check_release_asset_digest detects missing asset"
     assert_contains "${out}" "bad_rc=1" \
         "_check_release_asset_digest returns 1 on invalid JSON"
+}
 
-    # 4. Direct _upload_release_asset exit-76 remap test
+test_publish_release_upload_and_stub_direct() {
+    local work="${TMP_DIR}/publish-upload-stub"
+    local rel_dir="${work}/release"
+    local out=""
+
+    mkdir --parents "${rel_dir}"
+
     out="$(
         bash --noprofile --norc -c '
             source "${1}"
@@ -648,7 +677,6 @@ test_publish_release_helpers_direct() {
     assert_eq "rc76=1|rc2=2" "${out}" \
         "_upload_release_asset remaps exit 76 to 1 and preserves other codes"
 
-    # 5. publish_release preserves pre-defined net_retry stub
     printf 'tag=deps/demo-1.0\nasset=demo-1.0-deps.tar.xz\n' \
         > "${rel_dir}/release.env"
     printf 'payload\n' > "${rel_dir}/demo-1.0-deps.tar.xz"
@@ -675,7 +703,13 @@ test_publish_release_helpers_direct() {
 test_release_asset_digest_unit_tests
 test_publish_release_cli_and_source_guard
 test_publish_release_validation
-test_publish_release_api
-test_publish_release_digests
-test_publish_release_helpers_direct
+test_publish_release_create_and_recovery
+test_publish_release_api_errors_and_retries
+test_publish_release_linear_recovery_lookups
+test_publish_release_digest_validation_errors
+test_publish_release_starter_and_retry_uploads
+test_publish_release_uploaded_asset_fail_closed
+test_publish_release_parse_and_validate_direct
+test_publish_release_check_digest_direct
+test_publish_release_upload_and_stub_direct
 echo "All publish-release tests passed."

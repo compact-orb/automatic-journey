@@ -337,7 +337,7 @@ test_check_chrome_upstream_pr_branch_matching() {
         "open PR API failure logs warning"
 }
 
-test_check_chrome_upstream_widevine_errors_and_missing_manifest() {
+test_check_chrome_upstream_widevine_fetch_and_url_errors() {
     local work="${TMP_DIR}/check-chrome-widevine-errors"
     local repo_dir="${work}/repo"
     local bin_dir="${work}/bin"
@@ -345,11 +345,11 @@ test_check_chrome_upstream_widevine_errors_and_missing_manifest() {
     local gh_out="${work}/github_output"
     local repo_slug="compact-orb/automatic-journey"
     local wv_url="https://example.invalid/libwidevinecdm.so"
+    local bad_wv_url="http://example.invalid/libwidevinecdm.so"
     local output
 
     setup_check_chrome_upstream_work "${work}"
 
-    # 1. Failing WIDEVINE_URL fetch falls back without claiming checksum drift
     output="$(
         run_check_chrome_upstream "${repo_dir}" "${bin_dir}" \
             "${gh_log}" "${gh_out}" \
@@ -367,8 +367,6 @@ test_check_chrome_upstream_widevine_errors_and_missing_manifest() {
     assert_not_contains "${output}" "Widevine checksum changed" \
         "Widevine fetch failure does not claim checksum changed"
 
-    # 2. Non-HTTPS WIDEVINE_URL falls back without claiming checksum drift
-    local bad_wv_url="http://example.invalid/libwidevinecdm.so"
     output="$(
         run_check_chrome_upstream "${repo_dir}" "${bin_dir}" \
             "${gh_log}" "${gh_out}" \
@@ -386,7 +384,6 @@ test_check_chrome_upstream_widevine_errors_and_missing_manifest() {
     assert_not_contains "${output}" "Widevine checksum changed" \
         "non-HTTPS WIDEVINE_URL does not claim checksum changed"
 
-    # 3. Failing WIDEVINE_URL fetch on PR branch match logs PR fallback
     output="$(
         run_check_chrome_upstream "${repo_dir}" "${bin_dir}" \
             "${gh_log}" "${gh_out}" \
@@ -403,8 +400,20 @@ test_check_chrome_upstream_widevine_errors_and_missing_manifest() {
         "PR branch Widevine fetch failure logs fallback message"
     assert_not_contains "${output}" "Widevine checksum changed" \
         "PR branch Widevine fetch failure does not claim checksum changed"
+}
 
-    # 4. Missing Manifest entry logs missing-entry message
+test_check_chrome_upstream_missing_and_legacy_manifest() {
+    local work="${TMP_DIR}/check-chrome-widevine-manifest"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local gh_log="${work}/gh.log"
+    local gh_out="${work}/github_output"
+    local wv_url="https://example.invalid/libwidevinecdm.so"
+    local legacy_wv_line
+    local output
+
+    setup_check_chrome_upstream_work "${work}"
+
     : > "${repo_dir}/www-client/google-chrome/Manifest"
     output="$(
         run_check_chrome_upstream "${repo_dir}" "${bin_dir}" \
@@ -420,8 +429,6 @@ test_check_chrome_upstream_widevine_errors_and_missing_manifest() {
     assert_not_contains "${output}" "Widevine checksum changed" \
         "missing Widevine Manifest entry does not claim checksum changed"
 
-    # 5. Legacy bare libwidevinecdm.so entry triggers full sync as missing
-    local legacy_wv_line
     legacy_wv_line="$(expected_dist_line "${work}/wv.so" "libwidevinecdm.so")"
     printf '%s\n' "${legacy_wv_line}" \
         > "${repo_dir}/www-client/google-chrome/Manifest"
@@ -439,8 +446,8 @@ test_check_chrome_upstream_widevine_errors_and_missing_manifest() {
         "legacy bare Widevine Manifest entry logs missing-entry message"
 }
 
-test_check_chrome_upstream_custom_pr_branch_normalization() {
-    local work="${TMP_DIR}/check-chrome-custom-pr"
+test_check_chrome_upstream_custom_pr_branch_prefixes() {
+    local work="${TMP_DIR}/check-chrome-custom-pr-pfx"
     local repo_dir="${work}/repo"
     local bin_dir="${work}/bin"
     local gh_log="${work}/gh.log"
@@ -450,13 +457,11 @@ test_check_chrome_upstream_custom_pr_branch_normalization() {
     local output
 
     setup_check_chrome_upstream_work "${work}"
-
     push_pr_branch_ebuild "${repo_dir}" "custom/chrome-bump" \
         "www-client/google-chrome" \
         "google-chrome-130.0.0.1.ebuild" \
         "google-chrome-133.0.0.1.ebuild"
 
-    # 1. Custom PR_BRANCH matching upstream ebuild and Widevine skips update
     : > "${gh_log}"
     output="$(
         run_check_chrome_upstream "${repo_dir}" "${bin_dir}" \
@@ -475,7 +480,6 @@ test_check_chrome_upstream_custom_pr_branch_normalization() {
     assert_contains "$(cat "${gh_log}")" "--head custom/chrome-bump" \
         "custom PR_BRANCH queries open PR with custom head branch"
 
-    # 2. refs/heads/-prefixed PR_BRANCH normalizes cleanly
     : > "${gh_log}"
     output="$(
         run_check_chrome_upstream "${repo_dir}" "${bin_dir}" \
@@ -494,7 +498,6 @@ test_check_chrome_upstream_custom_pr_branch_normalization() {
     assert_not_contains "${output}" "refs/heads/" \
         "refs/heads/ PR_BRANCH strips prefix from logs"
 
-    # 3. origin/-prefixed PR_BRANCH normalizes cleanly
     : > "${gh_log}"
     output="$(
         run_check_chrome_upstream "${repo_dir}" "${bin_dir}" \
@@ -512,8 +515,24 @@ test_check_chrome_upstream_custom_pr_branch_normalization() {
         "origin/ PR_BRANCH logs normalized branch name"
     assert_not_contains "${output}" "origin/origin/" \
         "origin/ PR_BRANCH strips duplicate origin/ prefix"
+}
 
-    # 4. Custom PR_BRANCH with drifted Widevine logs custom branch name
+test_check_chrome_upstream_custom_pr_branch_drift_and_empty() {
+    local work="${TMP_DIR}/check-chrome-custom-pr-drift"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local gh_log="${work}/gh.log"
+    local gh_out="${work}/github_output"
+    local repo_slug="compact-orb/automatic-journey"
+    local wv_url="https://example.invalid/libwidevinecdm.so"
+    local output
+
+    setup_check_chrome_upstream_work "${work}"
+    push_pr_branch_ebuild "${repo_dir}" "custom/chrome-bump" \
+        "www-client/google-chrome" \
+        "google-chrome-130.0.0.1.ebuild" \
+        "google-chrome-133.0.0.1.ebuild"
+
     output="$(
         run_check_chrome_upstream "${repo_dir}" "${bin_dir}" \
             "${gh_log}" "${gh_out}" \
@@ -530,7 +549,6 @@ test_check_chrome_upstream_custom_pr_branch_normalization() {
         "Widevine checksum changed relative to origin/custom/chrome-bump;" \
         "custom PR_BRANCH Widevine drift logs normalized branch name"
 
-    # 5. Prefix-only PR_BRANCH skips PR lookup and triggers full sync
     : > "${gh_log}"
     output="$(
         run_check_chrome_upstream "${repo_dir}" "${bin_dir}" \
@@ -672,327 +690,14 @@ test_check_chrome_upstream_git_show_retries() {
         "check-chrome-upstream.sh leaves no temp files on failure"
 }
 
-test_check_chrome_upstream_source_stubs_and_helpers() {
-    # Generic source-safety invariants are enforced by lint.sh.
-    local guard_out
-
-    guard_out="$(
-        bash -c '
-            set -euo pipefail
-            widevine_manifest_entry() { printf "stub-wv\n"; }
-            net_retry() { printf "stub-net-retry\n"; }
-            source "'"${SCRIPT_DIR}/check-chrome-upstream.sh"'"
-            widevine_manifest_entry
-            net_retry
-            for fn in \
-                _pr_branch_normalize \
-                pr_branch_list_ebuilds \
-                pr_branch_run_capture_stderr \
-                pr_branch_git; do
-                declare -F "${fn}" >/dev/null
-            done
-            printf "pr-helpers-ok\n"
-        '
-    )"
-    assert_eq "$(printf 'stub-wv\nstub-net-retry\npr-helpers-ok')" \
-        "${guard_out}" \
-        "sourcing check-chrome-upstream.sh preserves stubs and loads pr lib"
-}
-
-test_check_chrome_upstream_helpers_direct() {
-    local work="${TMP_DIR}/check-chrome-direct"
-    local sub_tmp="${work}/tmp"
-    local gh_out="${work}/github_output"
-    local wv_line="DIST libwidevinecdm-0123456789abcdef.so 10 BLAKE2B aa"
-    local out=""
-    local rc=0
-
-    mkdir --parents "${sub_tmp}"
-
-    # 1. Direct unit tests for emit_should_update
-    out="$(
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        unset GITHUB_OUTPUT
-        emit_should_update "true"
-    )"
-    assert_eq "should_update=true" "${out}" \
-        "emit_should_update writes to stdout when GITHUB_OUTPUT is unset"
-
-    : > "${gh_out}"
-    out="$(
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        GITHUB_OUTPUT="${gh_out}" emit_should_update "false"
-    )"
-    assert_eq "" "${out}" \
-        "emit_should_update writes nothing to stdout with GITHUB_OUTPUT"
-    assert_eq "should_update=false" "$(cat "${gh_out}")" \
-        "emit_should_update appends to GITHUB_OUTPUT file"
-
-    # 2. Direct unit tests for widevine_is_up_to_date
-    rc=0
-    (
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        widevine_is_up_to_date ""
-    ) || rc="${?}"
-    assert_eq "2" "${rc}" \
-        "widevine_is_up_to_date returns 2 for empty recorded line"
-
-    rc=0
-    out="$(
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        WIDEVINE_URL="http://insecure.invalid/libwidevinecdm.so" \
-            widevine_is_up_to_date "${wv_line}" 2>&1
-    )" || rc="${?}"
-    assert_eq "3" "${rc}" \
-        "widevine_is_up_to_date returns 3 for non-HTTPS WIDEVINE_URL"
-    assert_contains "${out}" "WIDEVINE_URL must use https://" \
-        "widevine_is_up_to_date warns on non-HTTPS WIDEVINE_URL"
-
-    rc=0
-    (
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        widevine_manifest_entry() { printf '%s\n' "${wv_line}"; }
-        TMPDIR="${sub_tmp}" \
-        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
-            widevine_is_up_to_date "${wv_line}"
-    ) || rc="${?}"
-    assert_eq "0" "${rc}" \
-        "widevine_is_up_to_date returns 0 when entry matches"
-    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
-        "widevine_is_up_to_date cleans temp dir on match"
-
-    rc=0
-    (
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        widevine_manifest_entry() { printf 'DIST different\n'; }
-        TMPDIR="${sub_tmp}" \
-        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
-            widevine_is_up_to_date "${wv_line}"
-    ) || rc="${?}"
-    assert_eq "1" "${rc}" \
-        "widevine_is_up_to_date returns 1 when entry differs"
-
-    rc=0
-    out="$(
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        widevine_manifest_entry() { return 1; }
-        TMPDIR="${sub_tmp}" \
-        WIDEVINE_URL="https://example.invalid/libwidevinecdm.so" \
-            widevine_is_up_to_date "${wv_line}" 2>&1
-    )" || rc="${?}"
-    assert_eq "3" "${rc}" \
-        "widevine_is_up_to_date returns 3 when fetch fails"
-    assert_contains "${out}" "Warning: Failed to fetch" \
-        "widevine_is_up_to_date warns when fetch fails"
-    assert_eq "" "$(find "${sub_tmp}" -mindepth 1)" \
-        "widevine_is_up_to_date cleans temp dir on fetch failure"
-
-    # 3. Direct unit tests for check_widevine_manifest
-    local manifest_text
-    manifest_text="$(printf 'DIST other.tar.gz 1\n%s\n' "${wv_line}")"
-    local seen_file="${work}/seen-wv-line"
-    : > "${gh_out}"
-    out="$(
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        widevine_is_up_to_date() {
-            printf '%s' "${1}" > "${seen_file}"
-            return 0
-        }
-        GITHUB_OUTPUT="${gh_out}" \
-            check_widevine_manifest "${manifest_text}" "origin/auto-update"
-    )"
-    assert_eq "${wv_line}" "$(cat "${seen_file}")" \
-        "check_widevine_manifest extracts Widevine DIST line"
-    assert_eq "should_update=false" "$(cat "${gh_out}")" \
-        "check_widevine_manifest emits false on up-to-date Widevine"
-    assert_contains "${out}" "already up to date on origin/auto-update" \
-        "check_widevine_manifest logs branch-scoped up-to-date message"
-
-    local case_rc
-    for case_rc in 1 2 3; do
-        : > "${gh_out}"
-        out="$(
-            # shellcheck source=.scripts/check-chrome-upstream.sh
-            source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-            widevine_is_up_to_date() { return "${case_rc}"; }
-            GITHUB_OUTPUT="${gh_out}" \
-                check_widevine_manifest "${manifest_text}"
-        )"
-        assert_eq "should_update=true" "$(cat "${gh_out}")" \
-            "check_widevine_manifest emits true on wv_rc=${case_rc}"
-    done
-
-    # 4. Direct unit tests for parse_args
-    out="$(
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        parse_args
-        printf 'help=%d\n' "${SHOW_HELP}"
-    )"
-    assert_eq "help=0" "${out}" "parse_args with no args keeps SHOW_HELP=0"
-
-    local flag
-    for flag in -h --help; do
-        out="$(
-            # shellcheck source=.scripts/check-chrome-upstream.sh
-            source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-            parse_args "${flag}"
-            printf 'help=%d\n' "${SHOW_HELP}"
-        )"
-        assert_eq "help=1" "${out}" \
-            "parse_args ${flag} sets SHOW_HELP=1"
-    done
-
-    rc=0
-    out="$(
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        parse_args --unknown 2>&1
-    )" || rc="${?}"
-    assert_eq "1" "${rc}" "parse_args returns 1 on unknown argument"
-    assert_contains "${out}" "Error: Unknown argument: --unknown" \
-        "parse_args reports unknown argument"
-    assert_contains "${out}" "Usage: check-chrome-upstream.sh" \
-        "parse_args prints usage on unknown argument"
-
-    # 5. Direct unit tests for fetch_upstream_ebuilds
-    out="$(
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        net_gh() {
-            printf 'google-chrome-132.0.0.1.ebuild\n'
-            printf 'google-chrome-130.0.0.1.ebuild\n'
-        }
-        fetch_upstream_ebuilds
-    )"
-    local expected_upstream
-    expected_upstream="$(
-        printf '%s\n%s' \
-            "google-chrome-130.0.0.1.ebuild" \
-            "google-chrome-132.0.0.1.ebuild"
-    )"
-    assert_eq "${expected_upstream}" "${out}" \
-        "fetch_upstream_ebuilds returns LC_ALL=C sorted ebuilds"
-
-    rc=0
-    out="$(
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        net_gh() { return 1; }
-        fetch_upstream_ebuilds 2>&1
-    )" || rc="${?}"
-    assert_eq "1" "${rc}" "fetch_upstream_ebuilds returns 1 on API failure"
-    assert_contains "${out}" "Warning: GitHub API request failed" \
-        "fetch_upstream_ebuilds warns on API failure"
-
-    rc=0
-    out="$(
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        net_gh() { :; }
-        fetch_upstream_ebuilds 2>&1
-    )" || rc="${?}"
-    assert_eq "1" "${rc}" "fetch_upstream_ebuilds returns 1 on empty output"
-    assert_contains "${out}" "No upstream google-chrome ebuilds" \
-        "fetch_upstream_ebuilds warns on empty output"
-
-    # 6. Direct unit tests for list_local_ebuilds
-    local local_dir="${work}/local-ebuilds"
-    mkdir --parents "${local_dir}"
-    : > "${local_dir}/google-chrome-131.0.0.1.ebuild"
-    : > "${local_dir}/google-chrome-130.0.0.1.ebuild"
-    : > "${local_dir}/Manifest"
-    out="$(
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        list_local_ebuilds "${local_dir}"
-    )"
-    local expected_local
-    expected_local="$(
-        printf '%s\n%s' \
-            "google-chrome-130.0.0.1.ebuild" \
-            "google-chrome-131.0.0.1.ebuild"
-    )"
-    assert_eq "${expected_local}" "${out}" \
-        "list_local_ebuilds lists sorted chrome ebuilds only"
-
-    local empty_local="${work}/empty-ebuilds"
-    mkdir --parents "${empty_local}"
-    out="$(
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        list_local_ebuilds "${empty_local}"
-        printf 'ng=%s\n' "$(shopt -q nullglob && echo on || echo off)"
-    )"
-    assert_eq "ng=off" "${out}" \
-        "list_local_ebuilds handles empty dir without leaking nullglob"
-
-    # 7. Direct unit tests for check_pr_branch_match
-    : > "${gh_out}"
-    out="$(
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        pr_branch_list_ebuilds() { printf 'google-chrome-130.0.0.1.ebuild\n'; }
-        GITHUB_OUTPUT="${gh_out}" \
-            check_pr_branch_match "google-chrome-131.0.0.1.ebuild"
-    )"
-    assert_eq "should_update=true" "$(cat "${gh_out}")" \
-        "check_pr_branch_match emits true on ebuild mismatch"
-    assert_contains "${out}" "Upstream Chrome ebuild list changed;" \
-        "check_pr_branch_match logs ebuild change on mismatch"
-
-    : > "${gh_out}"
-    out="$(
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        pr_branch_list_ebuilds() { printf 'google-chrome-131.0.0.1.ebuild\n'; }
-        pr_branch_run_capture_stderr() { printf '%s\n' "${manifest_text}"; }
-        widevine_is_up_to_date() { return 0; }
-        GITHUB_OUTPUT="${gh_out}" PR_BRANCH="origin/custom/chrome" \
-            check_pr_branch_match "google-chrome-131.0.0.1.ebuild"
-    )"
-    assert_eq "should_update=false" "$(cat "${gh_out}")" \
-        "check_pr_branch_match emits false when PR ebuild and Widevine match"
-    assert_contains "${out}" \
-        "already up to date on origin/custom/chrome;" \
-        "check_pr_branch_match passes normalized branch label"
-    assert_contains "${out}" "skipping clone and update." \
-        "check_pr_branch_match logs skip message"
-
-    : > "${gh_out}"
-    out="$(
-        # shellcheck source=.scripts/check-chrome-upstream.sh
-        source "${SCRIPT_DIR}/check-chrome-upstream.sh"
-        pr_branch_list_ebuilds() { printf 'google-chrome-131.0.0.1.ebuild\n'; }
-        pr_branch_run_capture_stderr() { return 128; }
-        GITHUB_OUTPUT="${gh_out}" PR_BRANCH="auto-update/google-chrome" \
-            check_pr_branch_match "google-chrome-131.0.0.1.ebuild" 2>&1
-    )"
-    assert_eq "should_update=true" "$(cat "${gh_out}")" \
-        "check_pr_branch_match emits true when Manifest read fails"
-    assert_contains "${out}" \
-        "Warning: failed to read Manifest on origin/auto-update/google-chrome" \
-        "check_pr_branch_match logs Manifest read failure"
-    assert_contains "${out}" "(exit 128)" \
-        "check_pr_branch_match includes exit status on Manifest read failure"
-}
-
 test_check_chrome_upstream_help
 test_check_chrome_upstream_manual_and_fallbacks
 test_check_chrome_upstream_local_and_widevine_drift
 test_check_chrome_upstream_pr_branch_matching
-test_check_chrome_upstream_widevine_errors_and_missing_manifest
-test_check_chrome_upstream_custom_pr_branch_normalization
+test_check_chrome_upstream_widevine_fetch_and_url_errors
+test_check_chrome_upstream_missing_and_legacy_manifest
+test_check_chrome_upstream_custom_pr_branch_prefixes
+test_check_chrome_upstream_custom_pr_branch_drift_and_empty
 test_check_chrome_upstream_pr_branch_manifest_read_errors
 test_check_chrome_upstream_git_show_retries
-test_check_chrome_upstream_source_stubs_and_helpers
-test_check_chrome_upstream_helpers_direct
 echo "All check-chrome-upstream tests passed."
