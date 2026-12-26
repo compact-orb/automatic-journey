@@ -207,7 +207,7 @@ _run_shellcheck_parallel() {
     jobs="$(_resolve_lint_jobs)" || return 1
 
     if (( jobs == 1 || total == 1 )); then
-        shellcheck --severity=warning "${scripts[@]}"
+        shellcheck --external-sources --severity=warning "${scripts[@]}"
         return "${?}"
     fi
 
@@ -234,7 +234,8 @@ _run_shellcheck_parallel() {
         for idx in "${schedule_indices[@]}"; do
             (
                 rc=0
-                shellcheck --severity=warning "${scripts[${idx}]}" \
+                shellcheck --external-sources --severity=warning \
+                    "${scripts[${idx}]}" \
                     >"${log_dir}/${idx}.out" \
                     2>"${log_dir}/${idx}.err" || rc="${?}"
                 printf '%d\n' "${rc}" >"${log_dir}/${idx}.rc"

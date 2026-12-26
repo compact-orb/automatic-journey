@@ -746,11 +746,12 @@ EOF
     cat > "${mock_bin}/shellcheck" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ "\${1:-}" != "--severity=warning" || \$# -ne 2 ]]; then
+if [[ "\${1:-}" != "--external-sources" ||
+    "\${2:-}" != "--severity=warning" || \$# -ne 3 ]]; then
     echo "unexpected args: \$*" >&2
     exit 2
 fi
-target="\${2}"
+target="\${3}"
 case "\$(basename "\${target}")" in
     a.sh)
         : > "${sync_dir}/a.started"
@@ -848,7 +849,9 @@ EOF
     if [[ -f "${sync_dir}/overlap" ]]; then
         fail "LINT_JOBS=1 ran shellcheck concurrently"
     fi
-    assert_eq "--severity=warning ${sc_dir}/a.sh ${sc_dir}/b.sh" \
+    local expected_call="--external-sources --severity=warning"
+    expected_call+=" ${sc_dir}/a.sh ${sc_dir}/b.sh"
+    assert_eq "${expected_call}" \
         "$(cat "${sync_dir}/calls")" \
         "LINT_JOBS=1 invokes shellcheck directly in serial mode"
     assert_eq "serial-ok" "$(cat "${stdout_file}")" \
@@ -871,7 +874,12 @@ test_run_shellcheck_parallel_failure_and_invalid_jobs() {
     cat > "${mock_bin}/shellcheck" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-shift
+if [[ "${1:-}" != "--external-sources" ||
+    "${2:-}" != "--severity=warning" ]]; then
+    echo "unexpected args: $*" >&2
+    exit 2
+fi
+shift 2
 rc=0
 for target in "$@"; do
     case "$(basename "${target}")" in
