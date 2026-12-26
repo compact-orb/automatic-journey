@@ -376,13 +376,23 @@ test_publish_release_digest_validation_errors() {
         NET_RETRY_DELAY=0 NET_GH_TIMEOUT=0 \
         TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}"
 
-    _assert_publish_err \
-        "Error: Invalid release API response for deps/demo-1.0." \
-        "publish-release rejects malformed REST JSON" \
+    # Malformed REST JSON fails closed and surfaces parser stderr.
+    local bad_json_err=""
+    local bad_json_rc=0
+    bad_json_err="$(
         PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" \
         MOCK_GH_STATE_DIR="${gh_state}" MOCK_GH_API_MODE="ok" \
         MOCK_GH_API_JSON="not-json" NET_GH_RETRIES=1 NET_RETRY_DELAY=0 \
-        NET_GH_TIMEOUT=0 TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}"
+        NET_GH_TIMEOUT=0 TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}" \
+            run_under_ci_bash "${PUBLISH_SCRIPT}" 2>&1 >/dev/null
+    )" || bad_json_rc="${?}"
+    assert_eq "1" "${bad_json_rc}" \
+        "publish-release exits non-zero on malformed REST JSON"
+    assert_contains "${bad_json_err}" "Error: invalid release API JSON" \
+        "publish-release surfaces parser stderr on malformed REST JSON"
+    assert_contains "${bad_json_err}" \
+        "Error: Invalid release API response for deps/demo-1.0." \
+        "publish-release rejects malformed REST JSON"
 }
 
 test_publish_release_starter_and_retry_uploads() {
@@ -524,20 +534,31 @@ test_publish_release_uploaded_asset_fail_closed() {
     assert_eq "1" "$(cat "${gh_state}/all")" \
         "publish-release does not retry digest mismatch error"
 
+    # Starter asset with boolean or non-positive ID fails closed.
+    local bad_id_err bad_id_rc
     for bad_id in true 0; do
         bad_id_json="$(printf \
             '{"assets":[{"id":%s,"name":"%s","state":"starter"}]}' \
             "${bad_id}" "${asset}")"
         : > "${gh_log}"
         rm --force --recursive "${gh_state}"
-        _assert_publish_err \
-            "Error: Invalid release API response for deps/demo-1.0." \
-            "publish-release rejects invalid starter asset id" \
+        bad_id_err=""
+        bad_id_rc=0
+        bad_id_err="$(
             PATH="${bin_dir}:${PATH}" GH_LOG="${gh_log}" \
             MOCK_GH_STATE_DIR="${gh_state}" MOCK_GH_API_MODE="ok" \
             MOCK_GH_API_JSON="${bad_id_json}" NET_GH_RETRIES=2 \
             NET_RETRY_DELAY=0 NET_GH_TIMEOUT=0 \
-            TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}"
+            TARGET="app-misc/demo" RELEASE_ASSETS_DIR="${rel}" \
+                run_under_ci_bash "${PUBLISH_SCRIPT}" 2>&1 >/dev/null
+        )" || bad_id_rc="${?}"
+        assert_eq "1" "${bad_id_rc}" \
+            "publish-release exits non-zero on invalid starter asset id"
+        assert_contains "${bad_id_err}" "Error: invalid starter asset id" \
+            "publish-release surfaces stderr on invalid starter asset id"
+        assert_contains "${bad_id_err}" \
+            "Error: Invalid release API response for deps/demo-1.0." \
+            "publish-release rejects invalid starter asset id"
         assert_not_contains "$(cat "${gh_log}")" "DELETE" \
             "publish-release does not delete starter with invalid id"
         assert_eq "1" "$(cat "${gh_state}/all")" \
