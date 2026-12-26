@@ -60,12 +60,11 @@ src_compile() {
 
 src_test() {
 	emake \
+		AR="$(tc-getAR)" \
 		CXX="$(tc-getCXX)" \
 		-C control-server test-unit
 	./tests/lint.sh || die
-	./tests/unit_hashed_cidr.sh || die
-	./tests/test_windscribe_api.sh || die
-	./tests/test_p2p_control.sh || die
+	emake test-shell
 	"${EPYTHON}" -m unittest discover -s tests -p "test_*.py" -v || die
 }
 
