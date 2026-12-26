@@ -118,30 +118,33 @@ test_chrome_offline_render_and_rewrites() {
     expected_wv_b2="$(b2sum "${work}/expected-wv.so" | awk '{print $1}')"
     expected_wv_dist="libwidevinecdm-${expected_wv_b2:0:16}.so"
 
+    # shellcheck source=.scripts/update-chrome.sh
+    source "${SCRIPT_DIR}/update-chrome.sh"
+
     local ebuild_text
     ebuild_text="$(cat "${rendered}")"
     assert_contains "${ebuild_text}" \
-        'PYTHON_COMPAT=( python3_{11..14} )' \
+        "${CHROME_PYTHON_COMPAT}" \
         "rendered ebuild declares PYTHON_COMPAT"
     assert_contains "${ebuild_text}" \
         'inherit chromium-2 desktop pax-utils python-any-r1 unpacker xdg' \
         "rendered ebuild inherits python-any-r1 in sorted order"
-    assert_contains "${ebuild_text}" 'BDEPEND="${PYTHON_DEPS}"' \
+    assert_contains "${ebuild_text}" "${CHROME_BDEPEND}" \
         "rendered ebuild declares Python BDEPEND"
     assert_contains "${ebuild_text}" \
         'chromium_suid_sandbox_check_kernel_config' \
         "rendered ebuild preserves chromium_suid_sandbox_check_kernel_config"
-    assert_contains "${ebuild_text}" 'python-any-r1_pkg_setup' \
+    assert_contains "${ebuild_text}" "${CHROME_PKG_SETUP_CALL}" \
         "rendered ebuild invokes python-any-r1_pkg_setup"
     assert_contains "${ebuild_text}" \
-        '"${EPYTHON}" "${FILESDIR}/patch-chrome-uach.py"' \
+        "${CHROME_UACH_PATCH_CMD}" \
         "rendered ebuild invokes patch-chrome-uach.py with EPYTHON"
     assert_contains "${ebuild_text}" \
-        'pax-mark m "${ED}/${CHROME_HOME}/chrome"' \
+        "${CHROME_PAX_MARK_CMD}" \
         "rendered ebuild re-applies pax-mark after patching chrome"
-    assert_contains "${ebuild_text}" 'CrOS x86_64 14541.0.0' \
+    assert_contains "${ebuild_text}" "${CHROME_CROS_UA}" \
         "rendered ebuild updates ChromeOS UA version to 14541.0.0"
-    assert_not_contains "${ebuild_text}" '10066.0.0' \
+    assert_not_contains "${ebuild_text}" "${CHROME_LEGACY_CROS_UA_VER}" \
         "rendered ebuild drops old ChromeOS UA version 10066.0.0"
     assert_not_contains "${ebuild_text}" "CHROME_OS_UA" \
         "rendered ebuild removes undefined CHROME_OS_UA"
@@ -149,7 +152,7 @@ test_chrome_offline_render_and_rewrites() {
         "rendered ebuild defines CHROME_USER_AGENT"
     assert_contains "${ebuild_text}" 'Chrome/${PV%%.*}.0.0.0' \
         "rendered ebuild includes Chrome PV expansion"
-    assert_contains "${ebuild_text}" 'KEYWORDS="-* amd64"' \
+    assert_contains "${ebuild_text}" "${CHROME_KEYWORDS}" \
         "rendered ebuild rewrites KEYWORDS"
     assert_contains "${ebuild_text}" \
         "https://example.invalid/libwidevinecdm.so -> ${expected_wv_dist}" \
@@ -160,12 +163,12 @@ test_chrome_offline_render_and_rewrites() {
     assert_contains "${ebuild_text}" \
         "${expected_ins}" \
         "rendered ebuild installs hashed Widevine distfile via newins"
-    assert_contains "${ebuild_text}" 'sync the automatic-journey overlay' \
+    assert_contains "${ebuild_text}" "${CHROME_NOFETCH_MSG}" \
         "rendered ebuild rewrites pkg_nofetch"
     assert_not_contains "${ebuild_text}" 'arm64' \
         "rendered ebuild drops arm64 from pkg_pretend"
     assert_contains "${ebuild_text}" \
-        'use amd64 || die "${PN} only works on amd64."' \
+        "${CHROME_PRETEND_CHECK}" \
         "rendered ebuild has amd64-only pkg_pretend"
 
     local meta_text
@@ -493,13 +496,13 @@ test_chrome_stage_metadata_and_ebuild_units() {
         "${wv_url}" \
         "${wv_dist}"
     bash -n "${staged}"
-    assert_contains "$(cat "${staged}")" 'KEYWORDS="-* amd64"' \
+    assert_contains "$(cat "${staged}")" "${CHROME_KEYWORDS}" \
         "stage_ebuild rewrites KEYWORDS"
     assert_contains "$(cat "${staged}")" "${wv_url} -> ${wv_dist}" \
         "stage_ebuild injects WIDEVINE_URL arrow rename into SRC_URI"
     assert_contains "$(cat "${staged}")" "\"\${DISTDIR}/${wv_dist}\"" \
         "stage_ebuild copies hashed Widevine distfile in src_install"
-    assert_contains "$(cat "${staged}")" 'upstream_src_install()' \
+    assert_contains "$(cat "${staged}")" "${CHROME_UPSTREAM_SRC_INSTALL}" \
         "stage_ebuild renames upstream src_install"
 
     local bad_ebuild="${work}/google-chrome-130.0.0.1.ebuild"
@@ -617,7 +620,7 @@ EOF
         "$(cat "${ed_dir}/${cdm_rel}/libwidevinecdm.so")" \
         "src_install installs libwidevinecdm.so"
     assert_contains "$(cat "${ed_dir}/etc/default/google-chrome")" \
-        'CrOS x86_64 14541.0.0' \
+        "${CHROME_CROS_UA}" \
         "src_install writes ChromeOS 14541.0.0 user agent"
     assert_contains "$(cat "${ed_dir}/etc/default/google-chrome")" \
         'Chrome/130.0.0.0' \
@@ -835,9 +838,188 @@ test_chrome_positional_and_empty_widevine_url() {
         "empty WIDEVINE_URL falls back to DEFAULT_WV_URL for fetch"
 }
 
+assert_verify_chrome_fails() {
+    local staged="${1}"
+    local ebuild_name="${2}"
+    local wv_url="${3}"
+    local wv_dist="${4}"
+    local expected_err="${5}"
+    local label="${6}"
+    local err_out rc=0
+
+    err_out="$(
+        _verify_staged_chrome_ebuild \
+            "${staged}" "${ebuild_name}" "${wv_url}" "${wv_dist}" 2>&1
+    )" || rc="${?}"
+    if (( rc == 0 )); then
+        fail "${label}: expected _verify_staged_chrome_ebuild to fail"
+    fi
+    assert_contains "${err_out}" "${expected_err}" "${label}"
+}
+
+test_chrome_verify_staged_ebuild_rejects_mutations() {
+    local work="${TMP_DIR}/verify-mutations"
+    local upstream_dir="${work}/upstream"
+    local ebuild_name="google-chrome-130.0.6723.58.ebuild"
+    local base_staged="${work}/base.ebuild"
+    local mutated="${work}/mutated.ebuild"
+    local wv_url="https://example.invalid/libwidevinecdm.so"
+    local wv_dist="libwidevinecdm-0123456789abcdef.so"
+    local special='a\b&c|d/e${VAR}'
+    local escaped rendered_special
+
+    mkdir --parents "${work}"
+    write_upstream_chrome_fixture "${upstream_dir}" "130.0.6723.58"
+
+    # shellcheck source=.scripts/update-chrome.sh
+    source "${SCRIPT_DIR}/update-chrome.sh"
+
+    escaped="$(_escape_sed_replacement "${special}")"
+    rendered_special="$(
+        printf '__TOK__\n' | sed --expression="s|__TOK__|${escaped}|"
+    )"
+    assert_eq "${special}" "${rendered_special}" \
+        "_escape_sed_replacement renders special characters verbatim"
+
+    stage_ebuild \
+        "${upstream_dir}/${ebuild_name}" \
+        "${base_staged}" \
+        "${wv_url}" \
+        "${wv_dist}"
+    _verify_staged_chrome_ebuild \
+        "${base_staged}" "${ebuild_name}" "${wv_url}" "${wv_dist}"
+
+    grep --fixed-strings --invert-match -- "${CHROME_PYTHON_COMPAT}" \
+        "${base_staged}" > "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Missing PYTHON_COMPAT in ${ebuild_name}." \
+        "verifier rejects missing PYTHON_COMPAT"
+
+    sed --expression="s| ${CHROME_PYTHON_ECLASS}||" \
+        "${base_staged}" > "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Missing python-any-r1 inherit in ${ebuild_name}." \
+        "verifier rejects missing python-any-r1 inherit"
+
+    grep --fixed-strings --invert-match -- "${CHROME_BDEPEND}" \
+        "${base_staged}" > "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Missing Python BDEPEND in ${ebuild_name}." \
+        "verifier rejects missing BDEPEND"
+
+    grep --fixed-strings --invert-match -- \
+        'chromium_suid_sandbox_check_kernel_config' \
+        "${base_staged}" > "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Invalid pkg_setup in ${ebuild_name}." \
+        "verifier rejects pkg_setup missing sandbox check"
+
+    grep --fixed-strings --invert-match -- "${CHROME_PKG_SETUP_CALL}" \
+        "${base_staged}" > "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Invalid pkg_setup in ${ebuild_name}." \
+        "verifier rejects pkg_setup missing python-any-r1_pkg_setup"
+
+    sed --expression='s|^KEYWORDS=".*"|KEYWORDS="~amd64"|' \
+        "${base_staged}" > "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Failed to rewrite KEYWORDS in ${ebuild_name}." \
+        "verifier rejects unrewritten KEYWORDS"
+
+    sed --expression='s|^upstream_src_install()|orig_src_install()|' \
+        "${base_staged}" > "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Failed to rename src_install() in ${ebuild_name}." \
+        "verifier rejects missing upstream_src_install()"
+
+    grep --fixed-strings --invert-match -- "${CHROME_UACH_PATCH_CMD}" \
+        "${base_staged}" > "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Missing patch-chrome-uach.py call in ${ebuild_name}." \
+        "verifier rejects missing patch-chrome-uach.py call"
+
+    grep --fixed-strings --invert-match -- "${CHROME_UACH_PATCH_DIE}" \
+        "${base_staged}" > "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Missing patcher die guard in ${ebuild_name}." \
+        "verifier rejects missing patcher die guard"
+
+    grep --fixed-strings --invert-match -- "${CHROME_PAX_MARK_CMD}" \
+        "${base_staged}" > "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Missing pax-mark call in ${ebuild_name}." \
+        "verifier rejects missing pax-mark call"
+
+    sed --expression="s|${CHROME_CROS_UA}|CrOS x86_64 99999.0.0|" \
+        "${base_staged}" > "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Invalid ChromeOS UA version in ${ebuild_name}." \
+        "verifier rejects wrong ChromeOS UA version"
+
+    cp "${base_staged}" "${mutated}"
+    printf '# %s\n' "${CHROME_LEGACY_CROS_UA_VER}" >> "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Invalid ChromeOS UA version in ${ebuild_name}." \
+        "verifier rejects legacy ChromeOS UA version 10066.0.0"
+
+    sed --expression="s| -> ${wv_dist}||" "${base_staged}" > "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Failed to rewrite SRC_URI in ${ebuild_name}." \
+        "verifier rejects missing SRC_URI arrow rename"
+
+    sed --expression="s|\"\${DISTDIR}/${wv_dist}\"|\"\${DISTDIR}/other\"|" \
+        "${base_staged}" > "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Failed to set Widevine distfile in ${ebuild_name}." \
+        "verifier rejects missing Widevine distfile reference"
+
+    sed --expression="s|automatic-journey overlay|gentoo tree|" \
+        "${base_staged}" > "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Failed to rewrite pkg_nofetch in ${ebuild_name}." \
+        "verifier rejects unrewritten pkg_nofetch"
+
+    sed --expression='s|use amd64 \|\| die.*|use x86 \|\| die "bad"|' \
+        "${base_staged}" > "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Failed to rewrite pkg_pretend in ${ebuild_name}." \
+        "verifier rejects missing pkg_pretend amd64 check"
+
+    sed --expression='/^pkg_pretend() {$/a\	# arm64' \
+        "${base_staged}" > "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Failed to rewrite pkg_pretend in ${ebuild_name}." \
+        "verifier rejects forbidden arm64 in pkg_pretend"
+
+    cp "${base_staged}" "${mutated}"
+    printf 'if then\n' >> "${mutated}"
+    assert_verify_chrome_fails "${mutated}" "${ebuild_name}" \
+        "${wv_url}" "${wv_dist}" \
+        "Error: Invalid shell syntax in ${ebuild_name}." \
+        "verifier rejects invalid bash syntax"
+}
+
 test_chrome_deb_filename_and_version
 test_chrome_manifest_helpers
 test_chrome_stage_metadata_and_ebuild_units
+test_chrome_verify_staged_ebuild_rejects_mutations
 test_chrome_src_install_valid_launcher
 test_chrome_src_install_failure_guards
 test_chrome_rejects_http_widevine_url
