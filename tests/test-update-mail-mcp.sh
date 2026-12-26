@@ -81,12 +81,25 @@ test_cargo_crates_unit_tests() {
         python3 -m unittest "${TESTS_DIR}/test_cargo_crates.py"
 }
 
-test_mail_mcp_happy_path_and_failures_atomic() {
+assert_mail_mcp_atomic_unchanged() {
+    local work="${1}"
+    local label="${2}"
+    local pkg_dir="${work}/repo/net-mail/mail-mcp"
+
+    if [[ ! -f "${pkg_dir}/mail-mcp-0.6.2.ebuild" || \
+        -e "${pkg_dir}/mail-mcp-0.7.5.ebuild" ]]; then
+        fail "update-mail-mcp.sh mutated ebuilds on ${label}"
+    fi
+    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
+        fail "update-mail-mcp.sh modified Manifest on ${label}"
+    fi
+}
+
+test_mail_mcp_happy_path_from_tags() {
     local work="${TMP_DIR}/mm-ok"
     local pkg_dir="${work}/repo/net-mail/mail-mcp"
-    local src_stage="${work}/src-stage/mail-mcp-0.7.5"
     local curl_log="${work}/curl.log"
-    local ebuild_content manifest_content output tags
+    local ebuild_content manifest_content tags
     local rc=0
 
     setup_mail_mcp_work "${work}"
@@ -122,12 +135,16 @@ test_mail_mcp_happy_path_and_failures_atomic() {
     assert_not_contains "$(cat "${curl_log}")" "reused-crate-1.0.0.crate" \
         "update-mail-mcp.sh skips downloading reused crate"
     python3 "${SCRIPT_DIR}/check-manifests.py" "${work}/repo" >/dev/null
+}
 
-    work="${TMP_DIR}/mm-fail"
-    pkg_dir="${work}/repo/net-mail/mail-mcp"
+test_mail_mcp_download_and_git_dep_failures_atomic() {
+    local work="${TMP_DIR}/mm-fail"
+    local pkg_dir="${work}/repo/net-mail/mail-mcp"
+    local src_stage output
+    local rc=0
+
     setup_mail_mcp_work "${work}"
     cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
-    rc=0
     CURL_FAIL_ON="new-crate-2.0.0.crate" \
     CURL_FIXTURES_DIR="${work}/fixtures" \
     NET_CURL_RETRIES=0 \
@@ -138,13 +155,7 @@ test_mail_mcp_happy_path_and_failures_atomic() {
     if (( rc == 0 )); then
         fail "update-mail-mcp.sh should fail on crate download error"
     fi
-    if [[ ! -f "${pkg_dir}/mail-mcp-0.6.2.ebuild" || \
-        -e "${pkg_dir}/mail-mcp-0.7.5.ebuild" ]]; then
-        fail "update-mail-mcp.sh mutated ebuilds on download failure"
-    fi
-    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
-        fail "update-mail-mcp.sh modified Manifest on download failure"
-    fi
+    assert_mail_mcp_atomic_unchanged "${work}" "download failure"
 
     work="${TMP_DIR}/mm-gitdep"
     pkg_dir="${work}/repo/net-mail/mail-mcp"
@@ -173,21 +184,19 @@ EOF
     fi
     assert_contains "${output}" "unsupported non-crates.io dep" \
         "update-mail-mcp.sh explains non-crates.io rejection"
-    if [[ ! -f "${pkg_dir}/mail-mcp-0.6.2.ebuild" || \
-        -e "${pkg_dir}/mail-mcp-0.7.5.ebuild" ]]; then
-        fail "update-mail-mcp.sh mutated ebuilds on git dep error"
-    fi
-    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
-        fail "update-mail-mcp.sh modified Manifest on git dep error"
-    fi
+    assert_mail_mcp_atomic_unchanged "${work}" "git dep error"
+}
 
-    work="${TMP_DIR}/mm-sha-mismatch"
-    pkg_dir="${work}/repo/net-mail/mail-mcp"
+test_mail_mcp_checksum_failures_atomic() {
+    local work="${TMP_DIR}/mm-sha-mismatch"
+    local pkg_dir="${work}/repo/net-mail/mail-mcp"
+    local src_stage output
+    local rc=0
+
     setup_mail_mcp_work "${work}"
     cp "${pkg_dir}/Manifest" "${work}/Manifest.orig"
     printf 'corrupted-crate-payload\n' \
         > "${work}/fixtures/new-crate-2.0.0.crate"
-    rc=0
     output="$(
         CURL_FIXTURES_DIR="${work}/fixtures" \
         NET_CURL_RETRIES=0 \
@@ -200,13 +209,7 @@ EOF
     fi
     assert_contains "${output}" "SHA-256 mismatch for new-crate-2.0.0.crate" \
         "update-mail-mcp.sh reports crate SHA-256 mismatch"
-    if [[ ! -f "${pkg_dir}/mail-mcp-0.6.2.ebuild" || \
-        -e "${pkg_dir}/mail-mcp-0.7.5.ebuild" ]]; then
-        fail "update-mail-mcp.sh mutated ebuilds on SHA-256 mismatch"
-    fi
-    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
-        fail "update-mail-mcp.sh modified Manifest on SHA-256 mismatch"
-    fi
+    assert_mail_mcp_atomic_unchanged "${work}" "SHA-256 mismatch"
 
     work="${TMP_DIR}/mm-no-sha"
     pkg_dir="${work}/repo/net-mail/mail-mcp"
@@ -238,13 +241,7 @@ EOF
     fi
     assert_contains "${output}" "invalid or missing SHA-256 checksum" \
         "update-mail-mcp.sh reports missing crate checksum"
-    if [[ ! -f "${pkg_dir}/mail-mcp-0.6.2.ebuild" || \
-        -e "${pkg_dir}/mail-mcp-0.7.5.ebuild" ]]; then
-        fail "update-mail-mcp.sh mutated ebuilds on missing checksum"
-    fi
-    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
-        fail "update-mail-mcp.sh modified Manifest on missing checksum"
-    fi
+    assert_mail_mcp_atomic_unchanged "${work}" "missing checksum"
 
     work="${TMP_DIR}/mm-bad-sha"
     pkg_dir="${work}/repo/net-mail/mail-mcp"
@@ -277,17 +274,11 @@ EOF
     fi
     assert_contains "${output}" "invalid or missing SHA-256 checksum" \
         "update-mail-mcp.sh reports malformed crate checksum"
-    if [[ ! -f "${pkg_dir}/mail-mcp-0.6.2.ebuild" || \
-        -e "${pkg_dir}/mail-mcp-0.7.5.ebuild" ]]; then
-        fail "update-mail-mcp.sh mutated ebuilds on malformed checksum"
-    fi
-    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
-        fail "update-mail-mcp.sh modified Manifest on malformed checksum"
-    fi
+    assert_mail_mcp_atomic_unchanged "${work}" "malformed checksum"
 }
 
-test_mail_mcp_cargo_lock_validation_atomic() {
-    local work pkg_dir src_stage canary output rc sha
+test_mail_mcp_path_traversal_guards_atomic() {
+    local work pkg_dir src_stage canary output rc
     local ok_sha="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     ok_sha+="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
@@ -327,13 +318,7 @@ EOF
     if [[ ! -f "${canary}" ]]; then
         fail "update-mail-mcp.sh deleted canary on relative traversal"
     fi
-    if [[ ! -f "${pkg_dir}/mail-mcp-0.6.2.ebuild" || \
-        -e "${pkg_dir}/mail-mcp-0.7.5.ebuild" ]]; then
-        fail "update-mail-mcp.sh mutated ebuilds on relative traversal"
-    fi
-    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
-        fail "update-mail-mcp.sh modified Manifest on relative traversal"
-    fi
+    assert_mail_mcp_atomic_unchanged "${work}" "relative traversal"
 
     work="${TMP_DIR}/mm-abs-traversal"
     pkg_dir="${work}/repo/net-mail/mail-mcp"
@@ -373,13 +358,13 @@ EOF
     if [[ ! -f "${canary}" ]]; then
         fail "update-mail-mcp.sh deleted canary on absolute traversal"
     fi
-    if [[ ! -f "${pkg_dir}/mail-mcp-0.6.2.ebuild" || \
-        -e "${pkg_dir}/mail-mcp-0.7.5.ebuild" ]]; then
-        fail "update-mail-mcp.sh mutated ebuilds on absolute traversal"
-    fi
-    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
-        fail "update-mail-mcp.sh modified Manifest on absolute traversal"
-    fi
+    assert_mail_mcp_atomic_unchanged "${work}" "absolute traversal"
+}
+
+test_mail_mcp_injection_and_nonstring_guards_atomic() {
+    local work pkg_dir src_stage output rc
+    local ok_sha="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ok_sha+="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
     work="${TMP_DIR}/mm-shell-inject"
     pkg_dir="${work}/repo/net-mail/mail-mcp"
@@ -412,13 +397,7 @@ EOF
     fi
     assert_contains "${output}" "invalid Cargo.lock crate version" \
         "update-mail-mcp.sh rejects shell-injection crate version"
-    if [[ ! -f "${pkg_dir}/mail-mcp-0.6.2.ebuild" || \
-        -e "${pkg_dir}/mail-mcp-0.7.5.ebuild" ]]; then
-        fail "update-mail-mcp.sh mutated ebuilds on shell-injection version"
-    fi
-    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
-        fail "update-mail-mcp.sh modified Manifest on shell-injection version"
-    fi
+    assert_mail_mcp_atomic_unchanged "${work}" "shell-injection version"
 
     work="${TMP_DIR}/mm-nonstring"
     pkg_dir="${work}/repo/net-mail/mail-mcp"
@@ -451,13 +430,13 @@ EOF
     fi
     assert_contains "${output}" "invalid Cargo.lock crate name" \
         "update-mail-mcp.sh rejects non-string TOML crate name"
-    if [[ ! -f "${pkg_dir}/mail-mcp-0.6.2.ebuild" || \
-        -e "${pkg_dir}/mail-mcp-0.7.5.ebuild" ]]; then
-        fail "update-mail-mcp.sh mutated ebuilds on non-string crate name"
-    fi
-    if ! cmp --quiet "${work}/Manifest.orig" "${pkg_dir}/Manifest"; then
-        fail "update-mail-mcp.sh modified Manifest on non-string crate name"
-    fi
+    assert_mail_mcp_atomic_unchanged "${work}" "non-string crate name"
+}
+
+test_mail_mcp_semver_validation_atomic() {
+    local work pkg_dir src_stage output rc sha
+    local ok_sha="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ok_sha+="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
     work="${TMP_DIR}/mm-bad-semver"
     pkg_dir="${work}/repo/net-mail/mail-mcp"
@@ -640,8 +619,12 @@ test_mail_mcp_parallel_downloads() {
 }
 
 test_cargo_crates_unit_tests
-test_mail_mcp_happy_path_and_failures_atomic
-test_mail_mcp_cargo_lock_validation_atomic
+test_mail_mcp_happy_path_from_tags
+test_mail_mcp_download_and_git_dep_failures_atomic
+test_mail_mcp_checksum_failures_atomic
+test_mail_mcp_path_traversal_guards_atomic
+test_mail_mcp_injection_and_nonstring_guards_atomic
+test_mail_mcp_semver_validation_atomic
 test_mail_mcp_pr_branch_and_local_skip
 test_mail_mcp_parallel_downloads
 echo "All update-mail-mcp tests passed."

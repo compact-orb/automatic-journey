@@ -198,19 +198,33 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
     ebuild hook tests.
   - `tests/test-apparmor-d-ebuild.sh`: `sec-policy/apparmor-d` ebuild hook
     tests.
+  - `tests/test-check-chrome-upstream-helpers.sh`: direct unit tests for
+    `.scripts/check-chrome-upstream.sh` helpers.
   - `tests/test-check-chrome-upstream.sh`: `.scripts/check-chrome-upstream.sh`.
   - `tests/test-doc-consistency.sh`: `README.md` test inventory parity and
     package version checks.
-  - `tests/test-ebuild-common.sh`: `ebuild-common.sh` and `lib-net.sh` helpers.
+  - `tests/test-ebuild-common.sh`: `ebuild-common.sh` helpers.
   - `tests/test-ebuild-helpers.sh`: `tests/lib/ebuild-helpers.sh` shared ebuild
     test helpers.
+  - `tests/test-fetch-chrome-tree-helpers.sh`: direct unit tests for
+    `.scripts/fetch-chrome-tree.sh` helpers.
   - `tests/test-fetch-chrome-tree.sh`: `.scripts/fetch-chrome-tree.sh`.
-  - `tests/test-github-pr.sh`: `.scripts/github-pr.sh` PR helpers.
+  - `tests/test-github-pr-body.sh`: `.scripts/github-pr.sh` PR body rendering
+    and size limits.
+  - `tests/test-github-pr-helpers.sh`: direct unit tests for
+    `.scripts/github-pr.sh` helpers.
+  - `tests/test-github-pr-lifecycle.sh`: `.scripts/github-pr.sh` PR creation,
+    updates, and branch lifecycle.
+  - `tests/test-github-pr-retries.sh`: `.scripts/github-pr.sh` transient retry
+    and timeout handling.
   - `tests/test-glowing-computing-machine-ebuild.sh`:
     `net-vpn/glowing-computing-machine` ebuild hook tests.
-  - `tests/test-lint.sh`: lint validators, `find_yaml_python`, `lint.sh` CLI
-    flags, and `tests/test_check_workflow_yaml.py` (unit tests for
+  - `tests/test-lib-net.sh`: `.scripts/lib-net.sh` retry and timeout helpers.
+  - `tests/test-lint-validators.sh`: workflow YAML and Manifest validators plus
+    `tests/test_check_workflow_yaml.py` (unit tests for
     `.scripts/check-workflow-yaml.py`).
+  - `tests/test-lint.sh`: `lint.sh` CLI flags, `find_yaml_python`, and source
+    guard checks.
   - `tests/test-mail-mcp-ebuild.sh`: `net-mail/mail-mcp` ebuild metadata and
     hook tests.
   - `tests/test-mcp-auth-proxy-ebuild.sh`: `net-proxy/mcp-auth-proxy` ebuild

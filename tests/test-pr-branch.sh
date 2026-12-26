@@ -573,7 +573,7 @@ test_pr_branch_find_open_pr() {
     fi
 }
 
-test_pr_branch_resolve_repo_retries_and_timeout() {
+test_pr_branch_resolve_repo_retries() {
     local work="${TMP_DIR}/pr-branch-resolve-repo-retry"
     local repo_dir="${work}/repo"
     local bin_dir="${work}/bin"
@@ -632,8 +632,20 @@ test_pr_branch_resolve_repo_retries_and_timeout() {
     assert_contains "${err_output}" \
         "Warning: failed to resolve repository via gh (exit 1)." \
         "_pr_branch_resolve_repo logs exit status on failure"
+}
 
-    # 3. _pr_branch_resolve_repo enforces NET_GH_TIMEOUT and logs exit 124
+test_pr_branch_resolve_repo_timeout_and_fail_open() {
+    local work="${TMP_DIR}/pr-branch-resolve-repo-timeout"
+    local repo_dir="${work}/repo"
+    local bin_dir="${work}/bin"
+    local gh_count="${work}/gh.count"
+    local err_output=""
+    local rc=0
+
+    init_test_repo "${repo_dir}"
+    install_mock_gh "${bin_dir}"
+
+    # 1. _pr_branch_resolve_repo enforces NET_GH_TIMEOUT and logs exit 124
     rm --force "${gh_count}"
     rc=0
     err_output="$(
@@ -657,7 +669,7 @@ test_pr_branch_resolve_repo_retries_and_timeout() {
         "Warning: failed to resolve repository via gh (exit 124)." \
         "_pr_branch_resolve_repo logs timeout exit status"
 
-    # 4. pr_branch_has_open_pr surfaces gh repo view stderr and fails open
+    # 2. pr_branch_has_open_pr surfaces gh repo view stderr and fails open
     rm --force "${gh_count}"
     rc=0
     err_output="$(
@@ -893,7 +905,8 @@ test_pr_branch_open_pr_found_and_orphaned
 test_pr_branch_open_pr_api_and_cli_failures
 test_pr_branch_open_pr_repo_resolution_failures
 test_pr_branch_find_open_pr
-test_pr_branch_resolve_repo_retries_and_timeout
+test_pr_branch_resolve_repo_retries
+test_pr_branch_resolve_repo_timeout_and_fail_open
 test_pr_branch_has_open_pr_retries_and_timeout
 test_pr_branch_refs_heads_normalization
 test_pr_branch_ls_tree_failure_and_trap_preservation

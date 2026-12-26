@@ -601,7 +601,7 @@ EOF
     python3 "${SCRIPT_DIR}/check-manifests.py" "${work}/repo" >/dev/null
 }
 
-test_vaultwarden_git_crates_failures_atomic() {
+test_vaultwarden_git_crates_mapping_and_url_failures_atomic() {
     local work src_stage pkg_dir
     local sha="4444444444444444444444444444444444444444"
     local gh="https://github.com"
@@ -674,6 +674,12 @@ EOF
     assert_vaultwarden_update_fails_atomic "${work}" \
         "non-GitHub git crate host" \
         "Error: Unsupported non-GitHub git crate URL for mimalloc:"
+}
+
+test_vaultwarden_git_crates_lock_and_download_failures_atomic() {
+    local work src_stage pkg_dir
+    local sha="4444444444444444444444444444444444444444"
+    local gh="https://github.com"
 
     work="${TMP_DIR}/vw-missing-lock"
     src_stage="${work}/src-stage/vaultwarden-2.0.0"
@@ -894,5 +900,6 @@ test_vaultwarden_rust_version_and_template_failures_atomic
 test_vaultwarden_empty_tag_intersection
 test_vaultwarden_git_crates_update_and_dedup
 test_vaultwarden_git_crates_dropped
-test_vaultwarden_git_crates_failures_atomic
+test_vaultwarden_git_crates_mapping_and_url_failures_atomic
+test_vaultwarden_git_crates_lock_and_download_failures_atomic
 echo "All update-vaultwarden tests passed."
