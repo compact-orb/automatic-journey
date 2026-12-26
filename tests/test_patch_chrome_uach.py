@@ -752,6 +752,62 @@ class TestPatchChromeUach(unittest.TestCase):
             ]
             self.assertEqual(leftovers, [])
 
+    def _decode_insns(self, code: bytes) -> list[Any]:
+        sec = patcher.Section(".text", 1, 6, TEXT_VA, 0, len(code), 0)
+        elf = patcher.Elf64(len(code), [sec], sec, sec, [sec])
+        insns: list[Any] = []
+        with tempfile.TemporaryFile() as f:
+            f.write(code)
+            f.flush()
+            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                va = TEXT_VA
+                while va < TEXT_VA + len(code):
+                    ins = patcher.decode_insn(mm, elf, va)
+                    insns.append(ins)
+                    va += ins.size
+        return insns
+
+    def test_decode_insn_67_uses_32bit_modrm_and_sib(self) -> None:
+        # 67 8b 04 24: mov eax, [esp] (4 bytes, SIB=0x24, disp=0).
+        ins_sib = self._decode_insns(b"\x67\x8b\x04\x24")[0]
+        self.assertEqual(ins_sib.size, 4)
+        self.assertEqual(ins_sib.sib, 0x24)
+        self.assertEqual(ins_sib.disp, 0)
+        self.assertTrue(ins_sib.has_67)
+
+        # 67 8b 06: mov eax, [esi] (3 bytes, disp=0; trailing bytes must not
+        # be consumed as a 16-bit disp16).
+        insns = self._decode_insns(b"\x67\x8b\x06\x90\x90")
+        self.assertEqual(len(insns), 3)
+        self.assertEqual(insns[0].size, 3)
+        self.assertIsNone(insns[0].sib)
+        self.assertEqual(insns[0].disp, 0)
+        self.assertTrue(insns[0].has_67)
+
+    def test_verify_reg_dead_after_patch1_cmp_80_operands(self) -> None:
+        # mov rax, [rbp-0x1b0] overwrites rax safely.
+        kill_rax = b"\x48\x8b\x85" + struct.pack("<i", -0x1B0)
+
+        rejected = [
+            ("sib_rsp_plus_rax", b"\x80\x3c\x04\x00"),
+            ("redundant_sib_rax", b"\x80\x3c\x20\x00"),
+            ("reg_ah_mod3", b"\x80\xfc\x00"),
+        ]
+        for label, cmp_bytes in rejected:
+            with self.subTest(rejected=label):
+                insns = self._decode_insns(cmp_bytes + kill_rax)
+                with self.assertRaises(patcher.PatchError):
+                    patcher._verify_reg_dead_after_patch1(insns, 0)
+
+        accepted = [
+            ("sib_rsp_disp", b"\x80\x7c\x24\x17\x00"),
+            ("r14_disp", b"\x41\x80\x7e\x17\x00"),
+        ]
+        for label, cmp_bytes in accepted:
+            with self.subTest(accepted=label):
+                insns = self._decode_insns(cmp_bytes + kill_rax)
+                patcher._verify_reg_dead_after_patch1(insns, 0)
+
     def test_cli_help(self) -> None:
         proc = subprocess.run(
             [sys.executable, "-B", str(PATCHER_PATH), "--help"],

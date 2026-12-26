@@ -383,7 +383,7 @@ def find_rip_lea_xrefs(buf: mmap.mmap, elf: Elf64, target_va: int) -> List[int]:
 
 
 def _read_modrm_len(
-    buf: mmap.mmap, pos: int, end: int, has_67: bool
+    buf: mmap.mmap, pos: int, end: int
 ) -> Tuple[int, Optional[int], int, int]:
     """Return (modrm_byte, sib_byte, extra_bytes_len, disp_signed)."""
     if pos >= end:
@@ -394,18 +394,6 @@ def _read_modrm_len(
     sib: Optional[int] = None
     extra = 1
     disp = 0
-    if has_67:
-        if (mod == 0 and rm == 6) or mod == 2:
-            if pos + extra + 2 > end:
-                raise PatchError(f"Truncated disp16 at offset 0x{pos:x}.")
-            (disp,) = struct.unpack_from("<h", buf, pos + extra)
-            extra += 2
-        elif mod == 1:
-            if pos + extra + 1 > end:
-                raise PatchError(f"Truncated disp8 at offset 0x{pos:x}.")
-            (disp,) = struct.unpack_from("<b", buf, pos + extra)
-            extra += 1
-        return modrm, sib, extra, disp
 
     if mod != 3 and rm == 4:
         if pos + extra + 1 > end:
@@ -590,7 +578,7 @@ def decode_insn(buf: mmap.mmap, elf: Elf64, va: int) -> Insn:
                     0xCD, 0xCE, 0xCF):
             pass
         elif _has_modrm_2b(op):
-            modrm, sib, mlen, disp = _read_modrm_len(buf, pos, end, has_67)
+            modrm, sib, mlen, disp = _read_modrm_len(buf, pos, end)
             pos += mlen
             if op in (0x70, 0x71, 0x72, 0x73, 0xA4, 0xAC, 0xBA, 0xC2, 0xC4,
                       0xC5, 0xC6):
@@ -632,7 +620,7 @@ def decode_insn(buf: mmap.mmap, elf: Elf64, va: int) -> Insn:
             pos += 2
             is_ret = True
         elif _has_modrm_1b(op):
-            modrm, sib, mlen, disp = _read_modrm_len(buf, pos, end, has_67)
+            modrm, sib, mlen, disp = _read_modrm_len(buf, pos, end)
             pos += mlen
             imsz = _imm_size_1b(op, modrm, rex_w, has_66)
             imm = _read_imm(buf, pos, end, imsz)
@@ -803,6 +791,12 @@ def _modrm_rm(ins: Insn) -> int:
     if ins.rex & 1:
         rm |= 8
     return rm
+
+
+def _mem_base_reg(ins: Insn) -> int:
+    if ins.sib is not None:
+        return (ins.sib & 7) | (8 if (ins.rex & 1) else 0)
+    return _modrm_rm(ins)
 
 
 def _has_no_extra_prefixes(ins: Insn) -> bool:
@@ -1150,7 +1144,8 @@ def _verify_reg_dead_after_patch1(
                 and _has_no_extra_prefixes(ins)
                 and ins.modrm is not None
                 and ((ins.modrm >> 3) & 7) == 7
-                and _modrm_rm(ins) != RAX
+                and _is_reg_disp_mem(ins)
+                and _mem_base_reg(ins) != RAX
             ):
                 i += 1
                 continue
