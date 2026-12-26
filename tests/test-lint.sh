@@ -725,11 +725,215 @@ EOF
     fi
 }
 
+test_run_shellcheck_parallel_concurrent_and_ordered() {
+    local sc_dir="${TMP_DIR}/sc-parallel"
+    local sync_dir="${TMP_DIR}/sc-parallel-sync"
+    local mock_bin="${TMP_DIR}/sc-parallel-bin"
+    local stdout_file="${TMP_DIR}/sc-parallel.out"
+    local stderr_file="${TMP_DIR}/sc-parallel.err"
+    mkdir --parents "${sc_dir}" "${sync_dir}" "${mock_bin}"
+
+    printf '#!/usr/bin/env bash\necho a\n' > "${sc_dir}/a.sh"
+    cat > "${sc_dir}/b.sh" <<'EOF'
+#!/usr/bin/env bash
+# Padding comments so b.sh is larger than a.sh and is scheduled first
+# by largest-first ordering while finishing before a.sh.
+# ------------------------------------------------------------------------
+# ------------------------------------------------------------------------
+echo b
+EOF
+
+    cat > "${mock_bin}/shellcheck" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" != "--severity=warning" || \$# -ne 2 ]]; then
+    echo "unexpected args: \$*" >&2
+    exit 2
+fi
+target="\${2}"
+case "\$(basename "\${target}")" in
+    a.sh)
+        : > "${sync_dir}/a.started"
+        for (( i = 0; i < 100; i++ )); do
+            if [[ -f "${sync_dir}/b.done" ]]; then
+                break
+            fi
+            sleep 0.05
+        done
+        if [[ -f "${sync_dir}/b.started" ]]; then
+            : > "${sync_dir}/a.saw_b"
+        fi
+        echo "a-out-1"
+        echo "a-out-2"
+        echo "a-err-1" >&2
+        ;;
+    b.sh)
+        : > "${sync_dir}/b.started"
+        for (( i = 0; i < 100; i++ )); do
+            if [[ -f "${sync_dir}/a.started" ]]; then
+                : > "${sync_dir}/b.saw_a"
+                break
+            fi
+            sleep 0.05
+        done
+        echo "b-out-1"
+        echo "b-out-2"
+        echo "b-err-1" >&2
+        : > "${sync_dir}/b.done"
+        ;;
+    *)
+        echo "unexpected target: \${target}" >&2
+        exit 2
+        ;;
+esac
+EOF
+    chmod +x "${mock_bin}/shellcheck"
+
+    local trap_before
+    trap_before="$(trap -p EXIT)"
+
+    PATH="${mock_bin}:${PATH}" LINT_JOBS=2 \
+        _run_shellcheck_parallel "${sc_dir}/a.sh" "${sc_dir}/b.sh" \
+        >"${stdout_file}" 2>"${stderr_file}"
+
+    local trap_after
+    trap_after="$(trap -p EXIT)"
+    assert_eq "${trap_before}" "${trap_after}" \
+        "_run_shellcheck_parallel preserves caller EXIT trap"
+
+    if [[ ! -f "${sync_dir}/a.saw_b" || ! -f "${sync_dir}/b.saw_a" ]]; then
+        fail "LINT_JOBS=2 did not run shellcheck workers concurrently"
+    fi
+
+    local expected_out
+    expected_out="$(printf 'a-out-1\na-out-2\nb-out-1\nb-out-2')"
+    assert_eq "${expected_out}" "$(cat "${stdout_file}")" \
+        "_run_shellcheck_parallel replays stdout in original script order"
+
+    local expected_err
+    expected_err="$(printf 'a-err-1\nb-err-1')"
+    assert_eq "${expected_err}" "$(cat "${stderr_file}")" \
+        "_run_shellcheck_parallel replays stderr in original script order"
+}
+
+test_run_shellcheck_parallel_serial() {
+    local sc_dir="${TMP_DIR}/sc-serial"
+    local sync_dir="${TMP_DIR}/sc-serial-sync"
+    local mock_bin="${TMP_DIR}/sc-serial-bin"
+    local stdout_file="${TMP_DIR}/sc-serial.out"
+    local stderr_file="${TMP_DIR}/sc-serial.err"
+    mkdir --parents "${sc_dir}" "${sync_dir}" "${mock_bin}"
+
+    printf '#!/usr/bin/env bash\necho a\n' > "${sc_dir}/a.sh"
+    printf '#!/usr/bin/env bash\necho b\n' > "${sc_dir}/b.sh"
+
+    cat > "${mock_bin}/shellcheck" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -f "${sync_dir}/active" ]]; then
+    : > "${sync_dir}/overlap"
+fi
+: > "${sync_dir}/active"
+sleep 0.1
+rm --force "${sync_dir}/active"
+printf '%s\n' "\$*" >> "${sync_dir}/calls"
+echo "serial-ok"
+EOF
+    chmod +x "${mock_bin}/shellcheck"
+
+    PATH="${mock_bin}:${PATH}" LINT_JOBS=1 \
+        _run_shellcheck_parallel "${sc_dir}/a.sh" "${sc_dir}/b.sh" \
+        >"${stdout_file}" 2>"${stderr_file}"
+
+    if [[ -f "${sync_dir}/overlap" ]]; then
+        fail "LINT_JOBS=1 ran shellcheck concurrently"
+    fi
+    assert_eq "--severity=warning ${sc_dir}/a.sh ${sc_dir}/b.sh" \
+        "$(cat "${sync_dir}/calls")" \
+        "LINT_JOBS=1 invokes shellcheck directly in serial mode"
+    assert_eq "serial-ok" "$(cat "${stdout_file}")" \
+        "LINT_JOBS=1 preserves shellcheck stdout"
+    assert_eq "" "$(cat "${stderr_file}")" \
+        "LINT_JOBS=1 writes nothing to stderr on success"
+}
+
+test_run_shellcheck_parallel_failure_and_invalid_jobs() {
+    local sc_dir="${TMP_DIR}/sc-fail"
+    local mock_bin="${TMP_DIR}/sc-fail-bin"
+    local stdout_file="${TMP_DIR}/sc-fail.out"
+    local stderr_file="${TMP_DIR}/sc-fail.err"
+    mkdir --parents "${sc_dir}" "${mock_bin}"
+
+    printf '#!/usr/bin/env bash\necho a\n' > "${sc_dir}/a.sh"
+    printf '#!/usr/bin/env bash\necho b\n' > "${sc_dir}/b.sh"
+    printf '#!/usr/bin/env bash\necho c\n' > "${sc_dir}/c.sh"
+
+    cat > "${mock_bin}/shellcheck" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+shift
+rc=0
+for target in "$@"; do
+    case "$(basename "${target}")" in
+        a.sh)
+            echo "a-passed"
+            ;;
+        b.sh)
+            echo "b-failed" >&2
+            rc=1
+            ;;
+        c.sh)
+            echo "c-passed"
+            ;;
+    esac
+done
+exit "${rc}"
+EOF
+    chmod +x "${mock_bin}/shellcheck"
+
+    local rc=0
+    PATH="${mock_bin}:${PATH}" LINT_JOBS=2 \
+        _run_shellcheck_parallel \
+            "${sc_dir}/a.sh" "${sc_dir}/b.sh" "${sc_dir}/c.sh" \
+        >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "_run_shellcheck_parallel propagates failure under LINT_JOBS=2"
+    assert_eq "$(printf 'a-passed\nc-passed')" "$(cat "${stdout_file}")" \
+        "_run_shellcheck_parallel replays passing stdout on failure"
+    assert_eq "b-failed" "$(cat "${stderr_file}")" \
+        "_run_shellcheck_parallel replays failing stderr"
+
+    rc=0
+    PATH="${mock_bin}:${PATH}" LINT_JOBS=1 \
+        _run_shellcheck_parallel \
+            "${sc_dir}/a.sh" "${sc_dir}/b.sh" "${sc_dir}/c.sh" \
+        >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "_run_shellcheck_parallel propagates failure under LINT_JOBS=1"
+
+    local bad_jobs
+    for bad_jobs in "0" "-1" "abc" ""; do
+        rc=0
+        PATH="${mock_bin}:${PATH}" LINT_JOBS="${bad_jobs}" \
+            _run_shellcheck_parallel "${sc_dir}/a.sh" "${sc_dir}/b.sh" \
+            >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+        assert_eq "1" "${rc}" \
+            "_run_shellcheck_parallel rejects LINT_JOBS=${bad_jobs}"
+        assert_eq "" "$(cat "${stdout_file}")" \
+            "invalid shellcheck LINT_JOBS=${bad_jobs} writes no stdout"
+        assert_contains "$(cat "${stderr_file}")" "ERROR: LINT_JOBS" \
+            "invalid shellcheck LINT_JOBS=${bad_jobs} prints stderr error"
+    done
+}
+
 test_find_yaml_python
 test_check_profile_env_valid_and_ifs
 test_check_profile_env_errors
 test_lint_cli_flags
 test_lint_missing_shellcheck
+test_run_shellcheck_parallel_concurrent_and_ordered
+test_run_shellcheck_parallel_serial
+test_run_shellcheck_parallel_failure_and_invalid_jobs
 test_run_offline_tests_parallel_and_sorted
 test_run_offline_tests_serial
 test_run_offline_tests_failure_and_errors

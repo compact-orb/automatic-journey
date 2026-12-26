@@ -196,6 +196,77 @@ check_script_source_guards() {
     fi
 }
 
+_run_shellcheck_parallel() {
+    local -a scripts=("$@")
+    local total="${#scripts[@]}"
+    if (( total == 0 )); then
+        return 0
+    fi
+
+    local jobs=""
+    jobs="$(_resolve_lint_jobs)" || return 1
+
+    if (( jobs == 1 || total == 1 )); then
+        shellcheck --severity=warning "${scripts[@]}"
+        return "${?}"
+    fi
+
+    if (( jobs > total )); then
+        jobs="${total}"
+    fi
+
+    local -a schedule_indices=()
+    local idx
+    local size
+    while IFS=' ' read -r _ idx; do
+        schedule_indices+=("${idx}")
+    done < <(
+        for idx in "${!scripts[@]}"; do
+            size="$(stat --format=%s "${scripts[${idx}]}")"
+            printf '%s %d\n' "${size}" "${idx}"
+        done | LC_ALL=C sort --key=1,1nr --key=2,2n
+    )
+
+    (
+        log_dir="$(mktemp --directory)"
+        trap 'rm --force --recursive "${log_dir}"' EXIT
+        active=0
+        for idx in "${schedule_indices[@]}"; do
+            (
+                rc=0
+                shellcheck --severity=warning "${scripts[${idx}]}" \
+                    >"${log_dir}/${idx}.out" \
+                    2>"${log_dir}/${idx}.err" || rc="${?}"
+                printf '%d\n' "${rc}" >"${log_dir}/${idx}.rc"
+            ) &
+            active=$(( active + 1 ))
+            if (( active >= jobs )); then
+                wait -n || true
+                active=$(( active - 1 ))
+            fi
+        done
+        wait || true
+
+        failed=0
+        for (( idx = 0; idx < total; idx++ )); do
+            if [[ -s "${log_dir}/${idx}.out" ]]; then
+                cat "${log_dir}/${idx}.out"
+            fi
+            if [[ -s "${log_dir}/${idx}.err" ]]; then
+                cat "${log_dir}/${idx}.err" >&2
+            fi
+            script_rc=1
+            if [[ -f "${log_dir}/${idx}.rc" ]]; then
+                script_rc="$(cat "${log_dir}/${idx}.rc")"
+            fi
+            if (( script_rc != 0 )); then
+                failed=1
+            fi
+        done
+        exit "${failed}"
+    )
+}
+
 check_shell_scripts() {
     local had_nullglob=0
     shopt -q nullglob && had_nullglob=1
@@ -229,7 +300,7 @@ check_shell_scripts() {
         echo "ERROR: shellcheck is required" >&2
         return 1
     fi
-    shellcheck --severity=warning "${scripts[@]}" || return 1
+    _run_shellcheck_parallel "${scripts[@]}" || return 1
     check_line_length "${scripts[@]}" || return 1
     check_script_source_guards || return 1
     echo "Checked ${#scripts[@]} shell scripts."
@@ -536,8 +607,8 @@ Options:
   --help, -h  Show this help message and exit
 
 Environment:
-  LINT_JOBS  Positive integer worker limit for offline test suites
-             (default: nproc or 1)
+  LINT_JOBS  Positive integer worker limit for shellcheck and offline test
+             suites (default: nproc or 1)
 
 Exit codes:
   0  All checks passed
