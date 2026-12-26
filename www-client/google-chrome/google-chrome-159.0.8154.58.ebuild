@@ -7,7 +7,9 @@ CHROMIUM_LANGS="af am ar bg bn ca cs da de el en-GB es es-419 et fa fi fil fr gu
 	hi hr hu id it ja kn ko lt lv ml mr ms nb nl pl pt-BR pt-PT ro ru sk sl sr
 	sv sw ta te th tr uk ur vi zh-CN zh-TW"
 
-inherit chromium-2 desktop pax-utils unpacker xdg
+PYTHON_COMPAT=( python3_{11..14} )
+
+inherit chromium-2 desktop pax-utils python-any-r1 unpacker xdg
 
 DESCRIPTION="The web browser from Google"
 HOMEPAGE="https://www.google.com/chrome/"
@@ -70,6 +72,8 @@ RDEPEND="
 	selinux? ( sec-policy/selinux-chromium )
 "
 
+BDEPEND="${PYTHON_DEPS}"
+
 QA_PREBUILT="*"
 QA_DESKTOP_FILE="usr/share/applications/google-chrome.*\\.desktop"
 CHROME_HOME="opt/google/chrome${PN#google-chrome}"
@@ -85,6 +89,7 @@ pkg_pretend() {
 
 pkg_setup() {
 	chromium_suid_sandbox_check_kernel_config
+	python-any-r1_pkg_setup
 }
 
 src_unpack() {
@@ -134,12 +139,18 @@ upstream_src_install() {
 src_install() {
 	upstream_src_install
 
+	einfo "Patching Chrome UA Client Hints..."
+	"${EPYTHON}" "${FILESDIR}/patch-chrome-uach.py" \
+		"${ED}/${CHROME_HOME}/chrome" || \
+		die "Failed to patch Chrome UA Client Hints"
+	pax-mark m "${ED}/${CHROME_HOME}/chrome"
+
 	einfo "Installing ChromeOS Atlas libwidevinecdm.so..."
 	insinto "/${CHROME_HOME}/WidevineCdm/_platform_specific/linux_x64"
 	newins "${DISTDIR}/libwidevinecdm-f6bc9e480f141416.so" libwidevinecdm.so
 
 	# Add ChromeOS User-Agent and GPU video acceleration flags
-	local chrome_ua="Mozilla/5.0 (X11; CrOS x86_64 10066.0.0)"
+	local chrome_ua="Mozilla/5.0 (X11; CrOS x86_64 14541.0.0)"
 	chrome_ua+=" AppleWebKit/537.36 (KHTML, like Gecko)"
 	chrome_ua+=" Chrome/${PV%%.*}.0.0.0 Safari/537.36"
 	local chrome_flags="--enable-features=AcceleratedVideoDecodeLinuxGL"

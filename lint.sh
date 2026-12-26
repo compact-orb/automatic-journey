@@ -311,10 +311,15 @@ check_python_scripts() {
     local had_nullglob=0
     shopt -q nullglob && had_nullglob=1
     shopt -s nullglob
-    local -a py_scripts=(.scripts/*.py tests/*.py)
+    local -a py_scripts=(
+        .scripts/*.py
+        tests/*.py
+        www-client/google-chrome/files/*.py
+    )
     (( had_nullglob )) || shopt -u nullglob
     if (( ${#py_scripts[@]} == 0 )); then
-        echo "ERROR: No Python scripts found in .scripts/ or tests/" >&2
+        echo "ERROR: No Python scripts found in .scripts/, tests/," \
+            "or www-client/google-chrome/files/" >&2
         return 1
     fi
 

@@ -150,6 +150,76 @@ widevine_dist_name_from_line() {
     printf '%s\n' "${dist_name}"
 }
 
+_transform_chrome_ebuild_headers() {
+    local ebuild_path="${1}"
+
+    LC_ALL=C awk '
+        function emit_inherit(line,    n, i, eclass, inserted, out) {
+            n = split(line, parts, /[[:space:]]+/)
+            if (n < 2) {
+                print line
+                return
+            }
+            for (i = 2; i <= n; i++) {
+                if (parts[i] == "python-any-r1") {
+                    print line
+                    return
+                }
+            }
+            out = parts[1]
+            inserted = 0
+            for (i = 2; i <= n; i++) {
+                eclass = parts[i]
+                if (!inserted && eclass > "python-any-r1") {
+                    out = out " python-any-r1"
+                    inserted = 1
+                }
+                out = out " " eclass
+            }
+            if (!inserted) {
+                out = out " python-any-r1"
+            }
+            print out
+        }
+        /^inherit / && !done_inherit {
+            print "PYTHON_COMPAT=( python3_{11..14} )"
+            print ""
+            emit_inherit($0)
+            done_inherit = 1
+            next
+        }
+        /^RDEPEND="$/ {
+            in_rdepend = 1
+        }
+        in_rdepend && /^"$/ {
+            print
+            if (!done_bdepend) {
+                print ""
+                print "BDEPEND=\"${PYTHON_DEPS}\""
+                done_bdepend = 1
+            }
+            in_rdepend = 0
+            next
+        }
+        /^pkg_setup\(\) \{$/ {
+            in_pkg_setup = 1
+        }
+        in_pkg_setup && /^\}$/ {
+            print "\tpython-any-r1_pkg_setup"
+            print
+            in_pkg_setup = 0
+            done_pkg_setup = 1
+            next
+        }
+        { print }
+        END {
+            if (!done_inherit || !done_bdepend || !done_pkg_setup) {
+                exit 2
+            }
+        }
+    ' "${ebuild_path}"
+}
+
 _render_chrome_ebuild() {
     local ebuild_path="${1}"
     local staged_ebuild="${2}"
@@ -159,6 +229,13 @@ _render_chrome_ebuild() {
 
     if [[ ! "${widevine_dist}" =~ ^libwidevinecdm-[0-9a-f]{16}\.so$ ]]; then
         echo "Error: Invalid Widevine distfile name: ${widevine_dist}" >&2
+        return 1
+    fi
+
+    if grep --extended-regexp --quiet '^(PYTHON_COMPAT|BDEPEND)=' \
+        "${ebuild_path}"; then
+        echo "Error: Unexpected PYTHON_COMPAT or BDEPEND in ${ebuild_path}." \
+            >&2
         return 1
     fi
 
@@ -180,14 +257,20 @@ _render_chrome_ebuild() {
     pretend_expr+='overzealously\n'
     pretend_expr+='\tuse amd64 || die "${PN} only works on amd64."\n}'
 
-    sed \
+    if ! _transform_chrome_ebuild_headers "${ebuild_path}" \
+        > "${staged_ebuild}"; then
+        echo "Error: Failed to transform headers in ${ebuild_path}." >&2
+        return 1
+    fi
+
+    sed --in-place \
         --expression='s/^KEYWORDS=".*"/KEYWORDS="-* amd64"/' \
         --expression='s/^src_install()/upstream_src_install()/' \
         --expression='s/^\(\t*\)unpacker$/\1unpacker "${MY_P}_amd64.deb"/' \
         --expression="${src_uri_expr}" \
         --expression="${nofetch_expr}" \
         --expression="${pretend_expr}" \
-        "${ebuild_path}" > "${staged_ebuild}" || return 1
+        "${staged_ebuild}" || return 1
 
     _append_chrome_src_install "${staged_ebuild}" "${widevine_dist}"
 }
@@ -205,12 +288,18 @@ _append_chrome_src_install() {
 src_install() {
     upstream_src_install
 
+    einfo "Patching Chrome UA Client Hints..."
+    "${EPYTHON}" "${FILESDIR}/patch-chrome-uach.py" \
+        "${ED}/${CHROME_HOME}/chrome" || \
+        die "Failed to patch Chrome UA Client Hints"
+    pax-mark m "${ED}/${CHROME_HOME}/chrome"
+
     einfo "Installing ChromeOS Atlas libwidevinecdm.so..."
     insinto "/${CHROME_HOME}/WidevineCdm/_platform_specific/linux_x64"
     newins "${DISTDIR}/__WIDEVINE_DIST__" libwidevinecdm.so
 
     # Add ChromeOS User-Agent and GPU video acceleration flags
-    local chrome_ua="Mozilla/5.0 (X11; CrOS x86_64 10066.0.0)"
+    local chrome_ua="Mozilla/5.0 (X11; CrOS x86_64 14541.0.0)"
     chrome_ua+=" AppleWebKit/537.36 (KHTML, like Gecko)"
     chrome_ua+=" Chrome/${PV%%.*}.0.0.0 Safari/537.36"
     local chrome_flags="--enable-features=AcceleratedVideoDecodeLinuxGL"
@@ -253,7 +342,36 @@ _verify_staged_chrome_ebuild() {
     local ebuild_name="${2}"
     local widevine_url="${3}"
     local widevine_dist="${4}"
-    local src_uri_block nofetch_block pretend_block
+    local src_uri_block nofetch_block pretend_block pkg_setup_block
+
+    if ! grep --fixed-strings --line-regexp --quiet \
+        'PYTHON_COMPAT=( python3_{11..14} )' "${staged_ebuild}"; then
+        echo "Error: Missing PYTHON_COMPAT in ${ebuild_name}." >&2
+        return 1
+    fi
+
+    if ! grep --extended-regexp --quiet \
+        '^inherit (.*[[:space:]])?python-any-r1([[:space:]]|$)' \
+        "${staged_ebuild}"; then
+        echo "Error: Missing python-any-r1 inherit in ${ebuild_name}." >&2
+        return 1
+    fi
+
+    if ! grep --fixed-strings --line-regexp --quiet \
+        'BDEPEND="${PYTHON_DEPS}"' "${staged_ebuild}"; then
+        echo "Error: Missing Python BDEPEND in ${ebuild_name}." >&2
+        return 1
+    fi
+
+    pkg_setup_block="$(awk '/^pkg_setup\(\) \{$/,/^}$/' "${staged_ebuild}")"
+    if ! grep --fixed-strings --quiet -- \
+        'chromium_suid_sandbox_check_kernel_config' \
+        <<< "${pkg_setup_block}" ||
+        ! grep --fixed-strings --quiet -- \
+            'python-any-r1_pkg_setup' <<< "${pkg_setup_block}"; then
+        echo "Error: Invalid pkg_setup in ${ebuild_name}." >&2
+        return 1
+    fi
 
     if ! grep --fixed-strings --line-regexp --quiet \
         'KEYWORDS="-* amd64"' "${staged_ebuild}"; then
@@ -264,6 +382,34 @@ _verify_staged_chrome_ebuild() {
     if ! grep --fixed-strings --quiet \
         'upstream_src_install()' "${staged_ebuild}"; then
         echo "Error: Failed to rename src_install() in ${ebuild_name}." >&2
+        return 1
+    fi
+
+    if ! grep --fixed-strings --quiet -- \
+        '"${EPYTHON}" "${FILESDIR}/patch-chrome-uach.py"' \
+        "${staged_ebuild}"; then
+        echo "Error: Missing patch-chrome-uach.py call in ${ebuild_name}." >&2
+        return 1
+    fi
+
+    if ! grep --fixed-strings --quiet -- \
+        'die "Failed to patch Chrome UA Client Hints"' \
+        "${staged_ebuild}"; then
+        echo "Error: Missing patcher die guard in ${ebuild_name}." >&2
+        return 1
+    fi
+
+    if ! grep --fixed-strings --quiet -- \
+        'pax-mark m "${ED}/${CHROME_HOME}/chrome"' \
+        "${staged_ebuild}"; then
+        echo "Error: Missing pax-mark call in ${ebuild_name}." >&2
+        return 1
+    fi
+
+    if ! grep --fixed-strings --quiet -- 'CrOS x86_64 14541.0.0' \
+        "${staged_ebuild}" ||
+        grep --fixed-strings --quiet -- '10066.0.0' "${staged_ebuild}"; then
+        echo "Error: Invalid ChromeOS UA version in ${ebuild_name}." >&2
         return 1
     fi
 

@@ -166,7 +166,8 @@ The overlay maintains 16 packages across 10 categories:
   - `www-apps/vaultwarden-web`: Prebuilt web vault frontend for Vaultwarden.
 - **`www-client`**:
   - `www-client/google-chrome`: Google Chrome browser ebuilds synced from
-    `gentoo-mirror/gentoo` with Widevine support.
+    `gentoo-mirror/gentoo` with Widevine support and the ChromeOS UA Client
+    Hints binary patcher (`files/patch-chrome-uach.py`).
 
 ## Validation and Testing
 
@@ -188,7 +189,7 @@ pushes to `main`, installing missing tools via
   write to `TMPDIR`, or mutate shell flags (`$-`), `pipefail`, `nullglob`,
   `EXIT` traps, `SCRIPT_DIR`, `REPO_ROOT`, or `PWD`.
 - Python syntax (`py_compile`), 80-column limits, `flake8`, and `mypy` across
-  `.scripts/*.py` and `tests/*.py`.
+  `.scripts/*.py`, `tests/*.py`, and `www-client/google-chrome/files/*.py`.
 - Profile `package.env` atom syntax and target resolution under
   `profiles/features/optimize/` via `lib-package-env.sh` (`check_profile_env`).
 - Workflow YAML hardening via `.scripts/check-workflow-yaml.py`.
@@ -263,6 +264,8 @@ pushes to `main`, installing missing tools via
   - `tests/test_check_workflow_yaml.py`: unit tests for
     `.scripts/check-workflow-yaml.py`.
   - `tests/test_git_crates.py`: unit tests for `.scripts/git_crates.py`.
+  - `tests/test_patch_chrome_uach.py`: unit tests for
+    `www-client/google-chrome/files/patch-chrome-uach.py`.
   - `tests/test_release_asset_digest.py`: unit tests for
     `.scripts/release_asset_digest.py`.
 

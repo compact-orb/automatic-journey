@@ -35,9 +35,14 @@ EOF
 # Copyright 2026 Gentoo Authors
 EAPI=8
 
-KEYWORDS="-* ~amd64"
+inherit chromium-2 desktop pax-utils unpacker xdg
+
+KEYWORDS="-* amd64"
 SRC_URI="
 	https://dl.google.com/linux/chrome/deb/pool/main/g/${MY_PN}/${MY_P}_amd64.deb
+"
+RDEPEND="
+	sys-libs/glibc
 "
 
 pkg_nofetch() {
@@ -47,6 +52,10 @@ pkg_nofetch() {
 pkg_pretend() {
 	# Protect against people using autounmask overzealously
 	use amd64 || use arm64 || die "${PN} only works on (amd64, arm64)."
+}
+
+pkg_setup() {
+	chromium_suid_sandbox_check_kernel_config
 }
 
 src_install() {
@@ -111,6 +120,29 @@ test_chrome_offline_render_and_rewrites() {
 
     local ebuild_text
     ebuild_text="$(cat "${rendered}")"
+    assert_contains "${ebuild_text}" \
+        'PYTHON_COMPAT=( python3_{11..14} )' \
+        "rendered ebuild declares PYTHON_COMPAT"
+    assert_contains "${ebuild_text}" \
+        'inherit chromium-2 desktop pax-utils python-any-r1 unpacker xdg' \
+        "rendered ebuild inherits python-any-r1 in sorted order"
+    assert_contains "${ebuild_text}" 'BDEPEND="${PYTHON_DEPS}"' \
+        "rendered ebuild declares Python BDEPEND"
+    assert_contains "${ebuild_text}" \
+        'chromium_suid_sandbox_check_kernel_config' \
+        "rendered ebuild preserves chromium_suid_sandbox_check_kernel_config"
+    assert_contains "${ebuild_text}" 'python-any-r1_pkg_setup' \
+        "rendered ebuild invokes python-any-r1_pkg_setup"
+    assert_contains "${ebuild_text}" \
+        '"${EPYTHON}" "${FILESDIR}/patch-chrome-uach.py"' \
+        "rendered ebuild invokes patch-chrome-uach.py with EPYTHON"
+    assert_contains "${ebuild_text}" \
+        'pax-mark m "${ED}/${CHROME_HOME}/chrome"' \
+        "rendered ebuild re-applies pax-mark after patching chrome"
+    assert_contains "${ebuild_text}" 'CrOS x86_64 14541.0.0' \
+        "rendered ebuild updates ChromeOS UA version to 14541.0.0"
+    assert_not_contains "${ebuild_text}" '10066.0.0' \
+        "rendered ebuild drops old ChromeOS UA version 10066.0.0"
     assert_not_contains "${ebuild_text}" "CHROME_OS_UA" \
         "rendered ebuild removes undefined CHROME_OS_UA"
     assert_contains "${ebuild_text}" 'CHROME_USER_AGENT="${chrome_ua}"' \
@@ -288,12 +320,14 @@ test_chrome_prunes_obsolete_ebuilds() {
     local overlay_dir="${work}/overlay"
     local obsolete="${overlay_dir}/google-chrome-129.0.0.1.ebuild"
     local current="${overlay_dir}/google-chrome-132.0.0.1.ebuild"
+    local patcher="${overlay_dir}/files/patch-chrome-uach.py"
     local output
 
     install_mock_curl "${bin_dir}"
     write_upstream_chrome_fixture "${upstream_dir}" "132.0.0.1"
-    mkdir --parents "${overlay_dir}"
+    mkdir --parents "${overlay_dir}/files"
     printf 'EAPI=8\n' > "${obsolete}"
+    printf '#!/usr/bin/env python3\n# keep\n' > "${patcher}"
 
     output="$(
         CURL_STATIC_BODY="mock-widevine-binary" \
@@ -313,6 +347,12 @@ test_chrome_prunes_obsolete_ebuilds() {
     if [[ ! -f "${current}" ]]; then
         fail "update-chrome.sh did not install current ebuild"
     fi
+    if [[ ! -f "${patcher}" ]]; then
+        fail "update-chrome.sh did not preserve files/patch-chrome-uach.py"
+    fi
+    assert_eq "$(printf '#!/usr/bin/env python3\n# keep')" \
+        "$(cat "${patcher}")" \
+        "update-chrome.sh leaves files/patch-chrome-uach.py untouched"
 }
 
 test_chrome_deb_filename_and_version() {
@@ -468,6 +508,15 @@ test_chrome_stage_metadata_and_ebuild_units() {
         "${wv_url}" "${wv_dist}" 2>/dev/null; then
         fail "stage_ebuild should return non-zero on unrewritable ebuild"
     fi
+
+    local conflict_ebuild="${work}/google-chrome-130.0.0.2.ebuild"
+    cp "${upstream_dir}/google-chrome-130.0.6723.58.ebuild" \
+        "${conflict_ebuild}"
+    printf 'BDEPEND="virtual/pkgconfig"\n' >> "${conflict_ebuild}"
+    if stage_ebuild "${conflict_ebuild}" "${tmp_dir}/conflict.ebuild" \
+        "${wv_url}" "${wv_dist}" 2>/dev/null; then
+        fail "stage_ebuild should fail when upstream already defines BDEPEND"
+    fi
 }
 
 run_staged_chrome_src_install() {
@@ -475,6 +524,8 @@ run_staged_chrome_src_install() {
     local distdir="${2}"
     local ed_dir="${3}"
     local chrome_home="${4}"
+    local filesdir="${5}"
+    local epython_bin="${6}"
 
     (
         set +euo pipefail
@@ -482,11 +533,17 @@ run_staged_chrome_src_install() {
         export DISTDIR="${distdir}"
         export ED="${ed_dir}"
         export CHROME_HOME="${chrome_home}"
+        export FILESDIR="${filesdir}"
+        export EPYTHON="${epython_bin}"
+        inherit() { :; }
         einfo() { :; }
         dodir() { mkdir --parents "${ED}/${1}"; }
         insinto() { _INSDIR="${ED}/${1#/}"; mkdir --parents "${_INSDIR}"; }
         newins() {
             install -m 0644 "${1}" "${_INSDIR}/${2}" || die "newins failed"
+        }
+        pax-mark() {
+            printf 'pax-mark %s\n' "$*" >> "${ED}/.hook.log"
         }
         die() { printf '%s\n' "${*}" >&2; exit 1; }
         # shellcheck source=/dev/null
@@ -517,28 +574,51 @@ stage_chrome_src_install_fixture() {
         "${wv_dist}"
 }
 
+active_epython() {
+    python3 -c 'import sys; print("python%d.%d" % sys.version_info[:2])'
+}
+
 test_chrome_src_install_valid_launcher() {
     local work="${TMP_DIR}/src-install-valid"
     local staged="${work}/google-chrome-130.0.6723.58.ebuild"
     local distdir="${work}/distdir"
+    local filesdir="${work}/files"
     local chrome_home="opt/google/chrome"
     local cdm_rel="${chrome_home}/WidevineCdm/_platform_specific/linux_x64"
     local ed_dir="${work}/ed-valid"
     local launcher="${ed_dir}/${chrome_home}/google-chrome"
+    local epython_bin
+    epython_bin="$(active_epython)"
 
     stage_chrome_src_install_fixture "${work}"
-    mkdir --parents "${ed_dir}/${cdm_rel}"
+    mkdir --parents "${ed_dir}/${cdm_rel}" "${filesdir}"
+    : > "${ed_dir}/${chrome_home}/chrome"
+    cat << EOF > "${filesdir}/patch-chrome-uach.py"
+import sys
+with open("${ed_dir}/.hook.log", "a", encoding="utf-8") as log:
+    log.write(f"patch {sys.argv[1]}\\n")
+EOF
     cat << 'EOF' > "${launcher}"
 #!/bin/bash
 exec -a "$0" "$HERE/chrome" "$@"
 EOF
 
     run_staged_chrome_src_install \
-        "${staged}" "${distdir}" "${ed_dir}" "${chrome_home}"
+        "${staged}" "${distdir}" "${ed_dir}" "${chrome_home}" \
+        "${filesdir}" "${epython_bin}"
 
+    local expected_hooks
+    expected_hooks="$(printf 'patch %s\npax-mark m %s' \
+        "${ed_dir}/${chrome_home}/chrome" \
+        "${ed_dir}/${chrome_home}/chrome")"
+    assert_eq "${expected_hooks}" "$(cat "${ed_dir}/.hook.log")" \
+        "src_install runs patch-chrome-uach.py then pax-mark"
     assert_eq "mock-widevine-so" \
         "$(cat "${ed_dir}/${cdm_rel}/libwidevinecdm.so")" \
         "src_install installs libwidevinecdm.so"
+    assert_contains "$(cat "${ed_dir}/etc/default/google-chrome")" \
+        'CrOS x86_64 14541.0.0' \
+        "src_install writes ChromeOS 14541.0.0 user agent"
     assert_contains "$(cat "${ed_dir}/etc/default/google-chrome")" \
         'Chrome/130.0.0.0' \
         "src_install writes ChromeOS user agent to /etc/default/google-chrome"
@@ -557,11 +637,38 @@ test_chrome_src_install_failure_guards() {
     local work="${TMP_DIR}/src-install-fail"
     local staged="${work}/google-chrome-130.0.6723.58.ebuild"
     local distdir="${work}/distdir"
+    local filesdir="${work}/files"
     local chrome_home="opt/google/chrome"
     local cdm_rel="${chrome_home}/WidevineCdm/_platform_specific/linux_x64"
-    local ed_dir launcher err_out rc
+    local ed_dir launcher err_out rc epython_bin
+    epython_bin="$(active_epython)"
 
     stage_chrome_src_install_fixture "${work}"
+    mkdir --parents "${filesdir}"
+
+    ed_dir="${work}/ed-patch-fail"
+    launcher="${ed_dir}/${chrome_home}/google-chrome"
+    mkdir --parents "${ed_dir}/${cdm_rel}"
+    cat << 'EOF' > "${launcher}"
+#!/bin/bash
+exec -a "$0" "$HERE/chrome" "$@"
+EOF
+    printf 'import sys; sys.exit(1)\n' > "${filesdir}/patch-chrome-uach.py"
+
+    rc=0
+    err_out="$(
+        run_staged_chrome_src_install \
+            "${staged}" "${distdir}" "${ed_dir}" "${chrome_home}" \
+            "${filesdir}" "${epython_bin}" 2>&1
+    )" || rc="${?}"
+    if (( rc == 0 )); then
+        fail "src_install should fail when patch-chrome-uach.py fails"
+    fi
+    assert_contains "${err_out}" \
+        "Failed to patch Chrome UA Client Hints" \
+        "src_install reports UA Client Hints patch failure"
+
+    printf 'import sys; sys.exit(0)\n' > "${filesdir}/patch-chrome-uach.py"
 
     ed_dir="${work}/ed-unmatched"
     launcher="${ed_dir}/${chrome_home}/google-chrome"
@@ -574,7 +681,8 @@ EOF
     rc=0
     err_out="$(
         run_staged_chrome_src_install \
-            "${staged}" "${distdir}" "${ed_dir}" "${chrome_home}" 2>&1
+            "${staged}" "${distdir}" "${ed_dir}" "${chrome_home}" \
+            "${filesdir}" "${epython_bin}" 2>&1
     )" || rc="${?}"
     if (( rc == 0 )); then
         fail "src_install should fail when launcher lacks exec -a line"
@@ -595,7 +703,8 @@ EOF
     rc=0
     err_out="$(
         run_staged_chrome_src_install \
-            "${staged}" "${distdir}" "${ed_dir}" "${chrome_home}" 2>&1
+            "${staged}" "${distdir}" "${ed_dir}" "${chrome_home}" \
+            "${filesdir}" "${epython_bin}" 2>&1
     )" || rc="${?}"
     chmod 0755 "${ed_dir}/etc/default"
     if (( rc == 0 )); then

@@ -549,7 +549,7 @@ test_check_functions_return_without_exiting() {
     assert_eq "1" "${rc}" \
         "check_python_scripts returns 1 in empty directory"
     assert_contains "$(cat "${stderr_file}")" \
-        "ERROR: No Python scripts found in .scripts/ or tests/" \
+        "ERROR: No Python scripts found in .scripts/, tests/," \
         "check_python_scripts reports missing Python scripts"
 
     rc=0
@@ -649,6 +649,31 @@ EOF
         -d "${py_repo}/.scripts/__pycache__" ]]; then
         fail "check_python_scripts left cache directories after failure"
     fi
+
+    cat > "${py_repo}/.scripts/ok.py" << 'EOF'
+def add(a: int, b: int) -> int:
+    return a + b
+EOF
+    local chrome_files_dir="${py_repo}/www-client/google-chrome/files"
+    mkdir --parents "${chrome_files_dir}"
+    printf 'import os\n' > "${chrome_files_dir}/patch.py"
+    rc=0
+    check_python_scripts >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_python_scripts checks www-client/google-chrome/files/*.py"
+    assert_contains "$(cat "${stdout_file}" "${stderr_file}")" "F401" \
+        "google-chrome files/*.py flake8 violation reports F401"
+
+    cat > "${chrome_files_dir}/patch.py" << 'EOF'
+def helper() -> int:
+    return 1
+EOF
+    rc=0
+    check_python_scripts >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "check_python_scripts passes with clean google-chrome files/*.py"
+    assert_contains "$(cat "${stdout_file}")" "Checked 2 Python scripts." \
+        "check_python_scripts counts google-chrome files/*.py"
 
     cd "${saved_pwd}"
 }
