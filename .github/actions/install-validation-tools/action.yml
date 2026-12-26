@@ -1,5 +1,5 @@
 name: Install Validation Tools
-description: Install python3-yaml and shellcheck for repository linting
+description: Install flake8, mypy, python3-yaml, and shellcheck for linting
 
 runs:
   using: composite

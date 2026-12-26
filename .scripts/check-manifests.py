@@ -7,8 +7,8 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
-import cargo_crates
-import git_crates
+import cargo_crates  # noqa: E402
+import git_crates  # noqa: E402
 
 LINE_RE = re.compile(
     r"^(AUX|DIST|EBUILD|MISC)\s+(\S+)\s+\d+"

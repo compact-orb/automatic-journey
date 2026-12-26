@@ -253,6 +253,23 @@ check_python_scripts() {
             python3 -m py_compile "${py_scripts[@]}"
     ) || return 1
     check_line_length "${py_scripts[@]}" || return 1
+    if ! command -v flake8 >/dev/null 2>&1; then
+        echo "ERROR: flake8 is required" >&2
+        return 1
+    fi
+    if ! command -v mypy >/dev/null 2>&1; then
+        echo "ERROR: mypy is required" >&2
+        return 1
+    fi
+    PYTHONDONTWRITEBYTECODE=1 \
+        flake8 --max-line-length=80 "${py_scripts[@]}" || return 1
+    PYTHONDONTWRITEBYTECODE=1 \
+        mypy \
+            --ignore-missing-imports \
+            --explicit-package-bases \
+            --disable-error-code=import-untyped \
+            --cache-dir=/dev/null \
+            "${py_scripts[@]}" || return 1
     echo "Checked ${#py_scripts[@]} Python scripts."
 }
 
@@ -379,7 +396,10 @@ _schedule_offline_tests() {
     local had_nullglob=0
     shopt -q nullglob && had_nullglob=1
     shopt -s nullglob
-    local -a discovered=("${tests_dir}"/test-*.sh)
+    local -a discovered=(
+        "${tests_dir}"/test-*.sh
+        "${tests_dir}"/test_*.py
+    )
     (( had_nullglob )) || shopt -u nullglob
 
     if (( ${#discovered[@]} == 0 )); then
@@ -413,16 +433,35 @@ _execute_offline_tests() {
     local -n _exec_scripts="${3}"
     shift 3
 
+    local py_bin=""
+    local script
+    for script in "${_exec_scripts[@]}"; do
+        if [[ "${script}" == *.py ]]; then
+            py_bin="$(find_yaml_python)" || return 1
+            break
+        fi
+    done
+
     local active=0
     local i
-    local script
     for i in "$@"; do
         script="${_exec_scripts[${i}]}"
         (
             rc=0
-            "${script}" \
-                >"${log_dir}/${i}.out" \
-                2>"${log_dir}/${i}.err" || rc="${?}"
+            if [[ "${script}" == *.py ]]; then
+                (
+                    cd "$(dirname "${script}")" &&
+                        PYTHONDONTWRITEBYTECODE=1 \
+                            "${py_bin}" -B -m unittest \
+                            "$(basename "${script}")"
+                ) \
+                    >"${log_dir}/${i}.out" \
+                    2>"${log_dir}/${i}.err" || rc="${?}"
+            else
+                "${script}" \
+                    >"${log_dir}/${i}.out" \
+                    2>"${log_dir}/${i}.err" || rc="${?}"
+            fi
             printf '%d\n' "${rc}" >"${log_dir}/${i}.rc"
         ) &
         active=$(( active + 1 ))
@@ -481,7 +520,8 @@ run_offline_tests() {
         log_dir="$(mktemp --directory)"
         trap 'rm --force --recursive "${log_dir}"' EXIT
         _execute_offline_tests \
-            "${log_dir}" "${jobs}" test_scripts "${schedule_indices[@]}"
+            "${log_dir}" "${jobs}" test_scripts "${schedule_indices[@]}" \
+            || exit 1
         _replay_offline_test_logs "${log_dir}" "${total}"
     )
 }

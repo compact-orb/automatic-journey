@@ -729,11 +729,6 @@ EOF
     fi
 }
 
-test_git_crates_unit_tests() {
-    PYTHONDONTWRITEBYTECODE=1 \
-        python3 -m unittest "${TESTS_DIR}/test_git_crates.py"
-}
-
 test_update_rust_min_ver_direct() {
     local work="${TMP_DIR}/vw-direct-rust-ver"
     local src_stage="${work}/src-stage/vaultwarden-2.0.0"
@@ -888,7 +883,6 @@ EOF
     fi
 }
 
-test_git_crates_unit_tests
 test_update_rust_min_ver_direct
 test_collect_git_crate_manifest_entries_direct
 test_vaultwarden_happy_path_and_intersection

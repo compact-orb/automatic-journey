@@ -405,29 +405,49 @@ test_install_validation_tools() {
     local work="${TMP_DIR}/install-tools"
     local bin_present="${work}/bin-present"
     local bin_missing="${work}/bin-missing"
+    local bin_no_flake8="${work}/bin-no-flake8"
+    local bin_no_mypy="${work}/bin-no-mypy"
     local sudo_log="${work}/sudo.log"
-    mkdir --parents "${bin_present}" "${bin_missing}"
+    mkdir --parents "${bin_present}" "${bin_missing}" \
+        "${bin_no_flake8}" "${bin_no_mypy}"
 
-    cat > "${bin_present}/shellcheck" << 'EOF'
+    local tool
+    for tool in flake8 mypy shellcheck python3; do
+        cat > "${bin_present}/${tool}" << 'EOF'
 #!/bin/bash
 exit 0
 EOF
-    cat > "${bin_present}/python3" << 'EOF'
-#!/bin/bash
-exit 0
-EOF
+        chmod +x "${bin_present}/${tool}"
+    done
     cat > "${bin_present}/sudo" << 'EOF'
 #!/bin/bash
 printf '%s\n' "$*" >> "${SUDO_LOG}"
 EOF
-    chmod +x "${bin_present}/shellcheck" "${bin_present}/python3" \
-        "${bin_present}/sudo"
+    chmod +x "${bin_present}/sudo"
 
     SUDO_LOG="${sudo_log}" PATH="${bin_present}" \
         run_under_ci_bash "${INSTALL_SCRIPT}"
     if [[ -f "${sudo_log}" ]]; then
         fail "install-validation-tools.sh ran sudo when tools were present"
     fi
+
+    cp "${bin_present}"/* "${bin_no_flake8}/"
+    rm --force "${bin_no_flake8}/flake8"
+    SUDO_LOG="${sudo_log}" PATH="${bin_no_flake8}" \
+        run_under_ci_bash "${INSTALL_SCRIPT}"
+    if [[ ! -f "${sudo_log}" ]]; then
+        fail "install-validation-tools.sh skipped sudo when flake8 was missing"
+    fi
+    rm --force "${sudo_log}"
+
+    cp "${bin_present}"/* "${bin_no_mypy}/"
+    rm --force "${bin_no_mypy}/mypy"
+    SUDO_LOG="${sudo_log}" PATH="${bin_no_mypy}" \
+        run_under_ci_bash "${INSTALL_SCRIPT}"
+    if [[ ! -f "${sudo_log}" ]]; then
+        fail "install-validation-tools.sh skipped sudo when mypy was missing"
+    fi
+    rm --force "${sudo_log}"
 
     cat > "${bin_missing}/python3" << 'EOF'
 #!/bin/bash
@@ -448,6 +468,8 @@ EOF
         )"
         assert_contains "${help_out}" "Usage: install-validation-tools.sh" \
             "install-validation-tools.sh ${flag} prints usage"
+        assert_contains "${help_out}" "flake8, mypy, python3-yaml, and" \
+            "install-validation-tools.sh ${flag} lists installed tools"
         assert_contains "${help_out}" "Options:" \
             "install-validation-tools.sh ${flag} prints Options section"
         if [[ -f "${sudo_log}" ]]; then
@@ -496,8 +518,8 @@ EOF
     assert_contains "${log_text}" \
         "DEBIAN_FRONTEND=noninteractive apt-get install" \
         "install-validation-tools.sh runs noninteractive apt-get install"
-    assert_contains "${log_text}" "python3-yaml shellcheck" \
-        "install-validation-tools.sh installs python3-yaml and shellcheck"
+    assert_contains "${log_text}" "flake8 mypy python3-yaml shellcheck" \
+        "install-validation-tools.sh installs all four validation packages"
 }
 
 test_workflow_scripts_source_guard() {

@@ -170,10 +170,11 @@ The overlay maintains 16 packages across 10 categories:
 
 ## Validation and Testing
 
-Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
-`python3-yaml` (`PyYAML`), `jq`, `gpg`, and `gpgconf` (GnuPG).
-`.github/workflows/ci.yml` runs the same script on pull requests and pushes to
-`main`, installing missing tools via `.github/actions/install-validation-tools`.
+Run `./lint.sh` locally before opening a pull request. It requires `flake8`,
+`mypy`, `shellcheck`, `python3-yaml` (`PyYAML`), `jq`, `gpg`, and `gpgconf`
+(GnuPG). `.github/workflows/ci.yml` runs the same script on pull requests and
+pushes to `main`, installing missing tools via
+`.github/actions/install-validation-tools`.
 
 `./lint.sh` performs these offline checks:
 
@@ -184,16 +185,16 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
   `.scripts/*.sh` files verifying that sourcing them in an isolated subshell
   does not exit early, write to `TMPDIR`, or mutate shell flags (`$-`),
   `pipefail`, `nullglob`, `EXIT` traps, `SCRIPT_DIR`, `REPO_ROOT`, or `PWD`.
-- Python syntax (`py_compile`) and 80-column limits across `.scripts/*.py` and
-  `tests/*.py`.
+- Python syntax (`py_compile`), 80-column limits, `flake8`, and `mypy` across
+  `.scripts/*.py` and `tests/*.py`.
 - Profile `package.env` atom syntax and target resolution under
   `profiles/features/optimize/` via `lib-package-env.sh` (`check_profile_env`).
 - Workflow YAML hardening via `.scripts/check-workflow-yaml.py`.
 - Ebuild syntax (`bash -n`) across all `*.ebuild` files.
 - Manifest integrity via `.scripts/check-manifests.py`.
-- Offline unit test suites (`tests/test-*.sh`), auto-discovered and run in
-  parallel across up to `LINT_JOBS` workers (defaulting to `nproc`) with
-  deterministic `LC_ALL=C` sorted output:
+- Offline unit test suites (`tests/test-*.sh` and `tests/test_*.py`),
+  auto-discovered and run in parallel across up to `LINT_JOBS` workers
+  (defaulting to `nproc`) with deterministic `LC_ALL=C` sorted output:
   - `tests/test-amneziawg-modules-ebuild.sh`: `net-vpn/amneziawg-modules`
     ebuild hook tests.
   - `tests/test-apparmor-d-ebuild.sh`: `sec-policy/apparmor-d` ebuild hook
@@ -220,11 +221,9 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
   - `tests/test-glowing-computing-machine-ebuild.sh`:
     `net-vpn/glowing-computing-machine` ebuild hook tests.
   - `tests/test-lib-net.sh`: `.scripts/lib-net.sh` retry and timeout helpers.
-  - `tests/test-lint-validators.sh`: workflow YAML and Manifest validators plus
-    `tests/test_check_workflow_yaml.py` (unit tests for
-    `.scripts/check-workflow-yaml.py`).
-  - `tests/test-lint.sh`: `lint.sh` CLI flags, `find_yaml_python`, and source
-    guard checks.
+  - `tests/test-lint-validators.sh`: workflow YAML and Manifest validators.
+  - `tests/test-lint.sh`: `lint.sh` CLI flags, `find_yaml_python`, Python
+    static analysis, offline test scheduling, and source guard checks.
   - `tests/test-mail-mcp-ebuild.sh`: `net-mail/mail-mcp` ebuild metadata and
     hook tests.
   - `tests/test-mcp-auth-proxy-ebuild.sh`: `net-proxy/mcp-auth-proxy` ebuild
@@ -236,22 +235,18 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
   - `tests/test-pr-branch.sh`: `.scripts/lib-pr-branch.sh` helpers.
   - `tests/test-profile-bashrc.sh`: `profiles/features/optimize/profile.bashrc`
     and `lib-package-env.sh`.
-  - `tests/test-publish-release.sh`: `.scripts/publish-release.sh` and
-    `tests/test_release_asset_digest.py` (unit tests for
-    `.scripts/release_asset_digest.py`).
+  - `tests/test-publish-release.sh`: `.scripts/publish-release.sh`.
   - `tests/test-sync-chrome.sh`: `.scripts/sync-chrome.sh`.
   - `tests/test-update-amneziawg-modules.sh`:
     `.scripts/update-amneziawg-modules.sh`.
   - `tests/test-update-chrome.sh`: `.scripts/update-chrome.sh`.
-  - `tests/test-update-mail-mcp.sh`: `.scripts/update-mail-mcp.sh` and
-    `tests/test_cargo_crates.py` (unit tests for `.scripts/cargo_crates.py`).
+  - `tests/test-update-mail-mcp.sh`: `.scripts/update-mail-mcp.sh`.
   - `tests/test-update-mcp-auth-proxy.sh`: `.scripts/update-mcp-auth-proxy.sh`.
   - `tests/test-update-mcpelauncher.sh`: `.scripts/update-mcpelauncher.sh`.
   - `tests/test-update-nightcap.sh`: `.scripts/update-nightcap.sh`.
   - `tests/test-update-vaultwarden-web.sh`:
     `.scripts/update-vaultwarden-web.sh`.
-  - `tests/test-update-vaultwarden.sh`: `.scripts/update-vaultwarden.sh` and
-    `tests/test_git_crates.py` (unit tests for `.scripts/git_crates.py`).
+  - `tests/test-update-vaultwarden.sh`: `.scripts/update-vaultwarden.sh`.
   - `tests/test-update-windscribe.sh`: `.scripts/update-windscribe.sh`.
   - `tests/test-updaters-common.sh`: cross-updater CLI, PR-branch skip,
     template selection, and validation contract tests.
@@ -262,6 +257,12 @@ Run `./lint.sh` locally before opening a pull request. It requires `shellcheck`,
   - `tests/test-workflow-scripts.sh`: `.scripts/reusable-package-update.sh` and
     `.scripts/install-validation-tools.sh`.
   - `tests/test-workflows.sh`: GitHub Actions workflows and composite actions.
+  - `tests/test_cargo_crates.py`: unit tests for `.scripts/cargo_crates.py`.
+  - `tests/test_check_workflow_yaml.py`: unit tests for
+    `.scripts/check-workflow-yaml.py`.
+  - `tests/test_git_crates.py`: unit tests for `.scripts/git_crates.py`.
+  - `tests/test_release_asset_digest.py`: unit tests for
+    `.scripts/release_asset_digest.py`.
 
 ## Automated Update Workflows
 

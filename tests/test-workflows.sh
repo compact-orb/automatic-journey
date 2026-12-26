@@ -262,6 +262,8 @@ for token in (
     "Acquire::https::Timeout=30",
     "DPkg::Lock::Timeout=60",
     "DEBIAN_FRONTEND=noninteractive",
+    "flake8",
+    "mypy",
     "python3-yaml",
     "shellcheck",
 ):
