@@ -1291,6 +1291,291 @@ class TestPatchChromeUach(unittest.TestCase):
         self.assertIn('"Test OS 9"', desc)
         self.assertIn('"99999.0.0"', desc)
 
+    def test_match_insn_predicates(self) -> None:
+        # mov [rbp-0x10], r8  -> 4c 89 45 f0 (REX.WR=0x4C, op=0x89)
+        ins_rbp = self._decode_insns(b"\x4c\x89\x45\xf0")[0]
+        self.assertTrue(
+            patcher._match_insn(
+                ins_rbp,
+                opcode=0x89,
+                opcodes=(0x89, 0x8B),
+                rex_w=True,
+                rex_b=False,
+                rbp_disp=True,
+                reg_disp=True,
+                modrm_reg=8,
+                modrm_reg_raw=0,
+                modrm_rm=patcher.RBP,
+                disp=-0x10,
+            )
+        )
+        # Negative cases on opcode, opcodes, twobyte, has_66, REX, ModRM, disp.
+        self.assertFalse(patcher._match_insn(ins_rbp, opcode=0x8B))
+        self.assertFalse(patcher._match_insn(ins_rbp, opcodes=(0x8B, 0x8D)))
+        self.assertFalse(patcher._match_insn(ins_rbp, twobyte=True))
+        self.assertFalse(patcher._match_insn(ins_rbp, has_66=True))
+        self.assertFalse(patcher._match_insn(ins_rbp, rex_w=False))
+        self.assertFalse(patcher._match_insn(ins_rbp, rex_b=True))
+        self.assertFalse(patcher._match_insn(ins_rbp, modrm_reg=0))
+        self.assertFalse(patcher._match_insn(ins_rbp, modrm_reg_raw=1))
+        self.assertFalse(patcher._match_insn(ins_rbp, modrm_rm=3))
+        self.assertFalse(patcher._match_insn(ins_rbp, disp=-0x20))
+        self.assertFalse(patcher._match_insn(ins_rbp, imm=1))
+
+        # 2-byte movups [r12+0x60], xmm1 -> 41 0f 11 4c 24 60 (SIB base=r12)
+        ins_movups = self._decode_insns(b"\x41\x0f\x11\x4c\x24\x60")[0]
+        self.assertTrue(
+            patcher._match_insn(
+                ins_movups,
+                twobyte=True,
+                opcode=0x11,
+                rex_w=False,
+                rex_b=True,
+                reg_disp=True,
+                modrm_reg=1,
+                disp=0x60,
+            )
+        )
+        self.assertFalse(
+            patcher._match_insn(ins_movups, twobyte=True, rbp_disp=True)
+        )
+
+        # Extra prefixes (0x67, 0xF2, 0xF3, 0x64 seg, 0xF0 lock) rejected by
+        # default and accepted only when no_extra_prefixes=False.
+        for label, raw in (
+            ("addr67", b"\x67\x8b\x45\xf0"),
+            ("repne_f2", b"\xf2\x0f\x11\x43\x60"),
+            ("rep_f3", b"\xf3\x0f\x11\x43\x60"),
+            ("fs_seg", b"\x64\x8b\x45\xf0"),
+            ("lock_f0", b"\xf0\x89\x45\xf0"),
+        ):
+            with self.subTest(prefix=label):
+                ins = self._decode_insns(raw)[0]
+                self.assertFalse(
+                    patcher._match_insn(ins, twobyte=ins.twobyte)
+                )
+                self.assertTrue(
+                    patcher._match_insn(
+                        ins, twobyte=ins.twobyte, no_extra_prefixes=False
+                    )
+                )
+
+        # reg_disp rejects RIP-relative, SIB-indexed, and SIB disp32-only.
+        for label, raw in (
+            ("rip_rel", b"\x48\x8b\x05\x00\x00\x00\x00"),
+            ("sib_indexed", b"\x49\x8b\x54\xd6\x58"),
+            ("sib_disp32_only", b"\x48\x8b\x04\x25\x00\x00\x00\x00"),
+        ):
+            with self.subTest(bad_reg_disp=label):
+                ins = self._decode_insns(raw)[0]
+                self.assertFalse(patcher._match_insn(ins, reg_disp=True))
+
+        # No-ModRM instruction (movabs rax, imm64) rejects ModRM filters.
+        ins_movabs = self._decode_insns(
+            b"\x48\xb8" + struct.pack("<Q", 0x1122334455667788)
+        )[0]
+        self.assertTrue(
+            patcher._match_insn(
+                ins_movabs,
+                opcodes=range(0xB8, 0xC0),
+                rex_w=True,
+                imm=0x1122334455667788,
+            )
+        )
+        self.assertFalse(patcher._match_insn(ins_movabs, modrm_reg=0))
+        self.assertFalse(patcher._match_insn(ins_movabs, modrm_reg_raw=0))
+        self.assertFalse(patcher._match_insn(ins_movabs, modrm_rm=0))
+
+    def test_read_rel_target_and_truncated_branches(self) -> None:
+        # Direct _read_rel_target checks for signed rel8 and rel32.
+        raw = b"\x74\x05\xeb\xfc\xe8" + struct.pack("<i", -0x10)
+        with tempfile.TemporaryFile() as f:
+            f.write(raw)
+            f.flush()
+            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                pos, tgt = patcher._read_rel_target(
+                    mm, TEXT_VA, 0, 1, len(raw), 1, "rel8 branch"
+                )
+                self.assertEqual((pos, tgt), (2, TEXT_VA + 2 + 5))
+
+                pos, tgt = patcher._read_rel_target(
+                    mm, TEXT_VA + 2, 2, 3, len(raw), 1, "jmp rel8"
+                )
+                self.assertEqual((pos, tgt), (4, TEXT_VA + 2 + 2 - 4))
+
+                pos, tgt = patcher._read_rel_target(
+                    mm, TEXT_VA + 4, 4, 5, len(raw), 4, "rel32 branch"
+                )
+                self.assertEqual((pos, tgt), (9, TEXT_VA + 4 + 5 - 0x10))
+
+                with self.assertRaisesRegex(
+                    patcher.PatchError, "Truncated rel32 branch"
+                ):
+                    patcher._read_rel_target(
+                        mm, TEXT_VA + 4, 4, 5, 8, 4, "rel32 branch"
+                    )
+                with self.assertRaises(ValueError):
+                    patcher._read_rel_target(
+                        mm, TEXT_VA, 0, 1, len(raw), 2, "bad"
+                    )
+
+        # Full decode_insn checks for valid rel8 and rel32 branches.
+        valid_cases = [
+            ("jcc_rel8", b"\x74\xfe", 2, TEXT_VA, True, False, False),
+            ("jmp_rel8", b"\xeb\x10", 2, TEXT_VA + 0x12, False, True, False),
+            (
+                "call_rel32",
+                b"\xe8" + struct.pack("<i", 0x20),
+                5,
+                TEXT_VA + 0x25,
+                False,
+                False,
+                True,
+            ),
+            (
+                "jmp_rel32",
+                b"\xe9" + struct.pack("<i", -5),
+                5,
+                TEXT_VA,
+                False,
+                True,
+                False,
+            ),
+            (
+                "jcc_rel32",
+                b"\x0f\x84" + struct.pack("<i", 0x30),
+                6,
+                TEXT_VA + 0x36,
+                True,
+                False,
+                False,
+            ),
+        ]
+        for label, code, sz, want_tgt, is_jcc, is_jmp, is_call in valid_cases:
+            with self.subTest(valid=label):
+                ins = self._decode_insns(code)[0]
+                self.assertEqual(ins.size, sz)
+                self.assertEqual(ins.target, want_tgt)
+                self.assertEqual(ins.is_cond_jcc, is_jcc)
+                self.assertEqual(ins.is_uncond_jmp, is_jmp)
+                self.assertEqual(ins.is_call, is_call)
+
+        # Truncated rel8 and rel32 branches fail closed with PatchError.
+        trunc_cases = [
+            ("jcc_rel8", b"\x74", "Truncated rel8 branch"),
+            ("jmp_rel8", b"\xeb", "Truncated jmp rel8"),
+            ("call_rel32", b"\xe8\x01\x02\x03", "Truncated rel32 branch"),
+            ("jmp_rel32", b"\xe9\x01\x02", "Truncated rel32 branch"),
+            ("jcc_rel32", b"\x0f\x84\x01\x02\x03", "Truncated jcc rel32"),
+        ]
+        for label, code, msg in trunc_cases:
+            with self.subTest(truncated=label):
+                with self.assertRaisesRegex(patcher.PatchError, msg):
+                    self._decode_insns(code)
+
+    def test_patch1_and_patch3_emitter_verifier_agreement(self) -> None:
+        def check_buf(code: bytes) -> tuple[Any, list[Any], bytes]:
+            sec = patcher.Section(".text", 1, 6, TEXT_VA, 0, len(code), 0)
+            elf = patcher.Elf64(len(code), [sec], sec, sec, [sec])
+            insns = self._decode_insns(code)
+            return elf, insns, code
+
+        # Patch 1A emitter <-> _has_patched_platform_insns agreement across
+        # disp8 (-0x20) and disp32 (-0x1C0) stack displacements.
+        for base_disp in (-0x20, -0x1C0):
+            with self.subTest(patch1_base_disp=base_disp):
+                code = patcher._build_patch1a_payload(base_disp)
+                elf, insns, raw = check_buf(code)
+                with tempfile.TemporaryFile() as f:
+                    f.write(raw)
+                    f.flush()
+                    with mmap.mmap(
+                        f.fileno(), 0, access=mmap.ACCESS_READ
+                    ) as mm:
+                        self.assertTrue(
+                            patcher._has_patched_platform_insns(mm, elf, insns)
+                        )
+
+                mut = bytearray(raw)
+                mut[-2] ^= 0x01  # flip last platform character
+                mut_elf, mut_insns, mut_raw = check_buf(bytes(mut))
+                with tempfile.TemporaryFile() as f:
+                    f.write(mut_raw)
+                    f.flush()
+                    with mmap.mmap(
+                        f.fileno(), 0, access=mmap.ACCESS_READ
+                    ) as mm:
+                        self.assertFalse(
+                            patcher._has_patched_platform_insns(
+                                mm, mut_elf, mut_insns
+                            )
+                        )
+
+        # Patch 3 emitter <-> _has_patched_trampoline agreement across standard
+        # and extended/SIB (r12/r13/r8/xmm1/r10) registers.
+        reg_sets = [
+            ("std_regs", 3, 6, 1, 0, 2),
+            ("ext_sib_regs", 12, 13, 8, 1, 10),
+        ]
+        for label, out_r, src_r, zero_r, zero_x, scratch in reg_sets:
+            with self.subTest(patch3=label):
+                body = patcher._build_patch3_trampoline_body(
+                    out_r, src_r, zero_r, zero_x, scratch
+                )
+                # Prepend a 5-byte jmp to body, and jump back to TEXT_VA.
+                t0_va = TEXT_VA + 5
+                jmp_in = patcher._emit_jmp_rel32(TEXT_VA, t0_va)
+                jmp_back = patcher._emit_jmp_rel32(
+                    t0_va + len(body), TEXT_VA
+                )
+                code = jmp_in + body + jmp_back
+                func_start = TEXT_VA
+                func_end = TEXT_VA + len(code)
+                elf, insns, raw = check_buf(code)
+                targets = {t0_va: [TEXT_VA]}
+                with tempfile.TemporaryFile() as f:
+                    f.write(raw)
+                    f.flush()
+                    with mmap.mmap(
+                        f.fileno(), 0, access=mmap.ACCESS_READ
+                    ) as mm:
+                        self.assertTrue(
+                            patcher._has_patched_trampoline(
+                                mm, elf, insns, 2, targets, func_start,
+                                func_end,
+                            )
+                        )
+                        # Reject when trampoline entry is not a branch target.
+                        self.assertFalse(
+                            patcher._has_patched_trampoline(
+                                mm, elf, insns, 2, {}, func_start, func_end
+                            )
+                        )
+                        # Reject when trailing jmp exits the function.
+                        self.assertFalse(
+                            patcher._has_patched_trampoline(
+                                mm, elf, insns, 2, targets, TEXT_VA + 1,
+                                func_end,
+                            )
+                        )
+
+                # Reject when a byte inside the trampoline body is mutated.
+                mut = bytearray(raw)
+                mut[5 + len(body) - 1] ^= 0x01
+                mut_elf, mut_insns, mut_raw = check_buf(bytes(mut))
+                with tempfile.TemporaryFile() as f:
+                    f.write(mut_raw)
+                    f.flush()
+                    with mmap.mmap(
+                        f.fileno(), 0, access=mmap.ACCESS_READ
+                    ) as mm:
+                        self.assertFalse(
+                            patcher._has_patched_trampoline(
+                                mm, mut_elf, mut_insns, 2, targets,
+                                func_start, func_end,
+                            )
+                        )
+
 
 if __name__ == "__main__":
     unittest.main()
