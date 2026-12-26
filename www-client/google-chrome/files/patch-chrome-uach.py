@@ -94,7 +94,6 @@ class Elf64:
 class Insn:
     va: int
     size: int
-    raw: bytes
     opcode: int
     twobyte: bool
     rex: int
@@ -111,12 +110,12 @@ class Insn:
     is_cond_jcc: bool
     is_uncond_jmp: bool
     is_call: bool
-    is_ret: bool
 
 
-def parse_elf64(buf: mmap.mmap) -> Elf64:
-    """Parse and bounds-check an ELF64 little-endian x86-64 binary."""
-    file_size = len(buf)
+def _parse_elf_header(
+    buf: mmap.mmap, file_size: int
+) -> Tuple[int, int, int, int]:
+    """Validate ELF64 x86-64 header and return section table metadata."""
     if file_size < 64:
         raise PatchError("File is too small to be an ELF64 binary.")
 
@@ -161,7 +160,18 @@ def parse_elf64(buf: mmap.mmap) -> Elf64:
         raise PatchError("Section header table extends past end of file.")
     if e_shstrndx >= e_shnum:
         raise PatchError("Section name string table index out of range.")
+    return e_shoff, e_shentsize, e_shnum, e_shstrndx
 
+
+def _parse_section_headers(
+    buf: mmap.mmap,
+    file_size: int,
+    e_shoff: int,
+    e_shentsize: int,
+    e_shnum: int,
+    e_shstrndx: int,
+) -> List[Section]:
+    """Decode and bounds-check all ELF64 section headers."""
     raw_secs: List[Tuple[int, int, int, int, int, int, int]] = []
     for i in range(e_shnum):
         off = e_shoff + i * e_shentsize
@@ -203,7 +213,18 @@ def parse_elf64(buf: mmap.mmap) -> Elf64:
         name = bytes(buf[name_pos:nul]).decode("utf-8", errors="replace")
         sections.append(Section(name, sh_type, sh_flags, sh_addr, sh_off,
                                 sh_sz, sh_ent))
+    return sections
 
+
+def parse_elf64(buf: mmap.mmap) -> Elf64:
+    """Parse and bounds-check an ELF64 little-endian x86-64 binary."""
+    file_size = len(buf)
+    e_shoff, e_shentsize, e_shnum, e_shstrndx = _parse_elf_header(
+        buf, file_size
+    )
+    sections = _parse_section_headers(
+        buf, file_size, e_shoff, e_shentsize, e_shnum, e_shstrndx
+    )
     rodata = _require_section(sections, ".rodata")
     text = _require_section(sections, ".text")
     alloc_sections = [
@@ -564,14 +585,10 @@ def _read_imm(buf: mmap.mmap, pos: int, end: int, n: int) -> int:
     return int(struct.unpack_from("<Q", buf, pos)[0])
 
 
-def decode_insn(buf: mmap.mmap, elf: Elf64, va: int) -> Insn:
-    """Decode one x86-64 instruction inside .text."""
-    text = elf.text
-    if not (text.sh_addr <= va < text.end_addr):
-        raise PatchError(f"Instruction VA 0x{va:x} outside .text.")
-    start = text.sh_offset + (va - text.sh_addr)
-    end = text.end_offset
-    pos = start
+def _read_prefixes(
+    buf: mmap.mmap, pos: int, end: int
+) -> Tuple[int, int, bool, bool, bool, bool, bool]:
+    """Consume legacy and optional REX prefixes."""
     has_66 = False
     has_67 = False
     has_f2_f3 = False
@@ -598,14 +615,71 @@ def decode_insn(buf: mmap.mmap, elf: Elf64, va: int) -> Insn:
     if pos < end and 0x40 <= buf[pos] <= 0x4F:
         rex = buf[pos]
         pos += 1
-    rex_w = bool(rex & 8)
+    return pos, rex, has_66, has_67, has_f2_f3, has_seg, has_lock
 
+
+def _decode_2b_opcode(
+    buf: mmap.mmap, va: int, start: int, pos: int, end: int
+) -> Tuple[
+    int, int, Optional[int], Optional[int], int, int, Optional[int], bool
+]:
+    """Decode operands following a 0x0F escape byte."""
     if pos >= end:
-        raise PatchError(f"Truncated opcode at VA 0x{va:x}.")
+        raise PatchError(f"Truncated 0F opcode at VA 0x{va:x}.")
     op = buf[pos]
     pos += 1
+    modrm: Optional[int] = None
+    sib: Optional[int] = None
+    disp = 0
+    imm = 0
+    target: Optional[int] = None
+    is_cond_jcc = False
 
-    twobyte = False
+    if 0x80 <= op <= 0x8F:
+        if pos + 4 > end:
+            raise PatchError(f"Truncated jcc rel32 at VA 0x{va:x}.")
+        (rel,) = struct.unpack_from("<i", buf, pos)
+        pos += 4
+        target = va + (pos - start) + rel
+        is_cond_jcc = True
+    elif op in (0x05, 0x0B, 0x31, 0xA2, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC,
+                0xCD, 0xCE, 0xCF):
+        pass
+    elif _has_modrm_2b(op):
+        modrm, sib, mlen, disp = _read_modrm_len(buf, pos, end)
+        pos += mlen
+        if op in (0x70, 0x71, 0x72, 0x73, 0xA4, 0xAC, 0xBA, 0xC2, 0xC4,
+                  0xC5, 0xC6):
+            imm = _read_imm(buf, pos, end, 1)
+            pos += 1
+    else:
+        raise PatchError(
+            f"Unsupported 2-byte opcode 0F {op:02x} at VA 0x{va:x}."
+        )
+    return pos, op, modrm, sib, disp, imm, target, is_cond_jcc
+
+
+def _decode_1b_opcode(
+    buf: mmap.mmap,
+    va: int,
+    start: int,
+    pos: int,
+    end: int,
+    op: int,
+    rex_w: bool,
+    has_66: bool,
+) -> Tuple[
+    int,
+    Optional[int],
+    Optional[int],
+    int,
+    int,
+    Optional[int],
+    bool,
+    bool,
+    bool,
+]:
+    """Decode operands for a 1-byte x86-64 opcode."""
     modrm: Optional[int] = None
     sib: Optional[int] = None
     disp = 0
@@ -614,103 +688,112 @@ def decode_insn(buf: mmap.mmap, elf: Elf64, va: int) -> Insn:
     is_cond_jcc = False
     is_uncond_jmp = False
     is_call = False
-    is_ret = False
 
-    if op == 0x0F:
-        twobyte = True
-        if pos >= end:
-            raise PatchError(f"Truncated 0F opcode at VA 0x{va:x}.")
-        op = buf[pos]
+    if 0x70 <= op <= 0x7F or 0xE0 <= op <= 0xE3:
+        if pos + 1 > end:
+            raise PatchError(f"Truncated rel8 branch at VA 0x{va:x}.")
+        (rel,) = struct.unpack_from("<b", buf, pos)
         pos += 1
-        if 0x80 <= op <= 0x8F:
-            if pos + 4 > end:
-                raise PatchError(f"Truncated jcc rel32 at VA 0x{va:x}.")
-            (rel,) = struct.unpack_from("<i", buf, pos)
-            pos += 4
-            target = va + (pos - start) + rel
-            is_cond_jcc = True
-        elif op in (0x05, 0x0B, 0x31, 0xA2, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC,
-                    0xCD, 0xCE, 0xCF):
-            pass
-        elif _has_modrm_2b(op):
-            modrm, sib, mlen, disp = _read_modrm_len(buf, pos, end)
-            pos += mlen
-            if op in (0x70, 0x71, 0x72, 0x73, 0xA4, 0xAC, 0xBA, 0xC2, 0xC4,
-                      0xC5, 0xC6):
-                imm = _read_imm(buf, pos, end, 1)
-                pos += 1
+        target = va + (pos - start) + rel
+        is_cond_jcc = True
+    elif op == 0xEB:
+        if pos + 1 > end:
+            raise PatchError(f"Truncated jmp rel8 at VA 0x{va:x}.")
+        (rel,) = struct.unpack_from("<b", buf, pos)
+        pos += 1
+        target = va + (pos - start) + rel
+        is_uncond_jmp = True
+    elif op in (0xE8, 0xE9):
+        if pos + 4 > end:
+            raise PatchError(f"Truncated rel32 branch at VA 0x{va:x}.")
+        (rel,) = struct.unpack_from("<i", buf, pos)
+        pos += 4
+        target = va + (pos - start) + rel
+        if op == 0xE8:
+            is_call = True
         else:
-            raise PatchError(
-                f"Unsupported 2-byte opcode 0F {op:02x} at VA 0x{va:x}."
-            )
-    else:
-        if 0x70 <= op <= 0x7F or 0xE0 <= op <= 0xE3:
-            if pos + 1 > end:
-                raise PatchError(f"Truncated rel8 branch at VA 0x{va:x}.")
-            (rel,) = struct.unpack_from("<b", buf, pos)
-            pos += 1
-            target = va + (pos - start) + rel
-            is_cond_jcc = True
-        elif op == 0xEB:
-            if pos + 1 > end:
-                raise PatchError(f"Truncated jmp rel8 at VA 0x{va:x}.")
-            (rel,) = struct.unpack_from("<b", buf, pos)
-            pos += 1
-            target = va + (pos - start) + rel
             is_uncond_jmp = True
-        elif op in (0xE8, 0xE9):
-            if pos + 4 > end:
-                raise PatchError(f"Truncated rel32 branch at VA 0x{va:x}.")
-            (rel,) = struct.unpack_from("<i", buf, pos)
-            pos += 4
-            target = va + (pos - start) + rel
-            if op == 0xE8:
-                is_call = True
-            else:
-                is_uncond_jmp = True
-        elif op in (0xC3, 0xCB):
-            is_ret = True
-        elif op in (0xC2, 0xCA):
-            imm = _read_imm(buf, pos, end, 2)
-            pos += 2
-            is_ret = True
-        elif _has_modrm_1b(op):
-            modrm, sib, mlen, disp = _read_modrm_len(buf, pos, end)
-            pos += mlen
-            imsz = _imm_size_1b(op, modrm, rex_w, has_66)
-            imm = _read_imm(buf, pos, end, imsz)
-            pos += imsz
-            if op == 0xFF and ((modrm >> 3) & 7) in (4, 5):
-                is_uncond_jmp = True
-            elif op == 0xFF and ((modrm >> 3) & 7) in (2, 3):
-                is_call = True
-        elif (
-            0x40 <= op <= 0x5F
-            or op in (0x90, 0x98, 0x99, 0x9C, 0x9D, 0x9E, 0x9F,
-                      0xA4, 0xA5, 0xA6, 0xA7, 0xAA, 0xAB, 0xAC, 0xAD,
-                      0xAE, 0xAF, 0xC9, 0xCC, 0xCF, 0xF4, 0xF8, 0xF9,
-                      0xFC, 0xFD)
-        ):
-            pass
-        elif (
-            op in (0x04, 0x05, 0x0C, 0x0D, 0x14, 0x15, 0x1C, 0x1D,
-                   0x24, 0x25, 0x2C, 0x2D, 0x34, 0x35, 0x3C, 0x3D,
-                   0x68, 0x6A, 0xA8, 0xA9, 0xC8, 0xCD, 0xE4, 0xE5, 0xE6, 0xE7)
-            or 0xB0 <= op <= 0xBF
-        ):
-            imsz = _imm_size_1b(op, None, rex_w, has_66)
-            imm = _read_imm(buf, pos, end, imsz)
-            pos += imsz
-        else:
-            raise PatchError(
-                f"Unsupported opcode {op:02x} at VA 0x{va:x}."
-            )
+    elif op in (0xC3, 0xCB):
+        pass
+    elif op in (0xC2, 0xCA):
+        imm = _read_imm(buf, pos, end, 2)
+        pos += 2
+    elif _has_modrm_1b(op):
+        modrm, sib, mlen, disp = _read_modrm_len(buf, pos, end)
+        pos += mlen
+        imsz = _imm_size_1b(op, modrm, rex_w, has_66)
+        imm = _read_imm(buf, pos, end, imsz)
+        pos += imsz
+        if op == 0xFF and ((modrm >> 3) & 7) in (4, 5):
+            is_uncond_jmp = True
+        elif op == 0xFF and ((modrm >> 3) & 7) in (2, 3):
+            is_call = True
+    elif (
+        0x40 <= op <= 0x5F
+        or op in (0x90, 0x98, 0x99, 0x9C, 0x9D, 0x9E, 0x9F,
+                  0xA4, 0xA5, 0xA6, 0xA7, 0xAA, 0xAB, 0xAC, 0xAD,
+                  0xAE, 0xAF, 0xC9, 0xCC, 0xCF, 0xF4, 0xF8, 0xF9,
+                  0xFC, 0xFD)
+    ):
+        pass
+    elif (
+        op in (0x04, 0x05, 0x0C, 0x0D, 0x14, 0x15, 0x1C, 0x1D,
+               0x24, 0x25, 0x2C, 0x2D, 0x34, 0x35, 0x3C, 0x3D,
+               0x68, 0x6A, 0xA8, 0xA9, 0xC8, 0xCD, 0xE4, 0xE5, 0xE6, 0xE7)
+        or 0xB0 <= op <= 0xBF
+    ):
+        imsz = _imm_size_1b(op, None, rex_w, has_66)
+        imm = _read_imm(buf, pos, end, imsz)
+        pos += imsz
+    else:
+        raise PatchError(f"Unsupported opcode {op:02x} at VA 0x{va:x}.")
 
-    size = pos - start
+    return (
+        pos, modrm, sib, disp, imm, target, is_cond_jcc, is_uncond_jmp,
+        is_call,
+    )
+
+
+def decode_insn(buf: mmap.mmap, elf: Elf64, va: int) -> Insn:
+    """Decode one x86-64 instruction inside .text."""
+    text = elf.text
+    if not (text.sh_addr <= va < text.end_addr):
+        raise PatchError(f"Instruction VA 0x{va:x} outside .text.")
+    start = text.sh_offset + (va - text.sh_addr)
+    end = text.end_offset
+    pos, rex, has_66, has_67, has_f2_f3, has_seg, has_lock = _read_prefixes(
+        buf, start, end
+    )
+    if pos >= end:
+        raise PatchError(f"Truncated opcode at VA 0x{va:x}.")
+    op = buf[pos]
+    pos += 1
+
+    twobyte = op == 0x0F
+    is_uncond_jmp = False
+    is_call = False
+    if twobyte:
+        pos, op, modrm, sib, disp, imm, target, is_cond_jcc = (
+            _decode_2b_opcode(buf, va, start, pos, end)
+        )
+    else:
+        (
+            pos,
+            modrm,
+            sib,
+            disp,
+            imm,
+            target,
+            is_cond_jcc,
+            is_uncond_jmp,
+            is_call,
+        ) = _decode_1b_opcode(
+            buf, va, start, pos, end, op, bool(rex & 8), has_66
+        )
+
     return Insn(
         va=va,
-        size=size,
-        raw=bytes(buf[start:pos]),
+        size=pos - start,
         opcode=op,
         twobyte=twobyte,
         rex=rex,
@@ -727,7 +810,6 @@ def decode_insn(buf: mmap.mmap, elf: Elf64, va: int) -> Insn:
         is_cond_jcc=is_cond_jcc,
         is_uncond_jmp=is_uncond_jmp,
         is_call=is_call,
-        is_ret=is_ret,
     )
 
 
@@ -886,24 +968,91 @@ def _is_reg_disp_mem(ins: Insn) -> bool:
     return True
 
 
+def _unpack_sso9(value: bytes, label: str) -> Tuple[int, int]:
+    """Validate a 9-byte NUL-free SSO string and unpack into (q0, w1)."""
+    if len(value) != 9:
+        raise PatchError(
+            f"{label} must be exactly 9 bytes, got {len(value)}."
+        )
+    if b"\x00" in value:
+        raise PatchError(f"{label} must not contain NUL bytes.")
+    q0 = int(struct.unpack_from("<Q", value, 0)[0])
+    w1 = int(struct.unpack_from("<H", value[8:] + b"\x00", 0)[0])
+    return q0, w1
+
+
+def _match_insn(
+    ins: Insn,
+    *,
+    opcode: Optional[int] = None,
+    opcodes: Optional[Sequence[int]] = None,
+    twobyte: bool = False,
+    has_66: Optional[bool] = False,
+    rex_w: Optional[bool] = None,
+    rex_b: Optional[bool] = None,
+    no_extra_prefixes: bool = True,
+    rbp_disp: bool = False,
+    reg_disp: bool = False,
+    modrm_reg: Optional[int] = None,
+    modrm_reg_raw: Optional[int] = None,
+    modrm_rm: Optional[int] = None,
+    disp: Optional[int] = None,
+    imm: Optional[int] = None,
+) -> bool:
+    """Match decoded instruction prefixes, opcode, operands, and immediates."""
+    if ins.twobyte != twobyte:
+        return False
+    if opcode is not None and ins.opcode != opcode:
+        return False
+    if opcodes is not None and ins.opcode not in opcodes:
+        return False
+    if has_66 is not None and ins.has_66 != has_66:
+        return False
+    if rex_w is not None and bool(ins.rex & 8) != rex_w:
+        return False
+    if rex_b is not None and bool(ins.rex & 1) != rex_b:
+        return False
+    if no_extra_prefixes and not _has_no_extra_prefixes(ins):
+        return False
+    if rbp_disp and not _is_rbp_disp_mem(ins):
+        return False
+    if reg_disp and not _is_reg_disp_mem(ins):
+        return False
+    if modrm_reg is not None:
+        if ins.modrm is None or _modrm_reg(ins) != modrm_reg:
+            return False
+    if modrm_reg_raw is not None:
+        if ins.modrm is None or ((ins.modrm >> 3) & 7) != modrm_reg_raw:
+            return False
+    if modrm_rm is not None:
+        if ins.modrm is None or _modrm_rm(ins) != modrm_rm:
+            return False
+    if disp is not None and ins.disp != disp:
+        return False
+    if imm is not None and ins.imm != imm:
+        return False
+    return True
+
+
 def _is_linux_sso_pair(a: Insn, b: Insn) -> bool:
     """Match adjacent inline mov [rbp+d], 'Linu' and mov word [rbp+d+4], 'x'."""
     return (
-        not a.twobyte
-        and a.opcode == 0xC7
-        and not a.has_66
-        and not (a.rex & 8)
-        and _has_no_extra_prefixes(a)
-        and _is_rbp_disp_mem(a)
-        and a.imm == 0x756E694C
-        and not b.twobyte
-        and b.opcode == 0xC7
-        and b.has_66
-        and not (b.rex & 8)
-        and _has_no_extra_prefixes(b)
-        and _is_rbp_disp_mem(b)
-        and b.disp == a.disp + 4
-        and b.imm == 0x0078
+        _match_insn(
+            a,
+            opcode=0xC7,
+            rex_w=False,
+            rbp_disp=True,
+            imm=0x756E694C,
+        )
+        and _match_insn(
+            b,
+            opcode=0xC7,
+            has_66=True,
+            rex_w=False,
+            rbp_disp=True,
+            disp=a.disp + 4,
+            imm=0x0078,
+        )
     )
 
 
@@ -1052,13 +1201,22 @@ def _is_dead_block_candidate(
     return je_va, xref_va, dead_end
 
 
-def _find_patch1_plan(
-    insns: Sequence[Insn],
-    targets: Dict[int, List[int]],
-    func_start: int,
-    func_end: int,
-) -> List[Tuple[int, bytes]]:
-    """Build inline patches replacing 'Linux' with 'Chrome OS'."""
+def _build_patch1a_payload(base_disp: int) -> bytes:
+    """Build Patch 1A's SSO length + 9-byte platform string store sequence."""
+    q0, w1 = _unpack_sso9(PLATFORM_BYTES, "PLATFORM_BYTES")
+    len_disp = base_disp + SSO_LEN_OFFSET
+    return (
+        _emit_mov_byte_rbp(len_disp, len(PLATFORM_BYTES))
+        + _emit_movabs(RAX, q0)
+        + _emit_mov_qword_mem_reg(RBP, base_disp, RAX)
+        + _emit_mov_word_mem_imm(RBP, base_disp + 8, w1)
+    )
+
+
+def _locate_patch1_windows(
+    insns: Sequence[Insn], func_start: int
+) -> Tuple[int, int, int, int, int, int]:
+    """Locate and validate Patch 1A and 1B windows around the 'Linux' write."""
     linu_idx: Optional[int] = None
     for i in range(len(insns) - 1):
         if _is_linux_sso_pair(insns[i], insns[i + 1]):
@@ -1072,16 +1230,13 @@ def _find_patch1_plan(
     len_disp = base_disp + SSO_LEN_OFFSET
     sso_idx: Optional[int] = None
     for i in range(linu_idx - 1, max(-1, linu_idx - 16), -1):
-        ins = insns[i]
-        if (
-            not ins.twobyte
-            and ins.opcode == 0xC6
-            and not ins.has_66
-            and not (ins.rex & 8)
-            and _has_no_extra_prefixes(ins)
-            and _is_rbp_disp_mem(ins)
-            and ins.disp == len_disp
-            and ins.imm == 5
+        if _match_insn(
+            insns[i],
+            opcode=0xC6,
+            rex_w=False,
+            rbp_disp=True,
+            disp=len_disp,
+            imm=5,
         ):
             sso_idx = i
             break
@@ -1092,19 +1247,11 @@ def _find_patch1_plan(
 
     # Allow an optional lea rXX, [rbp+disp] to stay intact right before "Linu".
     win_a_end_idx = linu_idx
-    keep_lea: Optional[Insn] = None
     if linu_idx - 1 > sso_idx:
         prev = insns[linu_idx - 1]
-        if (
-            not prev.twobyte
-            and prev.opcode == 0x8D
-            and not prev.has_66
-            and _has_no_extra_prefixes(prev)
-            and _is_rbp_disp_mem(prev)
-        ):
-            keep_lea = prev
+        if _match_insn(prev, opcode=0x8D, rbp_disp=True):
             win_a_end_idx = linu_idx - 1
-            if _modrm_reg(keep_lea) == RAX:
+            if _modrm_reg(prev) == RAX:
                 raise PatchError(
                     "Preserved LEA before 'Linux' writes rax; cannot clobber."
                 )
@@ -1122,12 +1269,7 @@ def _find_patch1_plan(
             (not ins.twobyte and ins.opcode == 0x77)
             or (ins.twobyte and ins.opcode == 0x87)
         )
-        is_alu_lea = (
-            not ins.twobyte
-            and ins.opcode in (0x8D, 0x39)
-            and not ins.has_66
-            and _has_no_extra_prefixes(ins)
-        )
+        is_alu_lea = _match_insn(ins, opcodes=(0x8D, 0x39))
         if is_ja:
             tgt = ins.target
             if tgt is None or (func_start <= tgt < win_a_end):
@@ -1139,23 +1281,36 @@ def _find_patch1_plan(
                 f"Unexpected instruction at 0x{ins.va:x} in Patch 1 window."
             )
 
-    allow_a = {win_a_start}
-    _check_no_interior_jumps(targets, win_a_start, win_a_end, allow_a,
-                             "Patch 1A")
-    _check_no_interior_jumps(targets, win_b_start, win_b_end, set(),
-                             "Patch 1B")
+    return linu_idx, base_disp, win_a_start, win_a_end, win_b_start, win_b_end
+
+
+def _find_patch1_plan(
+    insns: Sequence[Insn],
+    targets: Dict[int, List[int]],
+    func_start: int,
+    func_end: int,
+) -> List[Tuple[int, bytes]]:
+    """Build inline patches replacing 'Linux' with 'Chrome OS'."""
+    (
+        linu_idx,
+        base_disp,
+        win_a_start,
+        win_a_end,
+        win_b_start,
+        win_b_end,
+    ) = _locate_patch1_windows(insns, func_start)
+
+    _check_no_interior_jumps(
+        targets, win_a_start, win_a_end, {win_a_start}, "Patch 1A"
+    )
+    _check_no_interior_jumps(
+        targets, win_b_start, win_b_end, set(), "Patch 1B"
+    )
 
     # Verify rax is not read after Window B before being overwritten.
     _verify_reg_dead_after_patch1(insns, linu_idx + 2)
 
-    q0 = struct.unpack_from("<Q", PLATFORM_BYTES, 0)[0]
-    w1 = struct.unpack_from("<H", PLATFORM_BYTES[8:] + b"\x00", 0)[0]
-    code_a = (
-        _emit_mov_byte_rbp(len_disp, len(PLATFORM_BYTES))
-        + _emit_movabs(RAX, q0)
-        + _emit_mov_qword_mem_reg(RBP, base_disp, RAX)
-        + _emit_mov_word_mem_imm(RBP, base_disp + 8, w1)
-    )
+    code_a = _build_patch1a_payload(base_disp)
     win_a_size = win_a_end - win_a_start
     if len(code_a) > win_a_size:
         raise PatchError(
@@ -1165,6 +1320,22 @@ def _find_patch1_plan(
     padded_a = code_a + b"\x90" * (win_a_size - len(code_a))
     padded_b = b"\x90" * (win_b_end - win_b_start)
     return [(win_a_start, padded_a), (win_b_start, padded_b)]
+
+
+def _is_safe_after_patch1_insn(ins: Insn) -> bool:
+    """Return True if ins does not read rax along the post-Patch-1 path."""
+    # cmp byte ptr [rXX+disp], imm8 (base != rax)
+    if (
+        _match_insn(ins, opcode=0x80, modrm_reg_raw=7, reg_disp=True)
+        and _mem_base_reg(ins) != RAX
+    ):
+        return True
+    # Long-string free sequence using rdi/rsi (not rax).
+    return (
+        _match_insn(ins, opcode=0x8B, rbp_disp=True, modrm_reg=RDI)
+        or _match_insn(ins, opcode=0xBE, has_66=None, rex_w=True)
+        or _match_insn(ins, opcode=0x23, rbp_disp=True, modrm_reg=RSI)
+    )
 
 
 def _verify_reg_dead_after_patch1(
@@ -1181,27 +1352,10 @@ def _verify_reg_dead_after_patch1(
                 break
             visited.add(i)
             ins = insns[i]
-            # mov rax, [rbp+disp] or mov eax, [rbp+disp] overwrites rax safely.
-            if (
-                not ins.twobyte
-                and ins.opcode == 0x8B
-                and not ins.has_66
-                and _has_no_extra_prefixes(ins)
-                and _modrm_reg(ins) == RAX
-                and _is_rbp_disp_mem(ins)
-            ):
+            # mov rax/eax, [rbp+disp] overwrites rax safely.
+            if _match_insn(ins, opcode=0x8B, rbp_disp=True, modrm_reg=RAX):
                 break
-            # cmp byte ptr [rXX+disp], imm8 does not touch rax.
-            if (
-                not ins.twobyte
-                and ins.opcode == 0x80
-                and not ins.has_66
-                and _has_no_extra_prefixes(ins)
-                and ins.modrm is not None
-                and ((ins.modrm >> 3) & 7) == 7
-                and _is_reg_disp_mem(ins)
-                and _mem_base_reg(ins) != RAX
-            ):
+            if _is_safe_after_patch1_insn(ins):
                 i += 1
                 continue
             # Follow js rel32 (long_free path) and fallthrough.
@@ -1222,35 +1376,6 @@ def _verify_reg_dead_after_patch1(
                     )
                 i = t_idx
                 continue
-            # Allow long-string free sequence using rdi/rsi (not rax).
-            if (
-                not ins.twobyte
-                and ins.opcode == 0x8B
-                and not ins.has_66
-                and _has_no_extra_prefixes(ins)
-                and _is_rbp_disp_mem(ins)
-                and _modrm_reg(ins) == RDI
-            ):
-                i += 1
-                continue
-            if (
-                not ins.twobyte
-                and ins.opcode == 0xBE
-                and _has_no_extra_prefixes(ins)
-                and bool(ins.rex & 8)
-            ):
-                i += 1
-                continue
-            if (
-                not ins.twobyte
-                and ins.opcode == 0x23
-                and not ins.has_66
-                and _has_no_extra_prefixes(ins)
-                and _is_rbp_disp_mem(ins)
-                and _modrm_reg(ins) == RSI
-            ):
-                i += 1
-                continue
             if ins.is_call:
                 # Non-variadic SysV ABI callees clobber rax (variadic read al).
                 break
@@ -1259,13 +1384,10 @@ def _verify_reg_dead_after_patch1(
             )
 
 
-def _find_patch3_plan(
+def _find_patch3_site(
     insns: Sequence[Insn],
-    targets: Dict[int, List[int]],
-    dead_start: int,
-    dead_end: int,
-) -> List[Tuple[int, bytes]]:
-    """Build jmp trampoline setting metadata.platform_version='14541.0.0'."""
+) -> Tuple[int, int, int, int, int]:
+    """Locate the unique platform_version return-move block."""
     site_idx: Optional[int] = None
     out_reg = 0
     zero_reg = 0
@@ -1275,36 +1397,38 @@ def _find_patch3_plan(
     for i in range(len(insns) - 4):
         a, b, c, d = insns[i:i + 4]
         if (
-            not a.twobyte
-            and a.opcode == 0x89
-            and not a.has_66
-            and _has_no_extra_prefixes(a)
-            and bool(a.rex & 8)
-            and _is_reg_disp_mem(a)
-            and a.disp == OUT_PV_OFFSET + 0x10
-            and b.twobyte
-            and b.opcode == 0x11
-            and not b.has_66
-            and _has_no_extra_prefixes(b)
-            and _is_reg_disp_mem(b)
-            and _modrm_rm(b) == _modrm_rm(a)
-            and b.disp == OUT_PV_OFFSET
-            and not c.twobyte
-            and c.opcode == 0x89
-            and not c.has_66
-            and _has_no_extra_prefixes(c)
-            and bool(c.rex & 8)
-            and _is_reg_disp_mem(c)
-            and _modrm_reg(c) == _modrm_reg(a)
-            and c.disp == SRC_PV_OFFSET + 0x10
-            and d.twobyte
-            and d.opcode == 0x11
-            and not d.has_66
-            and _has_no_extra_prefixes(d)
-            and _is_reg_disp_mem(d)
-            and _modrm_rm(d) == _modrm_rm(c)
-            and _modrm_reg(d) == _modrm_reg(b)
-            and d.disp == SRC_PV_OFFSET
+            _match_insn(
+                a,
+                opcode=0x89,
+                rex_w=True,
+                reg_disp=True,
+                disp=OUT_PV_OFFSET + 0x10,
+            )
+            and _match_insn(
+                b,
+                twobyte=True,
+                opcode=0x11,
+                reg_disp=True,
+                modrm_rm=_modrm_rm(a),
+                disp=OUT_PV_OFFSET,
+            )
+            and _match_insn(
+                c,
+                opcode=0x89,
+                rex_w=True,
+                reg_disp=True,
+                modrm_reg=_modrm_reg(a),
+                disp=SRC_PV_OFFSET + 0x10,
+            )
+            and _match_insn(
+                d,
+                twobyte=True,
+                opcode=0x11,
+                reg_disp=True,
+                modrm_rm=_modrm_rm(c),
+                modrm_reg=_modrm_reg(b),
+                disp=SRC_PV_OFFSET,
+            )
         ):
             if site_idx is not None:
                 raise PatchError(
@@ -1320,6 +1444,40 @@ def _find_patch3_plan(
         raise PatchError(
             "Could not find platform_version return-move block."
         )
+    return site_idx, out_reg, zero_reg, zero_xmm, src_reg
+
+
+def _build_patch3_trampoline_body(
+    out_reg: int,
+    src_reg: int,
+    zero_reg: int,
+    zero_xmm: int,
+    scratch: int,
+) -> bytes:
+    """Build Patch 3's trampoline body (excluding the trailing jmp rel32)."""
+    q0, w1 = _unpack_sso9(VERSION_BYTES, "VERSION_BYTES")
+    return (
+        _emit_movups_mem_xmm(out_reg, OUT_PV_OFFSET, zero_xmm)
+        + _emit_movabs(scratch, q0)
+        + _emit_mov_qword_mem_reg(out_reg, OUT_PV_OFFSET, scratch)
+        + _emit_mov_word_mem_imm(out_reg, OUT_PV_OFFSET + 8, w1)
+        + _emit_mov_qword_mem_reg(out_reg, OUT_PV_OFFSET + 0x10, zero_reg)
+        + _emit_mov_byte_mem_imm(
+            out_reg, OUT_PV_OFFSET + SSO_LEN_OFFSET, len(VERSION_BYTES)
+        )
+        + _emit_mov_qword_mem_reg(src_reg, SRC_PV_OFFSET + 0x10, zero_reg)
+        + _emit_movups_mem_xmm(src_reg, SRC_PV_OFFSET, zero_xmm)
+    )
+
+
+def _find_patch3_plan(
+    insns: Sequence[Insn],
+    targets: Dict[int, List[int]],
+    dead_start: int,
+    dead_end: int,
+) -> List[Tuple[int, bytes]]:
+    """Build jmp trampoline setting metadata.platform_version to VERSION."""
+    site_idx, out_reg, zero_reg, zero_xmm, src_reg = _find_patch3_site(insns)
 
     site_start = insns[site_idx].va
     after_ins = insns[site_idx + 4]
@@ -1335,13 +1493,8 @@ def _find_patch3_plan(
 
     # Pick a scratch GPR that resume_va unconditionally overwrites before read.
     if not (
-        not after_ins.twobyte
-        and after_ins.opcode == 0x8B
-        and not after_ins.has_66
-        and _has_no_extra_prefixes(after_ins)
-        and _is_reg_disp_mem(after_ins)
+        _match_insn(after_ins, opcode=0x8B, reg_disp=True, modrm_rm=src_reg)
         and _modrm_reg(after_ins) not in (out_reg, src_reg, zero_reg, RSP)
-        and _modrm_rm(after_ins) == src_reg
     ):
         raise PatchError(
             f"Instruction at resume VA 0x{resume_va:x} does not overwrite "
@@ -1350,19 +1503,8 @@ def _find_patch3_plan(
     scratch = _modrm_reg(after_ins)
 
     # Emit trampoline into the dead kUACHOverrideBlank block.
-    q0 = struct.unpack_from("<Q", VERSION_BYTES, 0)[0]
-    w1 = struct.unpack_from("<H", VERSION_BYTES[8:] + b"\x00", 0)[0]
-    tramp_body = (
-        _emit_movups_mem_xmm(out_reg, OUT_PV_OFFSET, zero_xmm)
-        + _emit_movabs(scratch, q0)
-        + _emit_mov_qword_mem_reg(out_reg, OUT_PV_OFFSET, scratch)
-        + _emit_mov_word_mem_imm(out_reg, OUT_PV_OFFSET + 8, w1)
-        + _emit_mov_qword_mem_reg(out_reg, OUT_PV_OFFSET + 0x10, zero_reg)
-        + _emit_mov_byte_mem_imm(
-            out_reg, OUT_PV_OFFSET + SSO_LEN_OFFSET, len(VERSION_BYTES)
-        )
-        + _emit_mov_qword_mem_reg(src_reg, SRC_PV_OFFSET + 0x10, zero_reg)
-        + _emit_movups_mem_xmm(src_reg, SRC_PV_OFFSET, zero_xmm)
+    tramp_body = _build_patch3_trampoline_body(
+        out_reg, src_reg, zero_reg, zero_xmm, scratch
     )
     jmp_back = _emit_jmp_rel32(dead_start + len(tramp_body), resume_va)
     trampoline = tramp_body + jmp_back
@@ -1420,150 +1562,86 @@ def _analyze_candidate(
     return func_start, patches
 
 
-def _has_patched_platform_insns(insns: Sequence[Insn]) -> bool:
-    """Match Patch 1A's emitted SSO len + 'Chrome O' + 'S\\0' sequence."""
-    os_q0 = struct.unpack_from("<Q", PLATFORM_BYTES, 0)[0]
-    os_w1 = struct.unpack_from("<H", PLATFORM_BYTES[8:] + b"\x00", 0)[0]
+def _has_patched_platform_insns(
+    buf: mmap.mmap, elf: Elf64, insns: Sequence[Insn]
+) -> bool:
+    """Match Patch 1A's emitted SSO len + platform string byte sequence."""
+    _unpack_sso9(PLATFORM_BYTES, "PLATFORM_BYTES")
+    if len(insns) < 4:
+        return False
+    func_end = insns[-1].va + insns[-1].size
     for i in range(len(insns) - 3):
-        a, b, c, d = insns[i:i + 4]
-        if not (
-            not a.twobyte
-            and a.opcode == 0xC6
-            and not a.has_66
-            and not (a.rex & 8)
-            and _has_no_extra_prefixes(a)
-            and _is_rbp_disp_mem(a)
-            and a.imm == len(PLATFORM_BYTES)
+        a = insns[i]
+        if not _match_insn(
+            a,
+            opcode=0xC6,
+            rex_w=False,
+            rbp_disp=True,
+            imm=len(PLATFORM_BYTES),
         ):
             continue
-        base_disp = a.disp - SSO_LEN_OFFSET
-        if (
-            not b.twobyte
-            and b.opcode == 0xB8
-            and bool(b.rex & 8)
-            and not (b.rex & 1)
-            and not b.has_66
-            and _has_no_extra_prefixes(b)
-            and b.imm == os_q0
-            and not c.twobyte
-            and c.opcode == 0x89
-            and bool(c.rex & 8)
-            and not c.has_66
-            and _has_no_extra_prefixes(c)
-            and _is_rbp_disp_mem(c)
-            and _modrm_reg(c) == RAX
-            and c.disp == base_disp
-            and not d.twobyte
-            and d.opcode == 0xC7
-            and d.has_66
-            and not (d.rex & 8)
-            and _has_no_extra_prefixes(d)
-            and _is_rbp_disp_mem(d)
-            and d.disp == base_disp + 8
-            and d.imm == os_w1
-        ):
+        expected = _build_patch1a_payload(a.disp - SSO_LEN_OFFSET)
+        if a.va + len(expected) > func_end:
+            continue
+        off = elf.vaddr_to_offset(a.va, len(expected))
+        if off is not None and buf[off:off + len(expected)] == expected:
             return True
     return False
 
 
 def _has_patched_trampoline(
+    buf: mmap.mmap,
+    elf: Elf64,
     insns: Sequence[Insn],
     movabs_idx: int,
     targets: Dict[int, List[int]],
     func_start: int,
     func_end: int,
 ) -> bool:
-    """Verify all 9 instructions of Patch 3's trampoline at movabs_idx-1."""
+    """Verify Patch 3's 8-insn trampoline body + in-function jmp at t0."""
     if movabs_idx == 0 or movabs_idx + 8 > len(insns):
         return False
-    pv_q0 = struct.unpack_from("<Q", VERSION_BYTES, 0)[0]
-    pv_w1 = struct.unpack_from("<H", VERSION_BYTES[8:] + b"\x00", 0)[0]
-    t0, t1, t2, t3, t4, t5, t6, t7, t8 = insns[movabs_idx - 1:movabs_idx + 8]
+    t0, t1, _t2, _t3, t4, _t5, t6, _t7, t8 = insns[
+        movabs_idx - 1:movabs_idx + 8
+    ]
     if t0.va not in targets:
         return False
     if not (
-        t0.twobyte
-        and t0.opcode == 0x11
-        and not t0.has_66
-        and _has_no_extra_prefixes(t0)
-        and _is_reg_disp_mem(t0)
-        and t0.disp == OUT_PV_OFFSET
-    ):
-        return False
-    out_reg = _modrm_rm(t0)
-    zero_xmm = _modrm_reg(t0)
-    if not (
-        not t1.twobyte
-        and 0xB8 <= t1.opcode <= 0xBF
-        and bool(t1.rex & 8)
-        and not t1.has_66
-        and _has_no_extra_prefixes(t1)
-        and t1.imm == pv_q0
-    ):
-        return False
-    scratch = (t1.opcode - 0xB8) | (8 if (t1.rex & 1) else 0)
-    return (
-        not t2.twobyte
-        and t2.opcode == 0x89
-        and bool(t2.rex & 8)
-        and not t2.has_66
-        and _has_no_extra_prefixes(t2)
-        and _is_reg_disp_mem(t2)
-        and _modrm_rm(t2) == out_reg
-        and _modrm_reg(t2) == scratch
-        and t2.disp == OUT_PV_OFFSET
-        and not t3.twobyte
-        and t3.opcode == 0xC7
-        and t3.has_66
-        and not (t3.rex & 8)
-        and _has_no_extra_prefixes(t3)
-        and _is_reg_disp_mem(t3)
-        and _modrm_rm(t3) == out_reg
-        and t3.disp == OUT_PV_OFFSET + 8
-        and t3.imm == pv_w1
-        and not t4.twobyte
-        and t4.opcode == 0x89
-        and bool(t4.rex & 8)
-        and not t4.has_66
-        and _has_no_extra_prefixes(t4)
-        and _is_reg_disp_mem(t4)
-        and _modrm_rm(t4) == out_reg
-        and t4.disp == OUT_PV_OFFSET + 0x10
-        and not t5.twobyte
-        and t5.opcode == 0xC6
-        and not t5.has_66
-        and not (t5.rex & 8)
-        and _has_no_extra_prefixes(t5)
-        and _is_reg_disp_mem(t5)
-        and _modrm_rm(t5) == out_reg
-        and t5.disp == OUT_PV_OFFSET + SSO_LEN_OFFSET
-        and t5.imm == len(VERSION_BYTES)
-        and not t6.twobyte
-        and t6.opcode == 0x89
-        and bool(t6.rex & 8)
-        and not t6.has_66
-        and _has_no_extra_prefixes(t6)
-        and _is_reg_disp_mem(t6)
-        and _modrm_reg(t6) == _modrm_reg(t4)
-        and t6.disp == SRC_PV_OFFSET + 0x10
-        and t7.twobyte
-        and t7.opcode == 0x11
-        and not t7.has_66
-        and _has_no_extra_prefixes(t7)
-        and _is_reg_disp_mem(t7)
-        and _modrm_rm(t7) == _modrm_rm(t6)
-        and _modrm_reg(t7) == zero_xmm
-        and t7.disp == SRC_PV_OFFSET
-        and t8.is_uncond_jmp
+        t8.is_uncond_jmp
         and t8.target is not None
         and func_start <= t8.target < func_end
+    ):
+        return False
+    if not (
+        _match_insn(
+            t0, twobyte=True, opcode=0x11, reg_disp=True, disp=OUT_PV_OFFSET
+        )
+        and _match_insn(t1, rex_w=True)
+        and 0xB8 <= t1.opcode <= 0xBF
+        and _match_insn(t4, opcode=0x89, rex_w=True, reg_disp=True)
+        and _match_insn(t6, opcode=0x89, rex_w=True, reg_disp=True)
+    ):
+        return False
+
+    out_reg = _mem_base_reg(t0)
+    zero_xmm = _modrm_reg(t0)
+    scratch = (t1.opcode - 0xB8) | (8 if (t1.rex & 1) else 0)
+    zero_reg = _modrm_reg(t4)
+    src_reg = _mem_base_reg(t6)
+    expected = _build_patch3_trampoline_body(
+        out_reg, src_reg, zero_reg, zero_xmm, scratch
     )
+    if t0.va + len(expected) != t8.va:
+        return False
+    off = elf.vaddr_to_offset(t0.va, len(expected))
+    return off is not None and buf[off:off + len(expected)] == expected
 
 
 def _is_already_patched(buf: mmap.mmap, elf: Elf64) -> bool:
     """Detect a binary previously patched by this script."""
     text = elf.text
-    pv_q0 = struct.pack("<Q", struct.unpack_from("<Q", VERSION_BYTES, 0)[0])
+    pv_q0_int, _ = _unpack_sso9(VERSION_BYTES, "VERSION_BYTES")
+    pv_q0 = struct.pack("<Q", pv_q0_int)
 
     idx = text.sh_offset
     matches = 0
@@ -1593,8 +1671,10 @@ def _is_already_patched(buf: mmap.mmap, elf: Elf64) -> bool:
         if movabs_idx is None:
             continue
         targets = _collect_branch_targets(insns, func_start, func_end)
-        if _has_patched_platform_insns(insns) and _has_patched_trampoline(
-            insns, movabs_idx, targets, func_start, func_end
+        if _has_patched_platform_insns(
+            buf, elf, insns
+        ) and _has_patched_trampoline(
+            buf, elf, insns, movabs_idx, targets, func_start, func_end
         ):
             matches += 1
     return matches == 1
@@ -1602,6 +1682,8 @@ def _is_already_patched(buf: mmap.mmap, elf: Elf64) -> bool:
 
 def plan_patches(buf: mmap.mmap) -> Tuple[str, List[Tuple[int, bytes]], Elf64]:
     """Return (status, patches, elf) for 'patched' or 'unpatched'."""
+    _unpack_sso9(PLATFORM_BYTES, "PLATFORM_BYTES")
+    _unpack_sso9(VERSION_BYTES, "VERSION_BYTES")
     elf = parse_elf64(buf)
     str_va = find_anchor_string_va(buf, elf)
     feat_va = find_feature_struct_va(buf, elf, str_va)
@@ -1723,11 +1805,13 @@ def _open_regular_nofollow(path: str) -> Tuple[int, int]:
 
 
 def _build_parser() -> argparse.ArgumentParser:
+    platform = PLATFORM_BYTES.decode("ascii", errors="replace")
+    version = VERSION_BYTES.decode("ascii", errors="replace")
     parser = argparse.ArgumentParser(
         description=(
             "Patch embedder_support::GetUserAgentMetadata() in a Linux "
             "x86-64 Chrome binary so User-Agent Client Hints report "
-            'platform "Chrome OS" and platformVersion "14541.0.0" with '
+            f'platform "{platform}" and platformVersion "{version}" with '
             "--user-agent."
         )
     )
