@@ -349,6 +349,7 @@ def _scan_rela_section(
 def _scan_relr_section(
     buf: mmap.mmap, elf: Elf64, sec: Section, target_va: int
 ) -> List[int]:
+    """Find SHT_RELR relocation VAs whose target equals target_va."""
     if sec.sh_entsize != 8:
         raise PatchError(
             f"Invalid SHT_RELR sh_entsize {sec.sh_entsize} in {sec.name}."
@@ -367,6 +368,8 @@ def _scan_relr_section(
             f"Malformed SHT_RELR in {sec.name}: bitmap before address."
         )
 
+    # Pass 1: compute [min_va, max_va] across 8-byte address words (bit 0 = 0)
+    # and 63-slot (63 * 8 byte) bitmap words (bit 0 = 1).
     min_va = words[0]
     max_va = words[0] + 8
     where = 0
@@ -382,6 +385,8 @@ def _scan_relr_section(
             if where > max_va:
                 max_va = where
 
+    # Pass 2: scan only elf.alloc_sections ranges intersecting [min_va, max_va]
+    # with buf.find for target_va, then sort and deduplicate cand_vas.
     needle = struct.pack("<Q", target_va)
     cand_vas: List[int] = []
     for s in elf.alloc_sections:
@@ -406,6 +411,8 @@ def _scan_relr_section(
     cand_min = cand_vas[0]
     cand_max = cand_vas[-1]
 
+    # Pass 3: re-walk RELR words with bisect.bisect_left, check 8-byte
+    # alignment, and test bit (diff >> 3) + 1 (bit 0 marks a bitmap word).
     hits: List[int] = []
     where = 0
     for entry in words:
@@ -459,6 +466,8 @@ def find_rip_lea_xrefs(buf: mmap.mmap, elf: Elf64, target_va: int) -> List[int]:
     text = elf.text
     t_off = text.sh_offset
     t_end = text.end_offset
+    # 7-byte RIP-relative LEA satisfies VA + 7 + disp == target_va, rewritten
+    # as disp == const_c - ioff; clamp [min_ins, max_ins] to signed 32-bit.
     const_c = target_va - text.sh_addr - 7 + t_off
     min_ins = max(t_off, const_c - 0x7FFFFFFF)
     max_ins = min(t_end - 7, const_c + 0x80000000)
@@ -471,6 +480,9 @@ def find_rip_lea_xrefs(buf: mmap.mmap, elf: Elf64, target_va: int) -> List[int]:
     hits: List[int] = []
     ins_off = min_ins
     while ins_off <= max_ins:
+        # 64 KiB chunks (d_min = d_max & ~0xFFFF) hold upper 16 disp32 bits
+        # constant; buf.find matches that 2-byte suffix at ioff + 5..ioff + 7
+        # before checking REX (0x48/0x4C), 0x8D, ModRM, and exact disp32.
         d_max = const_c - ins_off
         d_min = d_max & ~0xFFFF
         chunk_max_ins = min(max_ins, ins_off + (d_max - d_min))
