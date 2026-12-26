@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline unit tests for .scripts/update-mail-mcp.sh and cargo_crates.py.
+# Offline unit tests for .scripts/update-mail-mcp.sh.
 
 set -euo pipefail
 
