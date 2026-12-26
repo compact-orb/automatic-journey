@@ -437,7 +437,7 @@ class TestRustVersionExtraction(unittest.TestCase):
         self.assertIn("missing rust-version", str(ctx.exception))
 
     def test_invalid_versions_and_non_strings_rejected(self) -> None:
-        bad_docs = [
+        bad_docs: list[dict[str, object]] = [
             {"package": {"rust-version": "1.98.0.1"}},
             {"workspace": {"package": {"rust-version": "1.98.0.1"}}},
             {"package": {"rust-version": True}},

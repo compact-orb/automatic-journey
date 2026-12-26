@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Offline unit tests for .scripts/publish-release.sh and
-# .scripts/release_asset_digest.py.
+# Offline unit tests for .scripts/publish-release.sh.
 
 set -euo pipefail
 
@@ -19,11 +18,6 @@ trap 'rm --force --recursive "${TMP_DIR}"' EXIT
 
 run_under_ci_bash() {
     "${BASH}" --noprofile --norc -eo pipefail "$@"
-}
-
-test_release_asset_digest_unit_tests() {
-    PYTHONDONTWRITEBYTECODE=1 \
-        python3 -m unittest "${TESTS_DIR}/test_release_asset_digest.py"
 }
 
 _assert_publish_err() {
@@ -721,7 +715,6 @@ test_publish_release_upload_and_stub_direct() {
         "publish_release preserves pre-defined net_retry stub"
 }
 
-test_release_asset_digest_unit_tests
 test_publish_release_cli_and_source_guard
 test_publish_release_validation
 test_publish_release_create_and_recovery

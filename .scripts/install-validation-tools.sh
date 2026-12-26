@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Install python3-yaml and shellcheck for repository linting.
+# Install flake8, mypy, python3-yaml, and shellcheck for repository linting.
 
 usage() {
     printf '%s\n' \
         'Usage: install-validation-tools.sh [options]' \
         '' \
-        'Install python3-yaml and shellcheck for repository linting.' \
+        'Install flake8, mypy, python3-yaml, and shellcheck for' \
+        'repository linting.' \
         '' \
         'Options:' \
         '  --help, -h  Show this help message'
@@ -33,7 +34,9 @@ main() {
         esac
     done
 
-    if ! command -v shellcheck >/dev/null 2>&1 ||
+    if ! command -v flake8 >/dev/null 2>&1 ||
+        ! command -v mypy >/dev/null 2>&1 ||
+        ! command -v shellcheck >/dev/null 2>&1 ||
         ! python3 -c 'import yaml' 2>/dev/null; then
         local -a apt_opts=(
             --option=Acquire::Retries=5
@@ -46,6 +49,8 @@ main() {
             --no-install-recommends \
             "${apt_opts[@]}" \
             --yes \
+            flake8 \
+            mypy \
             python3-yaml \
             shellcheck
     fi

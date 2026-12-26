@@ -76,11 +76,6 @@ EOF
         --file="${fixtures_dir}/v0.7.5.tar.gz" --gzip "mail-mcp-0.7.5"
 }
 
-test_cargo_crates_unit_tests() {
-    PYTHONDONTWRITEBYTECODE=1 \
-        python3 -m unittest "${TESTS_DIR}/test_cargo_crates.py"
-}
-
 assert_mail_mcp_atomic_unchanged() {
     local work="${1}"
     local label="${2}"
@@ -618,7 +613,6 @@ test_mail_mcp_parallel_downloads() {
     fi
 }
 
-test_cargo_crates_unit_tests
 test_mail_mcp_happy_path_from_tags
 test_mail_mcp_download_and_git_dep_failures_atomic
 test_mail_mcp_checksum_failures_atomic

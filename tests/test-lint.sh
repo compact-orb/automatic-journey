@@ -571,6 +571,160 @@ test_check_functions_return_without_exiting() {
     cd "${saved_pwd}"
 }
 
+test_check_python_scripts_flake8_and_mypy() {
+    local py_repo="${TMP_DIR}/py-lint-repo"
+    local no_flake8_bin="${TMP_DIR}/no-flake8-bin"
+    local no_mypy_bin="${TMP_DIR}/no-mypy-bin"
+    local stdout_file="${TMP_DIR}/py-lint.out"
+    local stderr_file="${TMP_DIR}/py-lint.err"
+    local saved_pwd="${PWD}"
+    local rc=0
+
+    mkdir --parents "${py_repo}/.scripts" "${no_flake8_bin}" "${no_mypy_bin}"
+    cat > "${py_repo}/.scripts/ok.py" << 'EOF'
+def add(a: int, b: int) -> int:
+    return a + b
+EOF
+
+    local cmd
+    local py_real=""
+    if command -v /usr/bin/python3 >/dev/null 2>&1; then
+        py_real="/usr/bin/python3"
+    else
+        py_real="$(command -v python3)"
+    fi
+    for cmd in awk mktemp rm; do
+        ln --symbolic "$(command -v "${cmd}")" "${no_flake8_bin}/${cmd}"
+        ln --symbolic "$(command -v "${cmd}")" "${no_mypy_bin}/${cmd}"
+    done
+    ln --symbolic "${py_real}" "${no_flake8_bin}/python3"
+    ln --symbolic "${py_real}" "${no_mypy_bin}/python3"
+    ln --symbolic "$(command -v mypy)" "${no_flake8_bin}/mypy"
+    ln --symbolic "$(command -v flake8)" "${no_mypy_bin}/flake8"
+
+    cd "${py_repo}"
+
+    rc=0
+    check_python_scripts >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "0" "${rc}" "check_python_scripts passes on clean Python file"
+    assert_contains "$(cat "${stdout_file}")" "Checked 1 Python scripts." \
+        "check_python_scripts reports checked count"
+    if [[ -d "${py_repo}/.mypy_cache" ||
+        -d "${py_repo}/.scripts/__pycache__" ]]; then
+        fail "check_python_scripts left cache directories in repo"
+    fi
+
+    rc=0
+    PATH="${no_flake8_bin}" check_python_scripts \
+        >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" "check_python_scripts fails when flake8 is missing"
+    assert_contains "$(cat "${stderr_file}")" "ERROR: flake8 is required" \
+        "missing flake8 prints clear ERROR message"
+    assert_not_contains "$(cat "${stderr_file}")" "command not found" \
+        "missing flake8 omits raw command not found"
+
+    rc=0
+    PATH="${no_mypy_bin}" check_python_scripts \
+        >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" "check_python_scripts fails when mypy is missing"
+    assert_contains "$(cat "${stderr_file}")" "ERROR: mypy is required" \
+        "missing mypy prints clear ERROR message"
+    assert_not_contains "$(cat "${stderr_file}")" "command not found" \
+        "missing mypy omits raw command not found"
+
+    printf 'import os\n' > "${py_repo}/.scripts/ok.py"
+    rc=0
+    check_python_scripts >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" "check_python_scripts fails on flake8 unused import"
+    assert_contains "$(cat "${stdout_file}" "${stderr_file}")" "F401" \
+        "flake8 violation reports F401"
+
+    printf 'x: int = "bad"\n' > "${py_repo}/.scripts/ok.py"
+    rc=0
+    check_python_scripts >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" "check_python_scripts fails on mypy type error"
+    assert_contains "$(cat "${stdout_file}" "${stderr_file}")" "error:" \
+        "mypy violation reports type error"
+    if [[ -d "${py_repo}/.mypy_cache" ||
+        -d "${py_repo}/.scripts/__pycache__" ]]; then
+        fail "check_python_scripts left cache directories after failure"
+    fi
+
+    cd "${saved_pwd}"
+}
+
+test_run_offline_tests_python_discovery_and_replay() {
+    local suite_dir="${TMP_DIR}/offline-py"
+    local stdout_file="${TMP_DIR}/offline-py.out"
+    local stderr_file="${TMP_DIR}/offline-py.err"
+    local rc=0
+
+    mkdir --parents "${suite_dir}"
+
+    cat > "${suite_dir}/test-alpha.sh" << 'EOF'
+#!/usr/bin/env bash
+echo "alpha-ok"
+EOF
+    chmod +x "${suite_dir}/test-alpha.sh"
+
+    cat > "${suite_dir}/test_beta.py" << 'EOF'
+import unittest
+
+
+class BetaTest(unittest.TestCase):
+    def test_ok(self) -> None:
+        print("beta-ok")
+        self.assertEqual(1, 1)
+EOF
+    chmod -x "${suite_dir}/test_beta.py"
+
+    cat > "${suite_dir}/test_gamma.py" << 'EOF'
+import unittest
+
+
+class GammaTest(unittest.TestCase):
+    def test_ok(self) -> None:
+        print("gamma-ok")
+        self.assertEqual(2, 2)
+EOF
+    chmod -x "${suite_dir}/test_gamma.py"
+
+    LINT_JOBS=2 run_offline_tests "${suite_dir}" \
+        >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "run_offline_tests passes with mixed shell and non-exec Python suites"
+    assert_eq "$(printf 'alpha-ok\nbeta-ok\ngamma-ok')" \
+        "$(cat "${stdout_file}")" \
+        "run_offline_tests replays mixed shell and Python stdout in C order"
+    if [[ -d "${suite_dir}/__pycache__" ]]; then
+        fail "run_offline_tests created __pycache__ in Python test directory"
+    fi
+
+    cat > "${suite_dir}/test_fail.py" << 'EOF'
+import unittest
+
+
+class FailTest(unittest.TestCase):
+    def test_fail(self) -> None:
+        self.fail("py-boom")
+EOF
+    chmod -x "${suite_dir}/test_fail.py"
+
+    rc=0
+    LINT_JOBS=2 run_offline_tests "${suite_dir}" \
+        >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "run_offline_tests propagates failing Python unittest suite"
+    assert_contains "$(cat "${stderr_file}")" "AssertionError: py-boom" \
+        "run_offline_tests replays failing Python unittest stderr"
+    assert_eq "$(printf 'alpha-ok\nbeta-ok\ngamma-ok')" \
+        "$(cat "${stdout_file}")" \
+        "run_offline_tests still replays passing stdout on Python failure"
+    if [[ -d "${suite_dir}/__pycache__" ]]; then
+        fail "run_offline_tests created __pycache__ after Python failure"
+    fi
+}
+
 test_find_yaml_python
 test_check_profile_env_valid_and_ifs
 test_check_profile_env_errors
@@ -582,4 +736,6 @@ test_run_offline_tests_failure_and_errors
 test_check_script_source_guards_valid_and_missing
 test_check_script_source_guards_mutations_and_repo
 test_check_functions_return_without_exiting
+test_check_python_scripts_flake8_and_mypy
+test_run_offline_tests_python_discovery_and_replay
 echo "All lint tests passed."
