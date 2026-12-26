@@ -731,6 +731,8 @@ test_chrome_env_widevine_url_and_http_rejection() {
     local help_out rerun_out err_out before_manifest rc
 
     help_out="$("${SCRIPT_DIR}/update-chrome.sh" --help)"
+    assert_contains "${help_out}" "UA Client Hints patching" \
+        "update-chrome.sh --help documents UA Client Hints patching"
     assert_contains "${help_out}" "WIDEVINE_URL" \
         "update-chrome.sh --help documents WIDEVINE_URL"
 

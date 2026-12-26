@@ -143,6 +143,8 @@ src_install() {
 	"${EPYTHON}" "${FILESDIR}/patch-chrome-uach.py" \
 		"${ED}/${CHROME_HOME}/chrome" || \
 		die "Failed to patch Chrome UA Client Hints"
+	# Re-apply PaX markings; apply_patches_atomic() replaces the binary via
+	# os.replace() and drops prior markings.
 	pax-mark m "${ED}/${CHROME_HOME}/chrome"
 
 	einfo "Installing ChromeOS Atlas libwidevinecdm.so..."
