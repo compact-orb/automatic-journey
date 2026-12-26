@@ -12,7 +12,7 @@ DESCRIPTION="Windscribe WireGuard split-tunneler, P2P mesh, Unbound DoT DNS, and
 HOMEPAGE="https://github.com/compact-orb/glowing-computing-machine"
 SRC_URI="https://github.com/compact-orb/glowing-computing-machine/archive/refs/tags/v${PV}.tar.gz -> ${P}.tar.gz"
 
-LICENSE="MIT"
+LICENSE="Unlicense"
 SLOT="0"
 KEYWORDS="~amd64 ~arm64"
 IUSE="test"
