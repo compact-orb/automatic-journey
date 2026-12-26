@@ -1065,6 +1065,210 @@ class TestPatchChromeUach(unittest.TestCase):
                     self.assertEqual(rc, 2)
                     self.assertIn("Error:", err.getvalue())
 
+    def test_scan_relr_edge_cases(self) -> None:
+        def run_relr(
+            raw: bytes,
+            relr_sec: Any,
+            alloc_secs: list[Any],
+            target_va: int,
+        ) -> list[int]:
+            elf = patcher.Elf64(
+                len(raw),
+                [relr_sec, *alloc_secs],
+                alloc_secs[0],
+                alloc_secs[0],
+                alloc_secs,
+            )
+            with tempfile.TemporaryFile() as f:
+                f.write(raw)
+                f.flush()
+                with mmap.mmap(
+                    f.fileno(), 0, access=mmap.ACCESS_READ
+                ) as mm:
+                    return patcher._scan_relr_section(
+                        mm, elf, relr_sec, target_va
+                    )
+
+        target_va = RODATA_VA + 0x10
+        needle = struct.pack("<Q", target_va)
+
+        # Empty .relr.dyn returns [].
+        data_sec = patcher.Section(".data", 1, 3, DATA_VA, 0, 64, 0)
+        empty_relr = patcher.Section(".relr.dyn", 19, 2, 0, 0, 0, 8)
+        self.assertEqual(
+            run_relr(b"\x00" * 64, empty_relr, [data_sec], target_va), []
+        )
+
+        # Multiple bitmap hits, direct even hit, unaligned decoy, unset bit,
+        # and out-of-range target.
+        data = bytearray(0x600)
+        for rel in (0x00, 0x08, 0x10, 0x18, 0x23, 0x1F8, 0x208, 0x500):
+            data[rel:rel + 8] = needle
+        # Even entry at DATA_VA (+0x00), bitmap 1 sets bits 0 (+0x08),
+        # 2 (+0x18), 3 (+0x20), and 62 (+0x1F8) while leaving bit 1 (+0x10)
+        # unset; bitmap 2 sets bit 1 (+0x208).
+        bm1 = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 63) | 1
+        bm2 = (1 << 2) | 1
+        relr_bytes = struct.pack("<3Q", DATA_VA, bm1, bm2)
+        raw = bytes(data) + relr_bytes
+        data_sec = patcher.Section(".data", 1, 3, DATA_VA, 0, len(data), 0)
+        relr_sec = patcher.Section(
+            ".relr.dyn", 19, 2, 0, len(data), len(relr_bytes), 8
+        )
+        self.assertEqual(
+            run_relr(raw, relr_sec, [data_sec], target_va),
+            [
+                DATA_VA,
+                DATA_VA + 0x08,
+                DATA_VA + 0x18,
+                DATA_VA + 0x1F8,
+                DATA_VA + 0x208,
+            ],
+        )
+
+        # Target only present outside [min_va, max_va) returns [].
+        out_data = bytearray(0x600)
+        out_data[0x500:0x508] = needle
+        out_relr = struct.pack("<Q", DATA_VA)
+        out_raw = bytes(out_data) + out_relr
+        out_relr_sec = patcher.Section(
+            ".relr.dyn", 19, 2, 0, len(out_data), len(out_relr), 8
+        )
+        self.assertEqual(
+            run_relr(out_raw, out_relr_sec, [data_sec], target_va), []
+        )
+
+        # Overlapping alloc_sections must not duplicate hits.
+        overlap_a = patcher.Section(".data.a", 1, 3, DATA_VA, 0, 0x40, 0)
+        overlap_b = patcher.Section(
+            ".data.b", 1, 3, DATA_VA + 0x08, 0x08, 0x40, 0
+        )
+        single_relr = struct.pack("<2Q", DATA_VA, (1 << 1) | 1)
+        ov_raw = bytes(data[:0x48]) + single_relr
+        ov_relr_sec = patcher.Section(
+            ".relr.dyn", 19, 2, 0, 0x48, len(single_relr), 8
+        )
+        self.assertEqual(
+            run_relr(ov_raw, ov_relr_sec, [overlap_a, overlap_b], target_va),
+            [DATA_VA, DATA_VA + 0x08],
+        )
+
+        # Overlapping repeating needle bytes (idx = pos + 1).
+        rep_target = 0x0101010101010101
+        rep_data = b"\x01" * 24
+        rep_relr = struct.pack("<2Q", DATA_VA, (1 << 1) | (1 << 2) | 1)
+        rep_raw = rep_data + rep_relr
+        rep_data_sec = patcher.Section(".data", 1, 3, DATA_VA, 0, 24, 0)
+        rep_relr_sec = patcher.Section(
+            ".relr.dyn", 19, 2, 0, 24, len(rep_relr), 8
+        )
+        self.assertEqual(
+            run_relr(rep_raw, rep_relr_sec, [rep_data_sec], rep_target),
+            [DATA_VA, DATA_VA + 8, DATA_VA + 16],
+        )
+
+    def test_find_rip_lea_xrefs_edge_cases(self) -> None:
+        def run_lea(
+            code: bytes,
+            text_va: int,
+            target_va: int,
+            text_off: int = 16,
+        ) -> list[int]:
+            raw = (b"\xcc" * text_off) + code
+            sec = patcher.Section(
+                ".text", 1, 6, text_va, text_off, len(code), 0
+            )
+            elf = patcher.Elf64(len(raw), [sec], sec, sec, [sec])
+            with tempfile.TemporaryFile() as f:
+                f.write(raw)
+                f.flush()
+                with mmap.mmap(
+                    f.fileno(), 0, access=mmap.ACCESS_READ
+                ) as mm:
+                    return patcher.find_rip_lea_xrefs(mm, elf, target_va)
+
+        def ref_scan(code: bytes, text_va: int, target_va: int) -> list[int]:
+            out: list[int] = []
+            for i in range(max(0, len(code) - 6)):
+                if (
+                    code[i] in (0x48, 0x4C)
+                    and code[i + 1] == 0x8D
+                    and (code[i + 2] & 0xC7) == 0x05
+                ):
+                    (disp,) = struct.unpack_from("<i", code, i + 3)
+                    if text_va + i + 7 + disp == target_va:
+                        out.append(text_va + i)
+            return out
+
+        # Short .text (< 7 bytes) returns [].
+        for n in (1, 6):
+            self.assertEqual(run_lea(b"\x90" * n, TEXT_VA, DATA_VA), [])
+
+        # Positive/negative displacements, 64 KiB page boundaries, both REX
+        # prefixes, and decoys verified against reference scan.
+        base_va = 0x100000
+        target_va = 0x110020
+        code = bytearray(b"\x90" * 0x20100)
+        placements = [
+            (0x00019, 0),   # disp = +0x10000 (0x48)
+            (0x00020, 8),   # disp = +0xFFFF  (0x4C)
+            (0x10019, 7),   # disp = 0        (0x48)
+            (0x10020, 15),  # disp = -7       (0x4C)
+            (0x20019, 3),   # disp = -0x10000 (0x48)
+            (0x20020, 11),  # disp = -0x10007 (0x4C)
+        ]
+        for off, reg in placements:
+            code[off:off + 7] = _lea_reg_rip(reg, base_va + off, target_va)
+        # Non-matching decoys (wrong REX 0x49, non-RIP ModRM 0x45).
+        decoy = bytearray(_lea_reg_rip(0, base_va + 0x100, target_va))
+        decoy[0] = 0x49
+        code[0x100:0x107] = decoy
+        decoy2 = bytearray(_lea_reg_rip(0, base_va + 0x120, target_va))
+        decoy2[2] = 0x45
+        code[0x120:0x127] = decoy2
+
+        expected = [base_va + off for off, _ in placements]
+        self.assertEqual(run_lea(bytes(code), base_va, target_va), expected)
+        self.assertEqual(ref_scan(bytes(code), base_va, target_va), expected)
+
+        # Exact disp == -1 and disp == -0x10001 boundaries.
+        for disp in (-1, -0x10001):
+            with self.subTest(disp=disp):
+                ins = _lea_reg_rip(0, base_va, base_va + 7 + disp)
+                self.assertEqual(
+                    run_lea(ins, base_va, base_va + 7 + disp), [base_va]
+                )
+
+        # Signed 32-bit displacement limits.
+        hi_base = 0x100000000
+        for disp, should_hit in (
+            (0x7FFFFFFF, True),
+            (0x80000000, False),
+            (-0x80000000, True),
+            (-0x80000001, False),
+        ):
+            with self.subTest(limit_disp=disp):
+                if should_hit:
+                    ins = _lea_reg_rip(0, hi_base, hi_base + 7 + disp)
+                    want = [hi_base]
+                else:
+                    ins = b"\x48\x8d\x05" + struct.pack("<I", disp & 0xFFFFFFFF)
+                    want = []
+                self.assertEqual(
+                    run_lea(ins, hi_base, hi_base + 7 + disp), want
+                )
+
+        # Overlapping high-16-bit byte runs (b"\x00\x00" and b"\xff\xff").
+        for fill, disp in ((0x00, 0x00000000), (0xFF, -0x00000001)):
+            with self.subTest(fill=hex(fill)):
+                buf = bytearray([fill] * 32)
+                off = 8
+                tgt = base_va + off + 7 + disp
+                buf[off:off + 7] = _lea_reg_rip(12, base_va + off, tgt)
+                self.assertEqual(
+                    run_lea(bytes(buf), base_va, tgt), [base_va + off]
+                )
+
     def test_cli_help(self) -> None:
         proc = subprocess.run(
             [sys.executable, "-B", str(PATCHER_PATH), "--help"],

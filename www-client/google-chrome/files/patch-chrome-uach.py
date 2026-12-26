@@ -9,6 +9,7 @@ headers report platform "Chrome OS" and platformVersion "14541.0.0" even when
 from __future__ import annotations
 
 import argparse
+import bisect
 from dataclasses import dataclass
 import errno
 import io
@@ -318,45 +319,80 @@ def _scan_relr_section(
         raise PatchError(
             f"Section {sec.name} size is not a multiple of 8 bytes."
         )
-    hits: List[int] = []
+    if sec.sh_size == 0:
+        return []
+
+    nwords = sec.sh_size // 8
+    words = struct.unpack_from(f"<{nwords}Q", buf, sec.sh_offset)
+    if (words[0] & 1) != 0:
+        raise PatchError(
+            f"Malformed SHT_RELR in {sec.name}: bitmap before address."
+        )
+
+    min_va = words[0]
+    max_va = words[0] + 8
+    where = 0
+    for entry in words:
+        if (entry & 1) == 0:
+            if entry < min_va:
+                min_va = entry
+            where = entry + 8
+            if where > max_va:
+                max_va = where
+        else:
+            where += 63 * 8
+            if where > max_va:
+                max_va = where
+
     needle = struct.pack("<Q", target_va)
-    where: Optional[int] = None
-    cached_sec: Optional[Section] = None
+    cand_vas: List[int] = []
+    for s in elf.alloc_sections:
+        span_start = max(s.sh_addr, min_va)
+        span_end = min(s.end_addr, max_va)
+        if span_end - span_start < 8:
+            continue
+        start_off = s.sh_offset + (span_start - s.sh_addr)
+        end_off = s.sh_offset + (span_end - s.sh_addr)
+        idx = start_off
+        while True:
+            pos = buf.find(needle, idx, end_off)
+            if pos == -1:
+                break
+            cand_vas.append(s.sh_addr + (pos - s.sh_offset))
+            idx = pos + 1
 
-    def check_addr(va: int) -> None:
-        nonlocal cached_sec
-        s = cached_sec
-        if s is None or not (s.sh_addr <= va and va + 8 <= s.end_addr):
-            s = None
-            for cand in elf.alloc_sections:
-                if cand.sh_addr <= va and va + 8 <= cand.end_addr:
-                    s = cand
-                    break
-            cached_sec = s
-        if s is None:
-            return
-        off = s.sh_offset + (va - s.sh_addr)
-        if buf[off:off + 8] == needle:
-            hits.append(va)
+    if not cand_vas:
+        return []
+    cand_vas = sorted(set(cand_vas))
+    n_cands = len(cand_vas)
+    cand_min = cand_vas[0]
+    cand_max = cand_vas[-1]
 
-    for off in range(sec.sh_offset, sec.end_offset, 8):
-        (entry,) = struct.unpack_from("<Q", buf, off)
+    hits: List[int] = []
+    where = 0
+    for entry in words:
         if (entry & 1) == 0:
             where = entry
-            check_addr(where)
+            if cand_min <= where <= cand_max:
+                ci = bisect.bisect_left(cand_vas, where)
+                if ci < n_cands and cand_vas[ci] == where:
+                    hits.append(where)
             where += 8
         else:
-            if where is None:
-                raise PatchError(
-                    f"Malformed SHT_RELR in {sec.name}: bitmap before address."
-                )
-            bits = entry >> 1
-            while bits:
-                lsb = bits & -bits
-                bit_idx = lsb.bit_length() - 1
-                check_addr(where + bit_idx * 8)
-                bits ^= lsb
-            where += 63 * 8
+            end_where = where + 63 * 8
+            if end_where > cand_min and where <= cand_max:
+                ci = bisect.bisect_left(cand_vas, where)
+                while ci < n_cands:
+                    cand = cand_vas[ci]
+                    if cand >= end_where:
+                        break
+                    diff = cand - where
+                    if (diff & 7) == 0 and (
+                        (entry >> ((diff >> 3) + 1)) & 1
+                    ):
+                        hits.append(cand)
+                    ci += 1
+            where = end_where
     return hits
 
 
@@ -383,23 +419,42 @@ def find_feature_struct_va(buf: mmap.mmap, elf: Elf64, str_va: int) -> int:
 def find_rip_lea_xrefs(buf: mmap.mmap, elf: Elf64, target_va: int) -> List[int]:
     """Scan .text for RIP-relative LEA instructions targeting target_va."""
     text = elf.text
-    hits: List[int] = []
     t_off = text.sh_offset
     t_end = text.end_offset
-    for prefix in (b"\x48\x8d", b"\x4c\x8d"):
-        idx = t_off
+    const_c = target_va - text.sh_addr - 7 + t_off
+    min_ins = max(t_off, const_c - 0x7FFFFFFF)
+    max_ins = min(t_end - 7, const_c + 0x80000000)
+    if min_ins > max_ins:
+        return []
+
+    pack_u16 = struct.Struct("<H").pack
+    unpack_i32 = struct.Struct("<i").unpack_from
+    va_base = text.sh_addr - t_off
+    hits: List[int] = []
+    ins_off = min_ins
+    while ins_off <= max_ins:
+        d_max = const_c - ins_off
+        d_min = d_max & ~0xFFFF
+        chunk_max_ins = min(max_ins, ins_off + (d_max - d_min))
+        needle = pack_u16((d_max >> 16) & 0xFFFF)
+        idx = ins_off + 5
+        end_pos = chunk_max_ins + 7
         while True:
-            pos = buf.find(prefix, idx, t_end)
-            if pos == -1 or pos + 7 > t_end:
+            pos = buf.find(needle, idx, end_pos)
+            if pos == -1:
                 break
-            modrm = buf[pos + 2]
-            if (modrm & 0xC7) == 0x05:
-                (disp,) = struct.unpack_from("<i", buf, pos + 3)
-                ins_va = text.sh_addr + (pos - t_off)
-                if ins_va + 7 + disp == target_va:
-                    hits.append(ins_va)
-            idx = pos + 2
-    hits.sort()
+            ioff = pos - 5
+            rex = buf[ioff]
+            if (
+                (rex == 0x48 or rex == 0x4C)
+                and buf[ioff + 1] == 0x8D
+                and (buf[ioff + 2] & 0xC7) == 0x05
+            ):
+                (disp,) = unpack_i32(buf, ioff + 3)
+                if disp == const_c - ioff:
+                    hits.append(va_base + ioff)
+            idx = pos + 1
+        ins_off = chunk_max_ins + 1
     return hits
 
 
