@@ -147,10 +147,36 @@ test_git_crates_manifest_coverage() {
     done <<< "${out}"
 }
 
+test_systemd_unit_invariants() {
+    local unit_file="${EBUILD_DIR}/files/vaultwarden-1.33.2.service"
+    local content
+
+    if [[ ! -f "${unit_file}" ]]; then
+        fail "missing systemd unit at ${unit_file}"
+    fi
+    content="$(cat "${unit_file}")"
+
+    assert_contains "${content}" "Restart=on-failure" \
+        "vaultwarden service keeps Restart=on-failure invariant"
+    assert_contains "${content}" "RestartSec=5s" \
+        "vaultwarden service keeps RestartSec=5s invariant"
+    assert_contains "${content}" "ProtectSystem=strict" \
+        "vaultwarden service keeps ProtectSystem=strict invariant"
+    assert_contains "${content}" "LogsDirectory=%N" \
+        "vaultwarden service keeps LogsDirectory=%N invariant"
+    assert_contains "${content}" "LogsDirectoryMode=0750" \
+        "vaultwarden service keeps LogsDirectoryMode=0750 invariant"
+    assert_contains "${content}" "ReadWritePaths=/var/lib/%N" \
+        "vaultwarden service keeps ReadWritePaths=/var/lib/%N invariant"
+    assert_not_contains "${content}" "-/var/log/%N/%N.log" \
+        "vaultwarden service omits file-level ReadWritePaths log entry"
+}
+
 assert_rust_min_ver_before_inherit_cargo "${EBUILD}" "vaultwarden"
 test_vaultwarden_dependencies_and_pkg_setup
 test_src_prepare_dies_when_db_conf_write_fails
 assert_filesdir_entries_exist "${EBUILD}" "${EBUILD_DIR}" "vaultwarden"
 test_metadata_upstream_exclusions
 test_git_crates_manifest_coverage
+test_systemd_unit_invariants
 echo "All vaultwarden ebuild tests passed."
