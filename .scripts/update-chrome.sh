@@ -138,7 +138,7 @@ assemble_manifest() {
     cp "${upstream_deb_manifest}" "${output_manifest}" || return 1
     printf '%s\n' "${widevine_manifest_line}" >> "${output_manifest}" ||
         return 1
-    sort --output="${output_manifest}" --unique "${output_manifest}"
+    LC_ALL=C sort --output="${output_manifest}" --unique "${output_manifest}"
 }
 
 count_manifest_dist_entries() {

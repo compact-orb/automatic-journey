@@ -409,6 +409,59 @@ test_chrome_manifest_helpers() {
     assert_eq "${expected}" "$(cat "${assembled}")" \
         "assemble_manifest sorts and deduplicates entries"
 
+    local sort_bin="${work}/sort-bin"
+    local sort_lc_log="${work}/sort-lc-all.log"
+    local real_sort=""
+    local utf8_locale=""
+    local test_locale=""
+    local deb_p1="google-chrome-stable_130.0.0.1-1_amd64.deb"
+    local deb_p10="google-chrome-stable_130.0.0.10-1_amd64.deb"
+    local locale_manifest="${work}/locale.Manifest"
+    local locale_expected=""
+
+    real_sort="$(command -v sort)"
+    mkdir --parents "${sort_bin}"
+    cat << EOF > "${sort_bin}/sort"
+#!/usr/bin/env bash
+printf '%s\n' "\${LC_ALL:-}" >> "${sort_lc_log}"
+exec "${real_sort}" "\${@}"
+EOF
+    chmod +x "${sort_bin}/sort"
+
+    utf8_locale="$(
+        locale --all-locales 2>/dev/null \
+            | grep --extended-regexp --max-count=1 '^en_US\.(utf8|UTF-8)$' \
+            || true
+    )"
+    test_locale="${utf8_locale:-POSIX}"
+
+    printf 'DIST %s 20 BLAKE2B cc SHA512 dd\n' "${deb_p10}" > "${upstream_deb}"
+    printf 'DIST %s 10 BLAKE2B 11 SHA512 22\n' "${deb_p1}" >> "${upstream_deb}"
+    (
+        export LC_ALL="${test_locale}"
+        export PATH="${sort_bin}:${PATH}"
+        assemble_manifest "${upstream_deb}" "${wv_line}" "${locale_manifest}"
+    )
+    assert_eq "C" "$(cat "${sort_lc_log}")" \
+        "assemble_manifest invokes sort with LC_ALL=C"
+
+    locale_expected="$(printf '%s\n%s\n%s' \
+        "DIST ${deb_p1} 10 BLAKE2B 11 SHA512 22" \
+        "DIST ${deb_p10} 20 BLAKE2B cc SHA512 dd" \
+        "${wv_line}")"
+    assert_eq "${locale_expected}" "$(cat "${locale_manifest}")" \
+        "assemble_manifest preserves C byte order with punctuation and digits"
+
+    if [[ -n "${utf8_locale}" ]]; then
+        (
+            export LC_ALL="${utf8_locale}"
+            assemble_manifest "${upstream_deb}" "${wv_line}" \
+                "${locale_manifest}"
+        )
+        assert_eq "${locale_expected}" "$(cat "${locale_manifest}")" \
+            "assemble_manifest keeps C byte order under ${utf8_locale}"
+    fi
+
     cat << EOF > "${count_file}"
 DIST ${deb_a} 10 BLAKE2B 11 SHA512 22
 DIST ${deb_a} 10 BLAKE2B 33 SHA512 44
