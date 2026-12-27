@@ -60,6 +60,23 @@ test_common_depend_and_derived_deps() {
         "DEPEND inherits >=gui-libs/libadwaita-1.6:1"
     assert_contains "${depend}" ">=media-libs/libsdl3-3.4" \
         "DEPEND inherits >=media-libs/libsdl3-3.4"
+
+    local -a subslot_deps=(
+        "dev-libs/capstone:="
+        "dev-libs/libutf8proc:="
+        "media-libs/libplacebo:="
+        "net-libs/webkit-gtk:6="
+        "virtual/minizip:="
+    )
+    local dep
+    for dep in "${subslot_deps[@]}"; do
+        assert_contains "${common_dep}" "${dep}" \
+            "COMMON_DEPEND includes ${dep}"
+        assert_contains "${rdepend}" "${dep}" \
+            "RDEPEND inherits ${dep}"
+        assert_contains "${depend}" "${dep}" \
+            "DEPEND inherits ${dep}"
+    done
 }
 
 _src_configure_cb() {

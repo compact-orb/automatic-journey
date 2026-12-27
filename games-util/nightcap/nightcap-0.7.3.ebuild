@@ -20,26 +20,26 @@ BDEPEND="
 	virtual/pkgconfig
 "
 COMMON_DEPEND="
-	dev-libs/capstone
+	dev-libs/capstone:=
 	dev-libs/elfutils
 	dev-libs/glib:2
-	dev-libs/libutf8proc
+	dev-libs/libutf8proc:=
 	dev-libs/libyaml
 	dev-libs/openssl:=
 	gui-libs/gtk:4
 	>=gui-libs/libadwaita-1.6:1
 	media-libs/fontconfig
 	media-libs/libglvnd
-	media-libs/libplacebo
+	media-libs/libplacebo:=
 	media-libs/libpng:0=
 	>=media-libs/libsdl3-3.4
 	media-libs/sdl3-ttf
 	media-libs/vulkan-loader
 	media-video/ffmpeg:=
 	net-libs/libsoup:3.0
-	net-libs/webkit-gtk:6
+	net-libs/webkit-gtk:6=
 	net-misc/curl
-	virtual/minizip
+	virtual/minizip:=
 	virtual/zlib:=
 "
 RDEPEND="
