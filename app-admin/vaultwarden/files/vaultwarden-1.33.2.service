@@ -9,6 +9,8 @@ Wants=network.target
 Environment=ENV_FILE=/etc/%N/%N.conf
 ExecStart=/usr/bin/%N
 WorkingDirectory=/var/lib/%N
+Restart=on-failure
+RestartSec=5s
 
 User=%N
 Group=%N
@@ -34,8 +36,10 @@ ProtectHome=true
 
 # set entire file system to read only except following paths
 ProtectSystem=strict
-ReadWritePaths=/var/lib/%N -/var/log/%N/%N.log
+ReadWritePaths=/var/lib/%N
 CacheDirectory=%N
+LogsDirectory=%N
+LogsDirectoryMode=0750
 
 # Set reasonable connection and process limits
 LimitNOFILE=1048576
