@@ -94,7 +94,7 @@ main() {
             >> "${staged_manifest}"
     done
 
-    sort --output="${staged_manifest}" --unique "${staged_manifest}"
+    LC_ALL=C sort --output="${staged_manifest}" --unique "${staged_manifest}"
 
     commit_staged_ebuild "${overlay_dir}" "windscribe-bin" \
         "${staged_ebuild}" "${target_ebuild}" "${template_ebuild}" \

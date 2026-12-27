@@ -88,10 +88,34 @@ test_windscribe_happy_path() {
     local work="${TMP_DIR}/ws-ok"
     local pkg_dir="${work}/repo/net-vpn/windscribe-bin"
     local expected_manifest="${work}/Manifest.expected"
+    local sort_lc_log="${work}/sort-lc-all.log"
+    local real_sort=""
+    local utf8_locale=""
+    local test_locale=""
 
     setup_windscribe_work "${work}"
 
+    real_sort="$(command -v sort)"
+    cat << EOF > "${work}/bin/sort"
+#!/usr/bin/env bash
+for arg in "\${@}"; do
+    if [[ "\${arg}" == --output=*/Manifest ]]; then
+        printf '%s\n' "\${LC_ALL:-}" >> "${sort_lc_log}"
+    fi
+done
+exec "${real_sort}" "\${@}"
+EOF
+    chmod +x "${work}/bin/sort"
+
+    utf8_locale="$(
+        locale --all-locales 2>/dev/null \
+            | grep --extended-regexp --max-count=1 '^en_US\.(utf8|UTF-8)$' \
+            || true
+    )"
+    test_locale="${utf8_locale:-POSIX}"
+
     CURL_FIXTURES_DIR="${work}/fixtures" \
+    LC_ALL="${test_locale}" \
     NET_CURL_RETRIES=0 \
     NET_RETRY_DELAY=0 \
     PATH="${work}/bin:${PATH}" \
@@ -103,12 +127,14 @@ test_windscribe_happy_path() {
     if [[ ! -f "${pkg_dir}/windscribe-bin-2.0.0.ebuild" ]]; then
         fail "update-windscribe.sh did not create new ebuild on success"
     fi
+    assert_eq "C" "$(cat "${sort_lc_log}")" \
+        "update-windscribe.sh invokes sort with LC_ALL=C"
     {
         expected_dist_line "${work}/fixtures/windscribe_2.0.0_amd64.deb" \
             "windscribe_2.0.0_amd64.deb"
         expected_dist_line "${work}/fixtures/windscribe_2.0.0_arm64.deb" \
             "windscribe_2.0.0_arm64.deb"
-    } | sort --unique > "${expected_manifest}"
+    } | LC_ALL=C sort --unique > "${expected_manifest}"
     if ! cmp --quiet "${expected_manifest}" "${pkg_dir}/Manifest"; then
         fail "update-windscribe.sh produced unexpected Manifest contents"
     fi
