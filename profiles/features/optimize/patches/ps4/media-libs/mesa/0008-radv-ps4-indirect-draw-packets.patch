@@ -1,4 +1,4 @@
-From dd266f0f630a34ebb50c22bcab8b0a9c3b510921 Mon Sep 17 00:00:00 2001
+From e72cc3b92e9bfe8eaf59d23878480ce8c8213002 Mon Sep 17 00:00:00 2001
 From: compact-orb <compact-orb@compact-orb.ovh>
 Date: Mon, 28 Dec 2026 09:35:33 +0800
 Subject: [PATCH 08/11] radv: use PS4 indirect multi-draw packet encodings
@@ -23,13 +23,27 @@ index ae10cb8..d3e61f3 100644
        case PKT3_DISPATCH_MESH_INDIRECT_MULTI:
        case PKT3_DISPATCH_TASKMESH_GFX:
 diff --git a/src/amd/common/ac_parse_ib.c b/src/amd/common/ac_parse_ib.c
-index 50cc803..5f175f0 100644
+index 50cc803..cd97597 100644
 --- a/src/amd/common/ac_parse_ib.c
 +++ b/src/amd/common/ac_parse_ib.c
-@@ -578,6 +578,12 @@ static void ac_parse_packet3(FILE *f, uint32_t header, struct ac_ib_parser *ib,
+@@ -578,6 +578,26 @@ static void ac_parse_packet3(FILE *f, uint32_t header, struct ac_ib_parser *ib,
               print_data_dword(f, ac_ib_get(ib), "unused");
        }
        break;
++   case PKT3_DRAW_INDIRECT_MULTI:
++   case PKT3_DRAW_INDEX_INDIRECT_MULTI:
++      if (count == 5 && (ib->family == CHIP_LIVERPOOL || ib->family == CHIP_GLADIUS)) {
++         print_named_value(f, "OFFSET", ac_ib_get(ib), 32);
++         print_named_value(f, "VERTEX_OFFSET_REG", ac_ib_get(ib), 32);
++         print_named_value(f, "START_INSTANCE_REG", ac_ib_get(ib), 32);
++         print_named_value(f, "COUNT", ac_ib_get(ib), 32);
++         print_named_value(f, "STRIDE", ac_ib_get(ib), 32);
++         ac_dump_reg(f, ib->gfx_level, ib->family, R_0287F0_VGT_DRAW_INITIATOR,
++                     ac_ib_get(ib), ~0);
++      } else {
++         ac_cp_print_packet_generated(ib, op, count);
++      }
++      break;
 +   case PKT3_DRAW_INDIRECT_COUNT_MULTI:
 +      ac_cp_print_packet_generated(ib, PKT3_DRAW_INDIRECT_MULTI, count);
 +      break;
