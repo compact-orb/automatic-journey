@@ -1,12 +1,12 @@
-From efea64d4ca504f6e6f2618408bc27550210b51e3 Mon Sep 17 00:00:00 2001
+From 8ec10628748e7f7e5765a2d18937827ae2b52fce Mon Sep 17 00:00:00 2001
 From: compact-orb <compact-orb@compact-orb.ovh>
-Date: Sun, 13 Dec 2026 00:00:56 +0800
-Subject: [PATCH 01/10] amd: add PS4 Liverpool and Gladius GPU identity
+Date: Mon, 28 Dec 2026 09:32:54 +0800
+Subject: [PATCH 01/11] amd: add PS4 Liverpool and Gladius GPU identity
 
 Map PCI IDs 0x9920/0x9922/0x9923 (CHIP_LIVERPOOL, PS4) and 0x9924
 (CHIP_GLADIUS, PS4 Pro), assign Starsha/Starshp ASIC revision subranges,
-slot CHIP_LIVERPOOL and CHIP_GLADIUS alongside Kaveri (GFX7), and set
-Liverpool/Gladius raster configurations.
+slot CHIP_LIVERPOOL and CHIP_GLADIUS alongside Kaveri (GFX7), set
+Liverpool/Gladius raster configurations, and enable RADV sparse residency.
 
 Origin: DionKill/ps4-video-archlinux (unspecified; patched Mesa sources: MIT)
 
@@ -132,6 +132,20 @@ index 3a023e1..fe982bb 100644
     CHIP_KABINI,
     CHIP_HAWAII,         /* Radeon 290, 390 */
     /* GFX8 (Volcanic Islands & Polaris) */
+diff --git a/src/amd/vulkan/radv_physical_device.c b/src/amd/vulkan/radv_physical_device.c
+index a59b99e..9052e70 100644
+--- a/src/amd/vulkan/radv_physical_device.c
++++ b/src/amd/vulkan/radv_physical_device.c
+@@ -103,7 +103,8 @@ radv_sparse_enabled(const struct radv_physical_device *pdev)
+    if (instance->queue_disable_flags & RADV_QUEUE_DISABLE_SPARSE)
+       return false;
+ 
+-   return pdev->info.has_sparse || (instance->experimental_flags & RADV_EXPERIMENTAL_SPARSE);
++   return pdev->info.has_sparse || pdev->info.family == CHIP_LIVERPOOL || pdev->info.family == CHIP_GLADIUS ||
++          (instance->experimental_flags & RADV_EXPERIMENTAL_SPARSE);
+ }
+ 
+ bool
 diff --git a/src/gallium/winsys/radeon/drm/radeon_surface.c b/src/gallium/winsys/radeon/drm/radeon_surface.c
 index 50742f6..3f74609 100644
 --- a/src/gallium/winsys/radeon/drm/radeon_surface.c

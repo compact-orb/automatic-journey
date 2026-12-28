@@ -1,7 +1,7 @@
-From 8db2fc397f6ff7bf744d65629e19e47d37305b55 Mon Sep 17 00:00:00 2001
+From 6253e5f4e92dfb5a2abb12ec66d29d6c7a1e9158 Mon Sep 17 00:00:00 2001
 From: compact-orb <compact-orb@compact-orb.ovh>
-Date: Sun, 13 Dec 2026 00:01:00 +0800
-Subject: [PATCH 09/10] radv: enforce 8 MiB min and 2x alloc for PS4 legacy GS
+Date: Mon, 28 Dec 2026 09:35:35 +0800
+Subject: [PATCH 11/11] radv: enforce 8 MiB min and 2x alloc for PS4 legacy GS
  rings
 
 PS4 VGT wraps legacy ES->GS / GS->VS rings at a larger size than RADV

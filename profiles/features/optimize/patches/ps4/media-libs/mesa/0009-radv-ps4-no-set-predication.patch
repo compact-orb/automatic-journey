@@ -1,7 +1,7 @@
-From 177ead6a9383df4eec66cbcdf5ad1f6616277fdb Mon Sep 17 00:00:00 2001
+From e0dd77bfea3cdbbd3c21f111a7dc1a0301bc17a3 Mon Sep 17 00:00:00 2001
 From: compact-orb <compact-orb@compact-orb.ovh>
-Date: Sun, 13 Dec 2026 00:00:59 +0800
-Subject: [PATCH 06/10] radv: disable SET_PREDICATION and conditional rendering
+Date: Mon, 28 Dec 2026 09:35:34 +0800
+Subject: [PATCH 09/11] radv: disable SET_PREDICATION and conditional rendering
  on PS4
 
 The PS4 CP firmware hangs on SET_PREDICATION BOOL64 packets. Disable
@@ -25,10 +25,10 @@ index 4b6c22b..4ad9b86 100644
     case FMASK_DECOMPRESS:
        pred_offset = 0; /* FMASK_DECOMPRESS is never predicated. */
 diff --git a/src/amd/vulkan/radv_cmd_buffer.c b/src/amd/vulkan/radv_cmd_buffer.c
-index 39ea218..0b40ba5 100644
+index 1edbe27..7028a56 100644
 --- a/src/amd/vulkan/radv_cmd_buffer.c
 +++ b/src/amd/vulkan/radv_cmd_buffer.c
-@@ -16164,6 +16164,10 @@ radv_emit_set_predication_state(struct radv_cmd_buffer *cmd_buffer, bool draw_vi
+@@ -16215,6 +16215,10 @@ radv_emit_set_predication_state(struct radv_cmd_buffer *cmd_buffer, bool draw_vi
     struct radv_cmd_stream *cs = cmd_buffer->cs;
     uint32_t op = 0;
  
@@ -40,10 +40,10 @@ index 39ea218..0b40ba5 100644
  
     if (va) {
 diff --git a/src/amd/vulkan/radv_image.c b/src/amd/vulkan/radv_image.c
-index 4dd653f..fb1cc0f 100644
+index cf2ac26..2950144 100644
 --- a/src/amd/vulkan/radv_image.c
 +++ b/src/amd/vulkan/radv_image.c
-@@ -865,7 +865,9 @@ radv_image_alloc_values(const struct radv_device *device, struct radv_image *ima
+@@ -868,7 +868,9 @@ radv_image_alloc_values(const struct radv_device *device, struct radv_image *ima
     if (image->vk.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT)
        return;
  
@@ -55,10 +55,10 @@ index 4dd653f..fb1cc0f 100644
        image->size += 8 * image->vk.mip_levels;
     }
 diff --git a/src/amd/vulkan/radv_physical_device.c b/src/amd/vulkan/radv_physical_device.c
-index 149baa6..07770d6 100644
+index fe2dd05..7293ec3 100644
 --- a/src/amd/vulkan/radv_physical_device.c
 +++ b/src/amd/vulkan/radv_physical_device.c
-@@ -849,7 +849,8 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device
+@@ -845,7 +845,8 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device
        .EXT_buffer_device_address = true,
        .EXT_calibrated_timestamps = radv_calibrated_timestamps_enabled(pdev),
        .EXT_color_write_enable = true,
@@ -68,7 +68,7 @@ index 149baa6..07770d6 100644
        .EXT_conservative_rasterization = pdev->info.gfx_level >= GFX9,
        .EXT_custom_border_color = true,
        .EXT_custom_resolve = true,
-@@ -1174,7 +1175,8 @@ radv_physical_device_get_features(const struct radv_physical_device *pdev, struc
+@@ -1170,7 +1171,8 @@ radv_physical_device_get_features(const struct radv_physical_device *pdev, struc
        .pushDescriptor = true,
  
        /* VK_EXT_conditional_rendering */

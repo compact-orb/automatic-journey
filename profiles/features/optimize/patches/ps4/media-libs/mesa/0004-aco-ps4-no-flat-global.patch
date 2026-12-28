@@ -1,13 +1,13 @@
-From 89d6d5153e5dccc5e75edb47c3928f4a5a0bc27d Mon Sep 17 00:00:00 2001
+From 212eb0b0ea15f3c6930e2eb363951e1e33162201 Mon Sep 17 00:00:00 2001
 From: compact-orb <compact-orb@compact-orb.ovh>
-Date: Sun, 13 Dec 2026 00:00:58 +0800
-Subject: [PATCH 03/10] aco: disable FLAT global memory ops on PS4
+Date: Mon, 28 Dec 2026 09:34:01 +0800
+Subject: [PATCH 04/11] aco: disable FLAT global memory ops on PS4
  Liverpool/Gladius
 
 FLAT memory instructions hang the PS4 GPU; route global loads, stores,
 and atomics through MUBUF with addr64 in ACO just like GFX6.
 
-Origin: blue0x1/ps4-multiboot (GPL-2.0; patched Mesa sources: MIT)
+Origin: DionKill/ps4-video-archlinux (ps4-aco-addressing.patch, unspecified; patched Mesa sources: MIT)
 
 diff --git a/src/amd/compiler/aco_ir.cpp b/src/amd/compiler/aco_ir.cpp
 index d8c5886..514b8c9 100644

@@ -1,7 +1,7 @@
-From c766319004483a6ae15280fbb71e7a1936d6e1a7 Mon Sep 17 00:00:00 2001
+From 16b69fbdcbe280fa3728770844256b6406458749 Mon Sep 17 00:00:00 2001
 From: compact-orb <compact-orb@compact-orb.ovh>
-Date: Sun, 13 Dec 2026 00:01:00 +0800
-Subject: [PATCH 08/10] radv: use PERSP_CENTER_ENA instead of LINE_STIPPLE_TEX
+Date: Mon, 28 Dec 2026 09:35:35 +0800
+Subject: [PATCH 10/11] radv: use PERSP_CENTER_ENA instead of LINE_STIPPLE_TEX
  on GFX6-7
 
 GFX7 hardware hangs when LINE_STIPPLE_TEX_ENA is set alone for dummy pixel
