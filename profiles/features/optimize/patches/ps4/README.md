@@ -22,6 +22,7 @@ are MIT).
 | `0009-radv-ps4-no-set-predication.patch` | Disable `SET_PREDICATION`, `VK_EXT_conditional_rendering`, and predicated FCE passes (CP firmware hangs on `BOOL64`). | [iHaiDeeZ/ps4-kit](https://github.com/iHaiDeeZ/ps4-kit) `0009`/`0011` (MIT) |
 | `0010-radv-gfx7-line-stipple-persp-center.patch` | Use `PERSP_CENTER_ENA` instead of `LINE_STIPPLE_TEX_ENA` on GFX6–7 to prevent SPI hangs on dummy pixel shaders. | [iHaiDeeZ/ps4-kit](https://github.com/iHaiDeeZ/ps4-kit) (MIT) |
 | `0011-radv-ps4-legacy-gs-ring-size.patch` | Enforce an 8 MiB minimum size and 2x backing allocation for legacy ES/GS rings to match PS4 VGT wrapping and prevent write VM faults. | [iHaiDeeZ/ps4-kit](https://github.com/iHaiDeeZ/ps4-kit) `0014`/`0021` (MIT) |
+| `0012-radv-ps4-no-compute-queue.patch` | Disable RADV async compute queues (`comp_1.x.y`) on Liverpool/Gladius so compute runs on the graphics queue. | Local (Unlicense) |
 
 ## Other packages
 
