@@ -310,7 +310,10 @@ class TestWorkflowAndActionValidators(unittest.TestCase):
                     },
                     self.tmp_dir,
                 )
-            self.assertIn("must set timeout-minutes", str(ctx.exception))
+            self.assertIn(
+                "must set timeout-minutes to a positive integer",
+                str(ctx.exception),
+            )
 
     def test_validate_workflows_and_actions_files(self) -> None:
         wf_dir = self.tmp_dir / ".github" / "workflows"

@@ -9,10 +9,10 @@ source "${_SYNC_CHROME_DIR}/lib-net.sh"
 # shellcheck source=.scripts/lib-gpg.sh
 source "${_SYNC_CHROME_DIR}/lib-gpg.sh"
 
-_SYNC_CHROME_DEFAULT_MIRROR="/tmp/gentoo-mirror"
 _SYNC_CHROME_DEFAULT_URL="https://github.com/gentoo-mirror/gentoo.git"
 _SYNC_CHROME_OUT_FILE=""
 _SYNC_CHROME_GPG_DIR=""
+_SYNC_CHROME_MIRROR_TMP_DIR=""
 
 _cleanup_sync_chrome_tmp() {
     if [[ -n "${_SYNC_CHROME_OUT_FILE:-}" ]]; then
@@ -21,6 +21,10 @@ _cleanup_sync_chrome_tmp() {
     if [[ -n "${_SYNC_CHROME_GPG_DIR:-}" ]]; then
         gpg_cleanup_homedir "${_SYNC_CHROME_GPG_DIR}"
         _SYNC_CHROME_GPG_DIR=""
+    fi
+    if [[ -n "${_SYNC_CHROME_MIRROR_TMP_DIR:-}" ]]; then
+        rm --force --recursive -- "${_SYNC_CHROME_MIRROR_TMP_DIR}"
+        _SYNC_CHROME_MIRROR_TMP_DIR=""
     fi
 }
 
@@ -37,7 +41,7 @@ Options:
 
 Environment:
   CHROME_MIRROR_DIR  Local mirror clone directory
-                     (default: /tmp/gentoo-mirror)
+                     (default: private 0700 temp directory under TMPDIR)
   GENTOO_MIRROR_URL  Gentoo mirror Git URL
                      (default: https://github.com/gentoo-mirror/gentoo.git)
   GH_TOKEN           Forwarded to check-chrome-upstream.sh and
@@ -52,9 +56,13 @@ EOF
 }
 
 clone_gentoo_mirror() {
-    local mirror_dir="${1:-${_SYNC_CHROME_DEFAULT_MIRROR}}"
+    local mirror_dir="${1:-}"
     local repo_url="${2:-${GENTOO_MIRROR_URL:-${_SYNC_CHROME_DEFAULT_URL}}}"
 
+    if [[ -z "${mirror_dir}" ]]; then
+        echo "Error: clone_gentoo_mirror requires a mirror_dir." >&2
+        return 1
+    fi
     rm --force --recursive -- "${mirror_dir}" || return
     net_git clone \
         --depth=1 \
@@ -116,12 +124,15 @@ main() {
         esac
     done
 
-    local mirror_dir="${CHROME_MIRROR_DIR:-${_SYNC_CHROME_DEFAULT_MIRROR}}"
+    local mirror_dir="${CHROME_MIRROR_DIR:-}"
     local repo_url="${GENTOO_MIRROR_URL:-${_SYNC_CHROME_DEFAULT_URL}}"
     local key_file="${_SYNC_CHROME_REPO_ROOT}/.github/keys/gentoo-release.asc"
 
     cd "${_SYNC_CHROME_REPO_ROOT}"
 
+    _SYNC_CHROME_OUT_FILE=""
+    _SYNC_CHROME_GPG_DIR=""
+    _SYNC_CHROME_MIRROR_TMP_DIR=""
     _SYNC_CHROME_OUT_FILE="$(mktemp)"
     trap _cleanup_sync_chrome_tmp EXIT
 
@@ -137,6 +148,11 @@ main() {
             return "${check_rc}"
             ;;
     esac
+
+    if [[ -z "${mirror_dir}" ]]; then
+        _SYNC_CHROME_MIRROR_TMP_DIR="$(mktemp --directory)"
+        mirror_dir="${_SYNC_CHROME_MIRROR_TMP_DIR}/gentoo-mirror"
+    fi
 
     NET_RETRY_LABEL="git clone" \
         net_retry clone_gentoo_mirror "${mirror_dir}" "${repo_url}"

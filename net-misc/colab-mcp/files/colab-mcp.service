@@ -11,7 +11,7 @@ Wants=network-online.target
 CapabilityBoundingSet=
 DynamicUser=yes
 # Optional non-secret overrides (bind address, logging, timeouts).
-EnvironmentFile=-/etc/colab-mcp/colab-mcp.env
+EnvironmentFile=-/etc/colab-mcp.env
 ExecStart=/usr/bin/colab-mcp
 # Pass /etc/colab-mcp read-only into $CREDENTIALS_DIRECTORY under DynamicUser.
 LoadCredential=colab-mcp:/etc/colab-mcp
@@ -48,7 +48,7 @@ SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 TasksMax=32
 TimeoutStopSec=30s
-Type=simple
+Type=exec
 UMask=0077
 WorkingDirectory=/var/lib/colab-mcp
 

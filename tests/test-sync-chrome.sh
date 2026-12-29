@@ -168,6 +168,10 @@ test_sync_chrome_help() {
         assert_eq "0" "${rc}" "sync-chrome.sh ${flag} exits 0"
         assert_contains "${sync_help}" "CHROME_MIRROR_DIR" \
             "sync-chrome.sh ${flag} documents CHROME_MIRROR_DIR"
+        assert_contains "${sync_help}" "private 0700 temp directory" \
+            "sync-chrome.sh ${flag} documents private 0700 temp dir default"
+        assert_not_contains "${sync_help}" "/tmp/gentoo-mirror" \
+            "sync-chrome.sh ${flag} omits /tmp/gentoo-mirror default"
         assert_contains "${sync_help}" "GENTOO_MIRROR_URL" \
             "sync-chrome.sh ${flag} documents GENTOO_MIRROR_URL"
         assert_contains "${sync_help}" "GH_TOKEN" \
@@ -577,6 +581,97 @@ test_sync_chrome_gpg_accepts_pinned_key() {
     gpgconf --homedir "${pinned_gnupg}" --kill all 2>/dev/null || true
 }
 
+test_sync_chrome_private_tmp_mirror_isolation() {
+    local work="${TMP_DIR}/sync-chrome-private-tmp"
+    local repo_dir="${work}/repo"
+    local upstream_dir="${work}/upstream"
+    local explicit_mirror="${work}/explicit-mirror"
+    local user_gnupg="${work}/user-gnupg"
+    local pinned_gnupg="${work}/pinned-gnupg"
+    local private_tmp="${work}/private-tmp"
+    local update_log="${work}/update-args.log"
+    local err_file="${work}/stderr.log"
+    local marker_dir="/tmp/gentoo-mirror"
+    local marker_file="${marker_dir}/INERT_PREEXISTING_MARKER"
+    local created_marker_dir=0
+    local rc=0
+
+    setup_sync_chrome_gpg_work "${work}"
+    mkdir --parents "${private_tmp}"
+    chmod 0700 "${private_tmp}"
+
+    cat << EOF > "${repo_dir}/.scripts/update-chrome.sh"
+#!/usr/bin/env bash
+set -euo pipefail
+mirror_root="\$(dirname "\$(dirname "\${1}")")"
+parent_root="\$(dirname "\${mirror_root}")"
+parent_mode="\$(stat --format='%a' "\${parent_root}")"
+printf '%s|%s\n' "\${1}" "\${parent_mode}" > "${update_log}"
+printf 'updated\n' > "\${2}/sentinel.txt"
+EOF
+    chmod +x "${repo_dir}/.scripts/update-chrome.sh"
+
+    printf 'EAPI=8\n# pinned\n' \
+        > "${upstream_dir}/www-client/google-chrome/google-chrome-1.ebuild"
+    git -C "${upstream_dir}" add --all
+    GNUPGHOME="${pinned_gnupg}" \
+        git -C "${upstream_dir}" commit \
+            --gpg-sign="pinned@example.invalid" \
+            --message="pinned commit" --quiet
+
+    if [[ ! -e "${marker_dir}" ]]; then
+        mkdir --parents "${marker_dir}"
+        created_marker_dir=1
+    fi
+    printf 'inert\n' > "${marker_file}"
+
+    env -u CHROME_MIRROR_DIR \
+        GENTOO_MIRROR_URL="file://${upstream_dir}" \
+        GNUPGHOME="${user_gnupg}" \
+        TMPDIR="${private_tmp}" \
+        "${repo_dir}/.scripts/sync-chrome.sh" 2>"${err_file}" || rc="${?}"
+
+    local marker_ok=0
+    if [[ -f "${marker_file}" && "$(cat "${marker_file}")" == "inert" ]]; then
+        marker_ok=1
+    fi
+    rm --force "${marker_file}"
+    if (( created_marker_dir == 1 )); then
+        rmdir "${marker_dir}" 2>/dev/null || true
+    fi
+
+    assert_eq "0" "${rc}" \
+        "sync-chrome.sh succeeds with CHROME_MIRROR_DIR unset"
+    assert_eq "1" "${marker_ok}" \
+        "sync-chrome.sh leaves /tmp/gentoo-mirror marker untouched"
+    local log_entry=""
+    log_entry="$(cat "${update_log}")"
+    assert_contains "${log_entry}" "${private_tmp}/" \
+        "sync-chrome.sh stages mirror under TMPDIR"
+    assert_contains "${log_entry}" "/www-client/google-chrome|700" \
+        "sync-chrome.sh uses a 0700 parent temp directory"
+    assert_eq "" "$(ls -A "${private_tmp}")" \
+        "sync-chrome.sh cleans up private temp mirror directory on exit"
+
+    # Explicit CHROME_MIRROR_DIR must be preserved on exit.
+    rc=0
+    CHROME_MIRROR_DIR="${explicit_mirror}" \
+    GENTOO_MIRROR_URL="file://${upstream_dir}" \
+    GNUPGHOME="${user_gnupg}" \
+    TMPDIR="${private_tmp}" \
+        "${repo_dir}/.scripts/sync-chrome.sh" 2>"${err_file}" || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "sync-chrome.sh succeeds with explicit CHROME_MIRROR_DIR"
+    if [[ ! -d "${explicit_mirror}" ]]; then
+        fail "sync-chrome.sh must not delete caller-supplied CHROME_MIRROR_DIR"
+    fi
+    assert_eq "" "$(ls -A "${private_tmp}")" \
+        "sync-chrome.sh cleans temp files with explicit CHROME_MIRROR_DIR"
+
+    gpgconf --homedir "${user_gnupg}" --kill all 2>/dev/null || true
+    gpgconf --homedir "${pinned_gnupg}" --kill all 2>/dev/null || true
+}
+
 test_sync_chrome_help
 test_sync_chrome_skips_when_up_to_date
 test_sync_chrome_runs_full_pipeline
@@ -585,4 +680,5 @@ test_sync_chrome_forwards_widevine_url
 test_sync_chrome_gpg_fingerprint_and_key_errors
 test_sync_chrome_gpg_rejects_unpinned_caller_key
 test_sync_chrome_gpg_accepts_pinned_key
+test_sync_chrome_private_tmp_mirror_isolation
 echo "All sync-chrome tests passed."

@@ -592,6 +592,7 @@ check_systemd_units() {
         allowed_re+='/usr/bin/vaultwarden'
         allowed_re+=') is not executable: No such file or directory$'
 
+        shopt -u patsub_replacement 2>/dev/null || true
         unexpected=""
         matched_expected=0
         while IFS= read -r line; do
@@ -600,6 +601,9 @@ check_systemd_units() {
                 matched_expected=1
                 continue
             fi
+            for idx in "${!staged_units[@]}"; do
+                line="${line//"${staged_units[${idx}]}"/"${units[${idx}]}"}"
+            done
             unexpected+="${line}"$'\n'
         done <<< "${output}"
 

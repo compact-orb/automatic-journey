@@ -324,8 +324,9 @@ def extract_ebuild_src_uri(ebuild: Path) -> str:
     return env.get("SRC_URI", "")
 
 
-def parse_src_uri_dists(src_uri: str, ebuild_name: str) -> list[str]:
+def parse_src_uri_dists(src_uri: str, ebuild_name: str = "") -> list[str]:
     """Parse expanded SRC_URI text into expected distfile filenames."""
+    del ebuild_name
     tokens = src_uri.split()
     dists: list[str] = []
     idx = 0
@@ -336,17 +337,17 @@ def parse_src_uri_dists(src_uri: str, ebuild_name: str) -> list[str]:
             continue
         if tok == "->":
             raise SrcUriParseError(
-                f"unexpected '->' without preceding URI in {ebuild_name}"
+                "unexpected '->' without preceding URI"
             )
         if idx + 1 < len(tokens) and tokens[idx + 1] == "->":
             if idx + 2 >= len(tokens):
                 raise SrcUriParseError(
-                    f"missing rename target after '->' in {ebuild_name}"
+                    "missing rename target after '->'"
                 )
             target = tokens[idx + 2]
             if target in ("(", ")", "->") or target.endswith("?"):
                 raise SrcUriParseError(
-                    f"invalid rename target {target!r} in {ebuild_name}"
+                    f"invalid rename target {target!r}"
                 )
             dists.append(target)
             idx += 3
@@ -354,7 +355,7 @@ def parse_src_uri_dists(src_uri: str, ebuild_name: str) -> list[str]:
         name = tok.rsplit("/", 1)[-1]
         if not name:
             raise SrcUriParseError(
-                f"cannot determine distfile name from {tok!r} in {ebuild_name}"
+                f"cannot determine distfile name from {tok!r}"
             )
         dists.append(name)
         idx += 1

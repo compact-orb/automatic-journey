@@ -59,7 +59,8 @@ sudo emaint sync -r automatic-journey
 sudo eselect profile set automatic-journey:amd64/x86-64-v3/gnome
 ```
 
-`metadata/layout.conf` declares `masters = gentoo`, `thin-manifests = true`, and
+`metadata/layout.conf` declares `masters = gentoo`, `thin-manifests = true`,
+`sign-manifests = false`, and
 `profile-formats = portage-2 profile-default-eapi profile-repo-deps`.
 
 ## Profiles
@@ -246,7 +247,9 @@ script on pull requests and pushes to `main`, installing missing tools via
   - `tests/test-lib-net.sh`: `.scripts/lib-net.sh` retry and timeout helpers.
   - `tests/test-lint-validators.sh`: workflow YAML and Manifest validators.
   - `tests/test-lint.sh`: `lint.sh` CLI flags, `find_yaml_python`, Python
-    static analysis, offline test scheduling, and source guard checks.
+    static analysis, `check_profile_env`, `check_profile_accept_keywords`,
+    `check_systemd_units`, `check_metadata_xml`, `_run_shellcheck_parallel`,
+    offline test scheduling, and source guard checks.
   - `tests/test-mail-mcp-ebuild.sh`: `net-mail/mail-mcp` ebuild metadata and
     hook tests.
   - `tests/test-mcp-auth-proxy-ebuild.sh`: `net-proxy/mcp-auth-proxy` ebuild

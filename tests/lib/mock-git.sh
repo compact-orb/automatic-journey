@@ -174,15 +174,19 @@ if [[ "${sub}" == "fetch" && "${has_stdin}" == "1" ]] &&
     fi
 elif [[ "${sub}" == "clone" ]] &&
     _csv_has "${MOCK_GIT_FAIL_ONCE_SUBS:-}" "clone"; then
+    partial_dir="${MOCK_GIT_CLONE_PARTIAL_DIR:-}"
+    if [[ -z "${partial_dir}" &&
+        "${MOCK_GIT_CLONE_PARTIAL_TARGET:-0}" == "1" ]]; then
+        partial_dir="${*: -1}"
+    fi
     if (( sub_count == 1 )); then
-        if [[ -n "${MOCK_GIT_CLONE_PARTIAL_DIR:-}" ]]; then
-            mkdir --parents "${MOCK_GIT_CLONE_PARTIAL_DIR}"
-            printf 'partial\n' > "${MOCK_GIT_CLONE_PARTIAL_DIR}/partial.tmp"
+        if [[ -n "${partial_dir}" ]]; then
+            mkdir --parents "${partial_dir}"
+            printf 'partial\n' > "${partial_dir}/partial.tmp"
         fi
         exit "${MOCK_GIT_FAIL_RC:-128}"
     fi
-    if [[ -n "${MOCK_GIT_CLONE_PARTIAL_DIR:-}" &&
-        -e "${MOCK_GIT_CLONE_PARTIAL_DIR}" ]]; then
+    if [[ -n "${partial_dir}" && -e "${partial_dir}" ]]; then
         printf 'Error: partial mirror dir was not cleaned\n' >&2
         exit 99
     fi

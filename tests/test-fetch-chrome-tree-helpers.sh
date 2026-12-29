@@ -125,17 +125,18 @@ test_fetch_chrome_tree_parse_args_direct() {
     local out=""
     local rc=0
 
-    # 1. Default mirror directory when no arguments are passed
+    # 1. Missing mirror_dir fails with exit 1 and prints usage
+    rc=0
     out="$(
         # shellcheck source=.scripts/fetch-chrome-tree.sh
         source "${SCRIPT_DIR}/fetch-chrome-tree.sh"
-        SHOW_HELP=0
-        MIRROR_ARG=""
-        parse_args
-        printf 'help=%s|mirror=%s\n' "${SHOW_HELP}" "${MIRROR_ARG}"
-    )"
-    assert_eq "help=0|mirror=/tmp/gentoo-mirror" "${out}" \
-        "parse_args defaults to /tmp/gentoo-mirror"
+        parse_args 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" "parse_args requires explicit mirror_dir"
+    assert_contains "${out}" "Error: Missing required argument: mirror_dir" \
+        "parse_args reports missing mirror_dir"
+    assert_contains "${out}" "Usage: fetch-chrome-tree.sh" \
+        "parse_args prints usage when mirror_dir is omitted"
 
     # 2. Explicit positional mirror directory
     out="$(
@@ -445,9 +446,13 @@ test_fetch_chrome_tree_fallback_clone_happy_and_retry() {
         "fallback_sparse_clone logs custom reason"
     assert_contains "${out}" "PWD=${caller_dir}" \
         "fallback_sparse_clone preserves caller working directory"
-    assert_eq "args=${mirror_dir} HEAD ${key_file} custom_gpg_track" \
-        "$(cat "${verify_log}")" \
+    local verify_line=""
+    verify_line="$(cat "${verify_log}")"
+    assert_contains "${verify_line}" \
+        " HEAD ${key_file} custom_gpg_track" \
         "fallback_sparse_clone forwards key_file and gpg_track_var"
+    assert_not_contains "${verify_line}" "args=${mirror_dir} " \
+        "fallback_sparse_clone verifies staged clone before updating target"
     if [[ ! -f "${extracted}/google-chrome-130.0.0.1.ebuild" ]]; then
         fail "fallback_sparse_clone did not check out chrome ebuild"
     fi
@@ -456,7 +461,7 @@ test_fetch_chrome_tree_fallback_clone_happy_and_retry() {
     rm --force --recursive "${state_dir}"
     (
         cd "${caller_dir}"
-        MOCK_GIT_CLONE_PARTIAL_DIR="${mirror_dir}" \
+        MOCK_GIT_CLONE_PARTIAL_TARGET=1 \
         MOCK_GIT_FAIL_ONCE_SUBS="clone" \
         MOCK_GIT_STATE_DIR="${state_dir}" \
         NET_GIT_RETRIES=2 \

@@ -135,8 +135,9 @@ class TestSrcUriParsing(unittest.TestCase):
         )
 
     def test_parse_src_uri_rejects_malformed_arrow(self) -> None:
-        with self.assertRaises(manifests.SrcUriParseError):
+        with self.assertRaises(manifests.SrcUriParseError) as ctx:
             manifests.parse_src_uri_dists("-> orphan.tar.gz", "demo-1.ebuild")
+        self.assertNotIn("demo-1.ebuild", str(ctx.exception))
         with self.assertRaises(manifests.SrcUriParseError):
             manifests.parse_src_uri_dists(
                 "https://example.invalid/a.tar.gz ->", "demo-1.ebuild"
@@ -145,6 +146,16 @@ class TestSrcUriParsing(unittest.TestCase):
             manifests.parse_src_uri_dists(
                 "https://example.invalid/a.tar.gz -> )", "demo-1.ebuild"
             )
+
+        pkg_dir = self.tmp_dir / "net-misc" / "broken-uri"
+        pkg_dir.mkdir(parents=True)
+        eb = pkg_dir / "broken-uri-1.0.ebuild"
+        eb.write_text('EAPI=8\nSRC_URI="-> orphan.tar.gz"\n', encoding="utf-8")
+        with self.assertRaises(SystemExit) as sys_ctx:
+            manifests.collect_expected_dists(pkg_dir)
+        err_msg = str(sys_ctx.exception)
+        self.assertIn(str(eb), err_msg)
+        self.assertEqual(err_msg.count(eb.name), 1)
 
     def test_main_missing_manifest_dist_and_orphan(self) -> None:
         pkg_dir = self.tmp_dir / "net-misc" / "colab-mcp"

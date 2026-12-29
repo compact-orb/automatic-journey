@@ -8,7 +8,6 @@ _UPDATE_CHROME_REPO_ROOT="$(cd "${_UPDATE_CHROME_DIR}/.." && pwd)"
 # shellcheck source=.scripts/ebuild-common.sh
 source "${_UPDATE_CHROME_DIR}/ebuild-common.sh"
 
-DEFAULT_UPSTREAM="/tmp/gentoo-mirror/www-client/google-chrome"
 DEFAULT_OVERLAY="${_UPDATE_CHROME_REPO_ROOT}/www-client/google-chrome"
 
 CHROME_PYTHON_COMPAT='PYTHON_COMPAT=( python3_{11..14} )'
@@ -28,7 +27,7 @@ CHROME_PRETEND_CHECK='use amd64 || die "${PN} only works on amd64."'
 
 usage() {
     cat << 'EOF'
-Usage: update-chrome.sh [options] [upstream_dir] [overlay_dir] [widevine_url]
+Usage: update-chrome.sh [options] <upstream_dir> [overlay_dir] [widevine_url]
 
 Update Google Chrome ebuilds with ChromeOS Widevine CDM and
 UA Client Hints patching.
@@ -38,8 +37,7 @@ Options:
   --refresh-widevine  Accepted for compatibility (checksums always recomputed)
 
 Arguments:
-  upstream_dir  Upstream ebuild directory
-                (default: /tmp/gentoo-mirror/www-client/google-chrome)
+  upstream_dir  Upstream ebuild directory (required)
   overlay_dir   Target overlay directory (default: www-client/google-chrome)
   widevine_url  HTTPS URL for libwidevinecdm.so
                 (default: WIDEVINE_URL env var, or DEFAULT_WV_URL)
@@ -81,9 +79,15 @@ parse_args() {
         esac
     done
 
-    UPSTREAM_DIR="${positional_args[0]:-${DEFAULT_UPSTREAM}}"
+    UPSTREAM_DIR="${positional_args[0]:-}"
     OVERLAY_DIR="${positional_args[1]:-${DEFAULT_OVERLAY}}"
     WIDEVINE_URL="${positional_args[2]:-${WIDEVINE_URL:-${DEFAULT_WV_URL}}}"
+
+    if [[ -z "${UPSTREAM_DIR}" ]]; then
+        echo "Error: Missing required argument: upstream_dir" >&2
+        usage >&2
+        return 1
+    fi
 
     if [[ "${WIDEVINE_URL}" != https://* ]]; then
         echo "Error: WIDEVINE_URL must use https://: ${WIDEVINE_URL}" >&2

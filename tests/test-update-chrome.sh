@@ -788,6 +788,15 @@ test_chrome_env_widevine_url_and_http_rejection() {
         "update-chrome.sh --help documents UA Client Hints patching"
     assert_contains "${help_out}" "WIDEVINE_URL" \
         "update-chrome.sh --help documents WIDEVINE_URL"
+    assert_not_contains "${help_out}" "/tmp/gentoo-mirror" \
+        "update-chrome.sh --help omits /tmp/gentoo-mirror default"
+
+    rc=0
+    err_out="$("${SCRIPT_DIR}/update-chrome.sh" 2>&1)" || rc="${?}"
+    assert_eq "1" "${rc}" "update-chrome.sh exits 1 without upstream_dir"
+    assert_contains "${err_out}" \
+        "Error: Missing required argument: upstream_dir" \
+        "update-chrome.sh reports missing upstream_dir"
 
     install_mock_curl "${bin_dir}"
     write_upstream_chrome_fixture "${upstream_dir}" "133.0.0.1"

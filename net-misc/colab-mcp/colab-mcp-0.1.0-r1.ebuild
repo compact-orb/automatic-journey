@@ -40,8 +40,9 @@ pkg_postinst() {
 		elog "when colab_adc.json is missing)."
 		elog "Optional providers: gcp_sa.json, github_app.{json,pem},"
 		elog "and bunny_s3.json in /etc/${PN}/ (root:root, mode 0600)."
-		elog "Optionally configure non-secret settings in"
-		elog "/etc/${PN}/${PN}.env."
+		elog "Credential files in /etc/${PN}/ must be regular files"
+		elog "(systemd LoadCredential=ID:DIR ignores symlinks)."
+		elog "Optionally configure non-secret settings in /etc/${PN}.env."
 		elog "Then enable the service:"
 		elog "  systemctl enable --now ${PN}.service"
 	fi
