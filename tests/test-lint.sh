@@ -560,6 +560,14 @@ test_check_functions_return_without_exiting() {
         "ERROR: No .ebuild files found" \
         "check_ebuild_syntax reports missing ebuild files"
 
+    rc=0
+    check_metadata_xml >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_metadata_xml returns 1 in empty directory"
+    assert_contains "$(cat "${stderr_file}")" \
+        "ERROR: No metadata.xml files found" \
+        "check_metadata_xml reports missing metadata.xml files"
+
     printf 'def broken(:\n' > "${bad_py_dir}/.scripts/bad.py"
     cd "${bad_py_dir}"
 
@@ -649,6 +657,15 @@ EOF
         -d "${py_repo}/.scripts/__pycache__" ]]; then
         fail "check_python_scripts left cache directories after failure"
     fi
+
+    printf 'def untyped(x):\n    return x\n' > "${py_repo}/.scripts/ok.py"
+    rc=0
+    check_python_scripts >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_python_scripts enforces mypy --strict on untyped functions"
+    assert_contains "$(cat "${stdout_file}" "${stderr_file}")" \
+        "no-untyped-def" \
+        "mypy --strict reports no-untyped-def"
 
     cat > "${py_repo}/.scripts/ok.py" << 'EOF'
 def add(a: int, b: int) -> int:
@@ -959,6 +976,45 @@ EOF
     done
 }
 
+test_check_metadata_xml() {
+    local xml_repo="${TMP_DIR}/xml-repo"
+    local stdout_file="${TMP_DIR}/xml-check.out"
+    local stderr_file="${TMP_DIR}/xml-check.err"
+    local saved_pwd="${PWD}"
+    local rc=0
+
+    mkdir --parents "${xml_repo}/net-misc/demo" "${xml_repo}/.git"
+    cat > "${xml_repo}/net-misc/demo/metadata.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<pkgmetadata>
+  <maintainer type="person">
+    <email>demo@example.invalid</email>
+  </maintainer>
+</pkgmetadata>
+EOF
+    printf '<broken>\n' > "${xml_repo}/.git/metadata.xml"
+
+    cd "${xml_repo}"
+    check_metadata_xml >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "check_metadata_xml passes on valid XML and ignores .git"
+    assert_contains "$(cat "${stdout_file}")" \
+        "Checked 1 metadata.xml files." \
+        "check_metadata_xml reports checked count"
+
+    printf '<pkgmetadata><unclosed></pkgmetadata>\n' \
+        > "${xml_repo}/net-misc/demo/metadata.xml"
+    rc=0
+    check_metadata_xml >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_metadata_xml fails on malformed metadata.xml"
+    assert_contains "$(cat "${stderr_file}")" \
+        "net-misc/demo/metadata.xml: invalid XML:" \
+        "check_metadata_xml reports offending file path and parse error"
+
+    cd "${saved_pwd}"
+}
+
 test_check_profile_accept_keywords() {
     local ok_repo="${TMP_DIR}/kw-ok"
     local bad_repo="${TMP_DIR}/kw-bad"
@@ -1081,6 +1137,7 @@ test_run_offline_tests_failure_and_errors
 test_check_script_source_guards_valid_and_missing
 test_check_script_source_guards_mutations_and_repo
 test_check_functions_return_without_exiting
+test_check_metadata_xml
 test_check_python_scripts_flake8_and_mypy
 test_run_offline_tests_python_discovery_and_replay
 echo "All lint tests passed."

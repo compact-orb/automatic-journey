@@ -199,15 +199,18 @@ script on pull requests and pushes to `main`, installing missing tools via
   verifying that sourcing them in an isolated subshell does not exit early,
   write to `TMPDIR`, or mutate shell flags (`$-`), `pipefail`, `nullglob`,
   `EXIT` traps, `SCRIPT_DIR`, `REPO_ROOT`, or `PWD`.
-- Python syntax (`py_compile`), 80-column limits, `flake8`, and `mypy` across
-  `.scripts/*.py`, `tests/*.py`, and `www-client/google-chrome/files/*.py`.
+- Python syntax (`py_compile`), 80-column limits, `flake8`, and
+  `mypy --strict` across `.scripts/*.py`, `tests/*.py`, and
+  `www-client/google-chrome/files/*.py`.
 - Profile `package.env` atom syntax and target resolution under
   `profiles/features/optimize/` via `lib-package-env.sh` (`check_profile_env`),
   plus `package.accept_keywords` coverage for testing-keyworded overlay ebuilds
   (`check_profile_accept_keywords`).
 - Workflow YAML hardening via `.scripts/check-workflow-yaml.py`.
 - Ebuild syntax (`bash -n`) across all `*.ebuild` files.
-- Manifest integrity via `.scripts/check-manifests.py`.
+- Package `metadata.xml` XML well-formedness (`check_metadata_xml`).
+- Manifest integrity (`SRC_URI`, `GIT_CRATES`, `CRATES`, missing `Manifest`,
+  and orphaned `DIST` entries) via `.scripts/check-manifests.py`.
 - Systemd unit verification via `systemd-analyze verify`
   (`check_systemd_units`).
 - Offline unit test suites (`tests/test-*.sh` and `tests/test_*.py`),
@@ -279,6 +282,8 @@ script on pull requests and pushes to `main`, installing missing tools via
     `.scripts/install-validation-tools.sh`.
   - `tests/test-workflows.sh`: GitHub Actions workflows and composite actions.
   - `tests/test_cargo_crates.py`: unit tests for `.scripts/cargo_crates.py`.
+  - `tests/test_check_manifests.py`: unit tests for
+    `.scripts/check-manifests.py`.
   - `tests/test_check_workflow_yaml.py`: unit tests for
     `.scripts/check-workflow-yaml.py`.
   - `tests/test_git_crates.py`: unit tests for `.scripts/git_crates.py`.

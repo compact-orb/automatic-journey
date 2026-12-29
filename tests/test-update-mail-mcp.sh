@@ -50,6 +50,7 @@ CRATES="
 	reused-crate@1.0.0
 "
 inherit cargo
+SRC_URI="https://example.invalid/v${PV}.tar.gz -> ${P}.tar.gz"
 EOF
     printf 'DIST reused-crate-1.0.0.crate 42 BLAKE2B aa SHA512 bb\n' \
         > "${pkg_dir}/Manifest"

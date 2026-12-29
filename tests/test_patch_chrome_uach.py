@@ -15,7 +15,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-from typing import Any
+from typing import Any, cast
 import unittest
 from unittest import mock
 
@@ -1085,8 +1085,11 @@ class TestPatchChromeUach(unittest.TestCase):
                 with mmap.mmap(
                     f.fileno(), 0, access=mmap.ACCESS_READ
                 ) as mm:
-                    return patcher._scan_relr_section(
-                        mm, elf, relr_sec, target_va
+                    return cast(
+                        list[int],
+                        patcher._scan_relr_section(
+                            mm, elf, relr_sec, target_va
+                        ),
                     )
 
         target_va = RODATA_VA + 0x10
@@ -1185,7 +1188,10 @@ class TestPatchChromeUach(unittest.TestCase):
                 with mmap.mmap(
                     f.fileno(), 0, access=mmap.ACCESS_READ
                 ) as mm:
-                    return patcher.find_rip_lea_xrefs(mm, elf, target_va)
+                    return cast(
+                        list[int],
+                        patcher.find_rip_lea_xrefs(mm, elf, target_va),
+                    )
 
         def ref_scan(code: bytes, text_va: int, target_va: int) -> list[int]:
             out: list[int] = []

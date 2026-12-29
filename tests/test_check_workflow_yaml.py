@@ -7,6 +7,7 @@ import io
 from pathlib import Path
 import sys
 import tempfile
+from typing import Any
 import unittest
 from unittest import mock
 
@@ -16,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = REPO_ROOT / ".scripts" / "check-workflow-yaml.py"
 
 
-def _load_validator_module():
+def _load_validator_module() -> Any:
     spec = importlib.util.spec_from_file_location(
         "check_workflow_yaml", SCRIPT_PATH
     )
@@ -73,7 +74,7 @@ class TestCliAndBootstrap(unittest.TestCase):
 
         real_import = __import__
 
-        def _fail_yaml(name, *args, **kwargs):
+        def _fail_yaml(name: str, *args: Any, **kwargs: Any) -> Any:
             if name == "yaml":
                 raise ModuleNotFoundError("No module named 'yaml'")
             return real_import(name, *args, **kwargs)
