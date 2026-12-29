@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Install flake8, mypy, python3-yaml, and shellcheck for repository linting.
+# Install flake8, mypy, python3-yaml, shellcheck, and systemd for linting.
 
 usage() {
     printf '%s\n' \
         'Usage: install-validation-tools.sh [options]' \
         '' \
-        'Install flake8, mypy, python3-yaml, and shellcheck for' \
+        'Install flake8, mypy, python3-yaml, shellcheck, and systemd for' \
         'repository linting.' \
         '' \
         'Options:' \
@@ -37,6 +37,7 @@ main() {
     if ! command -v flake8 >/dev/null 2>&1 ||
         ! command -v mypy >/dev/null 2>&1 ||
         ! command -v shellcheck >/dev/null 2>&1 ||
+        ! command -v systemd-analyze >/dev/null 2>&1 ||
         ! python3 -c 'import yaml' 2>/dev/null; then
         local -a apt_opts=(
             --option=Acquire::Retries=5
@@ -52,7 +53,8 @@ main() {
             flake8 \
             mypy \
             python3-yaml \
-            shellcheck
+            shellcheck \
+            systemd
     fi
 }
 

@@ -142,6 +142,12 @@ test_pkg_postinst() {
     assert_contains "${out}" \
         "systemctl enable --now mcp-auth-proxy.service" \
         "fresh install prints systemctl enable instruction"
+    assert_contains "${out}" "ConditionPathExists=" \
+        "fresh install documents ConditionPathExists guards"
+    assert_contains "${out}" "unique LISTEN" \
+        "fresh install warns templated instances need unique LISTEN"
+    assert_contains "${out}" "root:root, mode 0600" \
+        "fresh install documents 0600 root:root on instance secrets"
 
     rc=0
     out="$(run_pkg_postinst "2.11.4")" || rc="${?}"
@@ -164,6 +170,19 @@ test_systemd_unit_invariants() {
     tmpl_content="$(cat "${tmpl_file}")"
 
     assert_contains "${content}" \
+        "ConditionPathExists=/etc/mcp-auth-proxy/secrets.env" \
+        "mcp-auth-proxy.service guards startup on secrets.env"
+    assert_contains "${content}" "StartLimitIntervalSec=60s" \
+        "mcp-auth-proxy.service sets StartLimitIntervalSec=60s"
+    assert_contains "${content}" "StartLimitBurst=5" \
+        "mcp-auth-proxy.service sets StartLimitBurst=5"
+    assert_contains "${content}" \
+        "Environment=DATA_PATH=/var/lib/mcp-auth-proxy" \
+        "mcp-auth-proxy.service keeps base DATA_PATH"
+    assert_contains "${content}" \
+        "Environment=LISTEN=127.0.0.1:8002" \
+        "mcp-auth-proxy.service keeps default LISTEN"
+    assert_contains "${content}" \
         "EnvironmentFile=-/etc/mcp-auth-proxy/mcp-auth-proxy.env" \
         "mcp-auth-proxy.service keeps mcp-auth-proxy.env EnvironmentFile"
     assert_contains "${content}" \
@@ -174,10 +193,25 @@ test_systemd_unit_invariants() {
         "mcp-auth-proxy.service keeps ExecStart invariant"
     assert_contains "${content}" "StateDirectory=mcp-auth-proxy" \
         "mcp-auth-proxy.service keeps StateDirectory invariant"
+    assert_contains "${content}" "WorkingDirectory=/var/lib/mcp-auth-proxy" \
+        "mcp-auth-proxy.service keeps base WorkingDirectory"
 
     assert_contains "${tmpl_content}" \
-        "Environment=DATA_PATH=/var/lib/mcp-auth-proxy/%i" \
-        "mcp-auth-proxy@.service sets instance DATA_PATH"
+        "ConditionPathExists=/etc/mcp-auth-proxy/%i.env" \
+        "mcp-auth-proxy@.service guards startup on instance env"
+    assert_contains "${tmpl_content}" \
+        "ConditionPathExists=/etc/mcp-auth-proxy/%i.secrets.env" \
+        "mcp-auth-proxy@.service guards startup on instance secrets"
+    assert_contains "${tmpl_content}" "StartLimitIntervalSec=60s" \
+        "mcp-auth-proxy@.service sets StartLimitIntervalSec=60s"
+    assert_contains "${tmpl_content}" "StartLimitBurst=5" \
+        "mcp-auth-proxy@.service sets StartLimitBurst=5"
+    assert_contains "${tmpl_content}" \
+        "Environment=DATA_PATH=/var/lib/mcp-auth-proxy-%i" \
+        "mcp-auth-proxy@.service sets flat sibling DATA_PATH"
+    assert_not_contains "${tmpl_content}" \
+        "Environment=LISTEN=127.0.0.1:8002" \
+        "mcp-auth-proxy@.service omits colliding LISTEN default"
     assert_contains "${tmpl_content}" \
         "EnvironmentFile=-/etc/mcp-auth-proxy/%i.env" \
         "mcp-auth-proxy@.service sets instance env EnvironmentFile"
@@ -190,11 +224,17 @@ test_systemd_unit_invariants() {
         "mcp-auth-proxy@.service sets MemoryMax=96M"
     assert_contains "${tmpl_content}" "OOMScoreAdjust=200" \
         "mcp-auth-proxy@.service sets OOMScoreAdjust=200"
-    assert_contains "${tmpl_content}" "StateDirectory=mcp-auth-proxy/%i" \
-        "mcp-auth-proxy@.service sets instance StateDirectory"
+    assert_contains "${tmpl_content}" "StateDirectory=mcp-auth-proxy-%i" \
+        "mcp-auth-proxy@.service sets flat sibling StateDirectory"
     assert_contains "${tmpl_content}" \
-        "WorkingDirectory=/var/lib/mcp-auth-proxy/%i" \
-        "mcp-auth-proxy@.service sets instance WorkingDirectory"
+        "WorkingDirectory=/var/lib/mcp-auth-proxy-%i" \
+        "mcp-auth-proxy@.service sets flat sibling WorkingDirectory"
+}
+
+test_single_active_ebuild() {
+    local -a ebuilds=("${EBUILD_DIR}"/mcp-auth-proxy-*.ebuild)
+    assert_eq "1" "${#ebuilds[@]}" \
+        "net-proxy/mcp-auth-proxy retains only the single active ebuild"
 }
 
 test_metadata_and_dependencies
@@ -204,4 +244,5 @@ test_pkg_postinst
 assert_filesdir_entries_exist "${EBUILD}" "${EBUILD_DIR}" "mcp-auth-proxy"
 assert_metadata_maintainer "${EBUILD_DIR}"
 test_systemd_unit_invariants
+test_single_active_ebuild
 echo "All mcp-auth-proxy ebuild tests passed."

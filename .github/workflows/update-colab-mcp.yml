@@ -1,0 +1,24 @@
+name: Update colab-mcp
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 20 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-update/colab-mcp
+  cancel-in-progress: false
+
+jobs:
+  update-colab-mcp:
+    name: Update colab-mcp
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/reusable-package-update.yml
+    with:
+      script: ./.scripts/update-colab-mcp.sh
+      target: net-misc/colab-mcp

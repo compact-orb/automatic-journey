@@ -227,6 +227,8 @@ class TestWorkflowAndActionValidators(unittest.TestCase):
                 },
             )
         self.assertIn("must cancel only pull_request runs", str(ctx.exception))
+        self.assertIn("got True", str(ctx.exception))
+        self.assertIn(repr(validator.CI_CANCEL), str(ctx.exception))
 
     def test_workflow_concurrency_non_reusable_and_reusable(self) -> None:
         sched_path = Path(".github/workflows/update.yml")

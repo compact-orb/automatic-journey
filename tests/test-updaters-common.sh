@@ -70,6 +70,7 @@ test_scripts_help_flag() {
         "sync-chrome.sh"
         "update-amneziawg-modules.sh"
         "update-chrome.sh"
+        "update-colab-mcp.sh"
         "update-mail-mcp.sh"
         "update-mcp-auth-proxy.sh"
         "update-mcpelauncher.sh"
@@ -91,6 +92,7 @@ test_scripts_help_flag() {
 
     local -a env_updaters=(
         "update-amneziawg-modules.sh"
+        "update-colab-mcp.sh"
         "update-mail-mcp.sh"
         "update-mcp-auth-proxy.sh"
         "update-mcpelauncher.sh"
@@ -536,6 +538,7 @@ test_updater_validation_error_hints() {
 
     for script in \
         update-amneziawg-modules.sh \
+        update-colab-mcp.sh \
         update-mail-mcp.sh \
         update-mcp-auth-proxy.sh \
         update-nightcap.sh \

@@ -2,6 +2,8 @@
 After=network.target
 ConditionPathExists=/etc/mail-mcp/config.toml
 Description=Secure IMAP/SMTP/EWS/Graph API MCP server
+StartLimitBurst=5
+StartLimitIntervalSec=60s
 
 [Service]
 CapabilityBoundingSet=
