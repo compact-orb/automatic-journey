@@ -49,7 +49,23 @@ pkg_postinst() {
 		elog "/etc/${PN}/<instance>.env and /etc/${PN}/<instance>.secrets.env"
 		elog "(both required by ConditionPathExists=; secrets must be"
 		elog "root:root, mode 0600)."
-		elog "Each <instance>.env must set a unique LISTEN address to avoid"
-		elog "colliding with port 8002 on ${PN}.service."
+		elog "Each <instance>.env must set MCP_AUTH_PROXY_TARGET and a unique"
+		elog "LISTEN address (${PN}@.service defines no default LISTEN)."
+	else
+		local v
+		for v in ${REPLACING_VERSIONS}; do
+			if ver_test "${v}" -lt 2.11.5-r2; then
+				ewarn "Upgrading ${PN} to 2.11.5-r2 introduces breaking"
+				ewarn "systemd unit changes:"
+				ewarn "  - ${PN}@.service state moved from"
+				ewarn "    /var/lib/${PN}/%i to /var/lib/${PN}-%i."
+				ewarn "  - ${PN}@.service no longer sets a default LISTEN;"
+				ewarn "    set a unique LISTEN in /etc/${PN}/<instance>.env."
+				ewarn "  - Both units now use ConditionPathExists= guards"
+				ewarn "    (secrets.env on base; <instance>.env and"
+				ewarn "    <instance>.secrets.env on templated instances)."
+				break
+			fi
+		done
 	fi
 }

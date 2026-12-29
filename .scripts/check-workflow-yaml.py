@@ -167,7 +167,8 @@ def validate_workflow_jobs(
             timeout <= 0
         ):
             raise WorkflowValidationError(
-                f"ERROR: {path} job {job_id} must set timeout-minutes"
+                f"ERROR: {path} job {job_id} must set timeout-minutes "
+                "to a positive integer"
             )
         check_run_steps(job.get("steps", []), f"{path} job {job_id}", root)
 

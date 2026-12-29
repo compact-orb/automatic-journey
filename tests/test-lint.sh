@@ -1112,13 +1112,35 @@ Description=Broken test unit
 BogusDirective=yes
 ExecStart=/bin/true
 EOF
+    cat > "${bad_dir}/net-misc/broken/files/other-1.2.3.service" <<'EOF'
+[Unit]
+Description=Broken versioned test unit
 
+[Service]
+AnotherBogusDirective=yes
+ExecStart=/bin/true
+EOF
+
+    local stage_tmp="${TMP_DIR}/systemd-stage-tmp"
+    mkdir --parents "${stage_tmp}"
     rc=0
-    output="$(check_systemd_units "${bad_dir}" 2>&1)" || rc="${?}"
+    output="$(
+        TMPDIR="${stage_tmp}" check_systemd_units "${bad_dir}" 2>&1
+    )" || rc="${?}"
     assert_eq "1" "${rc}" \
         "check_systemd_units fails on unknown systemd directive"
     assert_contains "${output}" "BogusDirective" \
         "check_systemd_units reports unknown directive"
+    assert_contains "${output}" \
+        "${bad_dir}/net-misc/broken/files/broken.service" \
+        "check_systemd_units rewrites staged path to source path"
+    assert_contains "${output}" \
+        "${bad_dir}/net-misc/broken/files/other-1.2.3.service" \
+        "check_systemd_units rewrites versioned staged path to source path"
+    assert_not_contains "${output}" "${stage_tmp}" \
+        "check_systemd_units does not expose deleted mktemp staging path"
+    assert_not_contains "${output}" "/other.service:" \
+        "check_systemd_units does not expose unversioned staged filename"
 }
 
 test_find_yaml_python

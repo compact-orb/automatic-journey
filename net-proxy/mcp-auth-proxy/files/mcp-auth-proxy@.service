@@ -13,8 +13,9 @@ CapabilityBoundingSet=
 DynamicUser=yes
 Environment=DATA_PATH=/var/lib/mcp-auth-proxy-%i
 Environment=NO_AUTO_TLS=true
-# Set a unique LISTEN in %i.env (no default port 8002); optional prefixes let
-# ConditionPathExists handle missing files while systemd reads 0600 secrets.
+# Set a unique LISTEN in %i.env (no default); [Unit] ConditionPathExists= runs
+# before [Service], and '-' keeps optional files non-fatal while systemd loads
+# 0600 secrets before DynamicUser=yes.
 EnvironmentFile=-/etc/mcp-auth-proxy/%i.env
 EnvironmentFile=-/etc/mcp-auth-proxy/%i.secrets.env
 ExecStart=/usr/bin/mcp-auth-proxy -- ${MCP_AUTH_PROXY_TARGET}

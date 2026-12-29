@@ -15,14 +15,14 @@ if ! declare -F gpg_verify_pinned_commit >/dev/null 2>&1; then
     source "${_FETCH_CHROME_DIR}/lib-gpg.sh"
 fi
 
-_FETCH_CHROME_DEFAULT_MIRROR_DIR="/tmp/gentoo-mirror"
 _FETCH_CHROME_DEFAULT_REPO_URL="https://github.com/gentoo-mirror/gentoo.git"
 _FETCH_CHROME_VERIFY_GIT=""
 _FETCH_CHROME_GPG_DIR=""
+_FETCH_CHROME_STAGE_DIR=""
 
 usage() {
     cat << 'EOF'
-Usage: fetch-chrome-tree.sh [options] [mirror_dir]
+Usage: fetch-chrome-tree.sh [options] <mirror_dir>
 
 Resolve and verify the www-client/google-chrome git tree OID from a signed
 gentoo-mirror/gentoo commit using git mktree hash verification, then extract
@@ -32,7 +32,7 @@ Options:
   --help, -h  Show this help message
 
 Arguments:
-  mirror_dir  Path to cloned gentoo-mirror repo (default: /tmp/gentoo-mirror)
+  mirror_dir  Path to cloned gentoo-mirror repo (required)
 
 Environment:
   GENTOO_MIRROR_URL  Fallback clone URL
@@ -45,7 +45,7 @@ parse_args() {
     local -a positional_args=()
 
     SHOW_HELP=0
-    MIRROR_ARG="${_FETCH_CHROME_DEFAULT_MIRROR_DIR}"
+    MIRROR_ARG=""
     while (( ${#} > 0 )); do
         case "${1}" in
             -h|--help)
@@ -69,28 +69,28 @@ parse_args() {
         esac
     done
 
-    MIRROR_ARG="${positional_args[0]:-${_FETCH_CHROME_DEFAULT_MIRROR_DIR}}"
+    MIRROR_ARG="${positional_args[0]:-}"
+    if [[ -z "${MIRROR_ARG}" ]]; then
+        echo "Error: Missing required argument: mirror_dir" >&2
+        usage >&2
+        return 1
+    fi
 }
 
 _fallback_sparse_clone_attempt() {
-    local mirror_dir="${1}"
+    local stage_repo="${1}"
     local repo_url="${2}"
-    local mirror_parent=""
-    local target_dir=""
 
-    mirror_parent="$(cd "$(dirname "${mirror_dir}")" && pwd)" || return
-    target_dir="${mirror_parent}/$(basename "${mirror_dir}")"
     (
-        cd "${mirror_parent}" || exit
-        rm --force --recursive -- "${target_dir}" || exit
+        rm --force --recursive -- "${stage_repo}" || exit
         net_git clone \
             --depth=1 \
             --filter=blob:none \
             --no-checkout \
             --sparse \
             "${repo_url}" \
-            "${target_dir}" || exit
-        cd "${target_dir}" || exit
+            "${stage_repo}" || exit
+        cd "${stage_repo}" || exit
         git sparse-checkout set www-client/google-chrome || exit
         net_git checkout || exit
     )
@@ -105,6 +105,10 @@ _cleanup_fetch_chrome_tmp() {
         gpg_cleanup_homedir "${_FETCH_CHROME_GPG_DIR}"
         _FETCH_CHROME_GPG_DIR=""
     fi
+    if [[ -n "${_FETCH_CHROME_STAGE_DIR:-}" ]]; then
+        rm --force --recursive -- "${_FETCH_CHROME_STAGE_DIR}"
+        _FETCH_CHROME_STAGE_DIR=""
+    fi
 }
 
 fallback_sparse_clone() {
@@ -113,21 +117,47 @@ fallback_sparse_clone() {
     local reason="${3:-GitHub API request failed}"
     local key_file="${4:-${_FETCH_CHROME_KEY_FILE}}"
     local gpg_track_var="${5-_FETCH_CHROME_GPG_DIR}"
+    local stage_root=""
+    local stage_repo=""
+    local target_chrome="${mirror_dir}/www-client/google-chrome"
+    local rc=0
 
     printf 'Warning: %s; ' "${reason}" >&2
     printf 'falling back to sparse-checkout clone.\n' >&2
+    stage_root="$(mktemp --directory)" || return
+    _FETCH_CHROME_STAGE_DIR="${stage_root}"
+    stage_repo="${stage_root}/mirror"
+
+    rc=0
     NET_RETRY_LABEL="git sparse-clone" \
         net_retry _fallback_sparse_clone_attempt \
-            "${mirror_dir}" "${repo_url}" || return
+            "${stage_repo}" "${repo_url}" || rc="${?}"
+    if (( rc != 0 )); then
+        rm --force --recursive -- "${stage_root}"
+        _FETCH_CHROME_STAGE_DIR=""
+        return "${rc}"
+    fi
     if ! gpg_verify_pinned_commit \
-        "${mirror_dir}" \
+        "${stage_repo}" \
         "HEAD" \
         "${key_file}" \
         "${gpg_track_var}"; then
-        rm --force --recursive -- \
-            "${mirror_dir}/www-client/google-chrome"
+        rm --force --recursive -- "${stage_root}" "${target_chrome}"
+        _FETCH_CHROME_STAGE_DIR=""
         return 1
     fi
+
+    if ! mkdir --parents "${mirror_dir}/www-client" ||
+        ! rm --force --recursive -- "${target_chrome}" ||
+        ! cp --archive \
+            "${stage_repo}/www-client/google-chrome" \
+            "${target_chrome}"; then
+        rm --force --recursive -- "${stage_root}" "${target_chrome}"
+        _FETCH_CHROME_STAGE_DIR=""
+        return 1
+    fi
+    rm --force --recursive -- "${stage_root}"
+    _FETCH_CHROME_STAGE_DIR=""
 }
 
 # Exit 2 on transient GitHub API errors so callers can fall back to
@@ -230,6 +260,7 @@ main() {
 
     _FETCH_CHROME_VERIFY_GIT=""
     _FETCH_CHROME_GPG_DIR=""
+    _FETCH_CHROME_STAGE_DIR=""
 
     local SHOW_HELP=0
     local MIRROR_ARG=""

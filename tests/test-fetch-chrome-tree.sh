@@ -270,12 +270,12 @@ test_fetch_chrome_tree_retries_and_cleanup() {
         fail "retried git fetch --stdin did not extract chrome ebuild"
     fi
 
-    # 2. fallback_sparse_clone cleans partial mirror_dir before retrying
+    # 2. fallback_sparse_clone cleans partial staged dir before retrying
     clone_partial_chrome_mirror "${origin_dir}" "${mirror_dir}"
     rm --force --recursive "${state_dir}" "${env_log}"
     GENTOO_MIRROR_URL="file://${origin_dir}" \
     MOCK_GH_FAIL=1 \
-    MOCK_GIT_CLONE_PARTIAL_DIR="${mirror_dir}" \
+    MOCK_GIT_CLONE_PARTIAL_TARGET=1 \
     MOCK_GIT_ENV_LOG="${env_log}" \
     MOCK_GIT_ENV_SUBS="clone" \
     MOCK_GIT_FAIL_ONCE_SUBS="clone" \

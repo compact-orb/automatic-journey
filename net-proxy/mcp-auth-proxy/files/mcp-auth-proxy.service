@@ -14,14 +14,18 @@ Environment=DATA_PATH=/var/lib/mcp-auth-proxy
 # Default listen address for the base unit; override in mcp-auth-proxy.env.
 Environment=LISTEN=127.0.0.1:8002
 Environment=NO_AUTO_TLS=true
-# Optional so ConditionPathExists skips unconfigured hosts; systemd reads
-# root:root mode 0600 secrets.env before dropping to DynamicUser=yes.
+# [Unit] ConditionPathExists= runs before [Service]; the '-' prefix keeps
+# optional files non-fatal while systemd loads 0600 secrets before DynamicUser.
 EnvironmentFile=-/etc/mcp-auth-proxy/mcp-auth-proxy.env
 EnvironmentFile=-/etc/mcp-auth-proxy/secrets.env
 ExecStart=/usr/bin/mcp-auth-proxy -- ${MCP_AUTH_PROXY_TARGET}
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
+# Cap per-instance memory and prefer evicting proxies under memory pressure.
+MemoryHigh=64M
+MemoryMax=96M
 NoNewPrivileges=yes
+OOMScoreAdjust=200
 PrivateDevices=yes
 PrivateTmp=yes
 ProtectClock=yes

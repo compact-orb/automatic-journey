@@ -137,8 +137,14 @@ test_pkg_postinst() {
         "fresh install prints colab_adc.json notice"
     assert_contains "${out}" "ConditionPathExists=" \
         "fresh install documents ConditionPathExists startup guard"
-    assert_contains "${out}" "/etc/colab-mcp/colab-mcp.env" \
-        "fresh install documents optional colab-mcp.env"
+    assert_contains "${out}" "/etc/colab-mcp.env" \
+        "fresh install documents optional /etc/colab-mcp.env"
+    assert_not_contains "${out}" "/etc/colab-mcp/colab-mcp.env" \
+        "fresh install omits old /etc/colab-mcp/colab-mcp.env path"
+    assert_contains "${out}" "regular files" \
+        "fresh install notes credential files must be regular files"
+    assert_contains "${out}" "ignores symlinks" \
+        "fresh install notes LoadCredential ignores symlinks"
     assert_contains "${out}" "systemctl enable --now colab-mcp.service" \
         "fresh install prints systemctl enable instruction"
 
@@ -170,8 +176,11 @@ test_systemd_unit_invariants() {
     assert_contains "${content}" "DynamicUser=yes" \
         "colab-mcp.service runs with DynamicUser=yes"
     assert_contains "${content}" \
+        "EnvironmentFile=-/etc/colab-mcp.env" \
+        "colab-mcp.service loads /etc/colab-mcp.env"
+    assert_not_contains "${content}" \
         "EnvironmentFile=-/etc/colab-mcp/colab-mcp.env" \
-        "colab-mcp.service loads colab-mcp.env"
+        "colab-mcp.service does not load env file from credential dir"
     assert_contains "${content}" "ExecStart=/usr/bin/colab-mcp" \
         "colab-mcp.service sets ExecStart=/usr/bin/colab-mcp"
     assert_contains "${content}" \
@@ -194,6 +203,8 @@ test_systemd_unit_invariants() {
         "colab-mcp.service declares StateDirectory"
     assert_contains "${content}" "TasksMax=32" \
         "colab-mcp.service sets TasksMax=32"
+    assert_contains "${content}" "Type=exec" \
+        "colab-mcp.service uses Type=exec"
     assert_contains "${content}" "WorkingDirectory=/var/lib/colab-mcp" \
         "colab-mcp.service sets WorkingDirectory=/var/lib/colab-mcp"
 }
