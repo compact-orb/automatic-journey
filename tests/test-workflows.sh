@@ -248,6 +248,16 @@ for lineno, line in enumerate(lines, start=1):
         sys.exit(f"{action_path}:{lineno} exceeds 80 columns ({len(line)})")
 
 action = yaml.safe_load("\n".join(lines))
+packages = (
+    "flake8",
+    "mypy",
+    "python3-yaml",
+    "shellcheck",
+    "systemd",
+)
+description = action["description"]
+for pkg in packages:
+    assert pkg in description, f"missing {pkg} in action description"
 assert action["runs"]["using"] == "composite"
 steps = action["runs"]["steps"]
 assert len(steps) == 1
@@ -262,11 +272,7 @@ for token in (
     "Acquire::https::Timeout=30",
     "DPkg::Lock::Timeout=60",
     "DEBIAN_FRONTEND=noninteractive",
-    "flake8",
-    "mypy",
-    "python3-yaml",
-    "shellcheck",
-    "systemd",
+    *packages,
 ):
     assert token in script_text, f"missing {token}"
 
