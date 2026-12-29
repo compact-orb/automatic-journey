@@ -6,6 +6,11 @@ from functools import cmp_to_key
 import os
 import re
 import sys
+from typing import TypeVar
+
+ParsedVer = tuple[list[str], str, list[tuple[int, int]], int]
+Entry = tuple[ParsedVer, str]
+T = TypeVar("T", int, str)
 
 VER_RE = re.compile(
     r"^([0-9]+(?:\.[0-9]+)*)([a-z]?)"
@@ -16,7 +21,7 @@ SUF_RE = re.compile(r"_(alpha|beta|pre|rc|p)([0-9]*)")
 SUF_RANK = {"alpha": 0, "beta": 1, "pre": 2, "rc": 3, "p": 4}
 
 
-def parse_ver(ver: str):
+def parse_ver(ver: str) -> ParsedVer | None:
     match = VER_RE.match(ver)
     if not match:
         return None
@@ -30,11 +35,11 @@ def parse_ver(ver: str):
     return (nums, letter, sufs, rev)
 
 
-def cmp_val(a, b) -> int:
+def cmp_val(a: T, b: T) -> int:
     return (a > b) - (a < b)
 
 
-def cmp_pms(a, b) -> int:
+def cmp_pms(a: ParsedVer, b: ParsedVer) -> int:
     a_nums, a_let, a_sufs, a_rev = a
     b_nums, b_let, b_sufs, b_rev = b
 
@@ -75,7 +80,7 @@ def cmp_pms(a, b) -> int:
     return cmp_val(a_rev, b_rev)
 
 
-def cmp_entry(a, b) -> int:
+def cmp_entry(a: Entry, b: Entry) -> int:
     res = cmp_pms(a[0], b[0])
     return res if res else cmp_val(a[1], b[1])
 
@@ -105,7 +110,7 @@ def main(argv: list[str]) -> int:
     if not target_dir or not pkg_name or not os.path.isdir(target_dir):
         return 1
 
-    candidates = []
+    candidates: list[Entry] = []
     for name in os.listdir(target_dir):
         if not (name.startswith(prefix) and name.endswith(suffix)):
             continue

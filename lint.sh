@@ -342,6 +342,7 @@ check_python_scripts() {
         flake8 --max-line-length=80 "${py_scripts[@]}" || return 1
     PYTHONDONTWRITEBYTECODE=1 \
         mypy \
+            --strict \
             --ignore-missing-imports \
             --explicit-package-bases \
             --disable-error-code=import-untyped \
@@ -439,6 +440,32 @@ check_ebuild_syntax() {
         return 1
     fi
     echo "Checked ${count} ebuild files."
+}
+
+check_metadata_xml() {
+    local -a files=()
+    local file
+    while IFS= read -r -d '' file; do
+        files+=("${file}")
+    done < <(
+        find . -name 'metadata.xml' -not -path './.git/*' -print0 |
+            LC_ALL=C sort --zero-terminated
+    )
+    if (( ${#files[@]} == 0 )); then
+        echo "ERROR: No metadata.xml files found" >&2
+        return 1
+    fi
+    python3 - "${files[@]}" <<'EOF' || return 1
+import sys
+import xml.etree.ElementTree as ET
+
+for path in sys.argv[1:]:
+    try:
+        ET.parse(path)
+    except ET.ParseError as exc:
+        sys.exit(f"ERROR: {path}: invalid XML: {exc}")
+EOF
+    echo "Checked ${#files[@]} metadata.xml files."
 }
 
 check_manifests() {
@@ -654,6 +681,7 @@ main() {
     check_profile_env
     check_workflow_yaml
     check_ebuild_syntax
+    check_metadata_xml
     check_manifests
     run_offline_tests
     echo "All checks passed."

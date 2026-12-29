@@ -68,6 +68,10 @@ EOF
     cat > "${pkg_dir}/mcp-auth-proxy-2.10.0.ebuild" << 'EOF'
 EAPI=8
 inherit go-module
+SRC_URI="
+	https://example.invalid/v${PV}.tar.gz -> ${P}.tar.gz
+	https://example.invalid/${P}-deps.tar.xz
+"
 BDEPEND=">=dev-lang/go-1.25.0"
 EOF
     printf 'DIST mcp-auth-proxy-2.10.0.tar.gz 10 BLAKE2B aa SHA512 bb\n' \

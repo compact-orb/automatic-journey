@@ -321,6 +321,10 @@ test_manifest_validator_basic_and_errors() {
 
     local valid_root="${TMP_DIR}/mf-valid"
     mkdir --parents "${valid_root}/app-misc/demo" "${valid_root}/.git"
+    cat > "${valid_root}/app-misc/demo/demo-1.0.ebuild" <<'EOF'
+EAPI=8
+SRC_URI="https://example.invalid/${P}.tar.gz"
+EOF
     cat > "${valid_root}/app-misc/demo/Manifest" <<'EOF'
 DIST demo-1.0.tar.gz 1234 BLAKE2B 0123abcd SHA512 4567ef89
 AUX demo.patch 42 BLAKE2B deadbeef SHA512 cafebabe
@@ -367,6 +371,7 @@ test_manifest_validator_git_crates() {
     mkdir --parents "${gc_ok}/app-misc/demo"
     cat > "${gc_ok}/app-misc/demo/demo-1.0.ebuild" << EOF
 EAPI=8
+SRC_URI="https://example.invalid/\${P}.tar.gz"
 declare -A GIT_CRATES=(
 	[mimalloc]="${gh}/microsoft/mimalloc;${sha_a};mimalloc-%commit%/rs"
 	[mimalloc-sys]="${gh}/microsoft/mimalloc;${sha_a};mimalloc-%commit%/sys"
@@ -438,6 +443,7 @@ test_manifest_validator_cargo_crates() {
     mkdir --parents "${cc_ok}/app-misc/demo"
     cat > "${cc_ok}/app-misc/demo/demo-1.0.ebuild" <<'EOF'
 EAPI=8
+SRC_URI="https://example.invalid/${P}.tar.gz"
 CRATES="
 	adler2@2.0.1
 	toml_datetime@1.1.3+spec-1.1.0
@@ -552,11 +558,74 @@ test_validator_cli_and_errors() {
         "check-workflow-yaml.py omits traceback without PyYAML"
 }
 
+test_manifest_validator_src_uri_and_orphans() {
+    local output
+    local ok_root="${TMP_DIR}/mf-src-uri-ok"
+    mkdir --parents "${ok_root}/net-misc/demo" "${ok_root}/acct-user/no-src"
+    cat > "${ok_root}/acct-user/no-src/no-src-0.ebuild" <<'EOF'
+EAPI=8
+inherit acct-user
+EOF
+    cat > "${ok_root}/net-misc/demo/demo-1.2_p3-r1.ebuild" <<'EOF'
+EAPI=8
+if [[ ${PN} == demo ]]; then
+	MY_PN="${PN}-upstream"
+else
+	MY_PN="${PN}"
+fi
+MY_P="${MY_PN}-${PV/_p/-}"
+SRC_URI="
+	https://example.invalid/${CATEGORY}/${MY_P}.tar.gz -> ${PF}.tar.gz
+	amd64? ( https://example.invalid/${P}_amd64.deb )
+	${CARGO_CRATE_URIS}
+"
+EOF
+    cat > "${ok_root}/net-misc/demo/Manifest" <<'EOF'
+DIST demo-1.2_p3-r1.tar.gz 100 BLAKE2B 0123abcd SHA512 4567ef89
+DIST demo-1.2_p3_amd64.deb 200 BLAKE2B deadbeef SHA512 cafebabe
+EOF
+    output="$(python3 "${MANIFEST_CHECK}" "${ok_root}")"
+    assert_contains "${output}" "Validated 1 Manifest files." \
+        "Manifest matching SRC_URI vars, rename, and USE group passes"
+
+    local miss_dist="${TMP_DIR}/mf-src-uri-missing-dist"
+    mkdir --parents "${miss_dist}/net-misc/demo"
+    cp "${ok_root}/net-misc/demo/demo-1.2_p3-r1.ebuild" \
+        "${miss_dist}/net-misc/demo/demo-1.2_p3-r1.ebuild"
+    printf 'DIST demo-1.2_p3-r1.tar.gz 100 BLAKE2B 0123abcd SHA512 4567ef89\n' \
+        > "${miss_dist}/net-misc/demo/Manifest"
+    assert_manifest_check_fails "${miss_dist}" \
+        "missing DIST entry demo-1.2_p3_amd64.deb required by" \
+        "missing SRC_URI DIST entry fails"
+
+    local orphan_root="${TMP_DIR}/mf-src-uri-orphan"
+    mkdir --parents "${orphan_root}/net-misc/demo"
+    cp "${ok_root}/net-misc/demo/demo-1.2_p3-r1.ebuild" \
+        "${orphan_root}/net-misc/demo/demo-1.2_p3-r1.ebuild"
+    cat > "${orphan_root}/net-misc/demo/Manifest" <<'EOF'
+DIST demo-1.2_p3-r1.tar.gz 100 BLAKE2B 0123abcd SHA512 4567ef89
+DIST demo-1.2_p3_amd64.deb 200 BLAKE2B deadbeef SHA512 cafebabe
+DIST stale-0.9.tar.gz 300 BLAKE2B 11223344 SHA512 55667788
+EOF
+    assert_manifest_check_fails "${orphan_root}" \
+        "orphaned DIST entry stale-0.9.tar.gz" \
+        "orphaned DIST entry fails"
+
+    local no_mf="${TMP_DIR}/mf-src-uri-no-manifest"
+    mkdir --parents "${no_mf}/net-misc/demo"
+    cp "${ok_root}/net-misc/demo/demo-1.2_p3-r1.ebuild" \
+        "${no_mf}/net-misc/demo/demo-1.2_p3-r1.ebuild"
+    assert_manifest_check_fails "${no_mf}" \
+        "missing Manifest file required by demo-1.2_p3-r1.ebuild" \
+        "SRC_URI without Manifest fails"
+}
+
 test_workflow_validator_valid_and_empty
 test_workflow_validator_concurrency_rules
 test_workflow_validator_timeout_and_apt_rules
 test_manifest_validator_basic_and_errors
 test_manifest_validator_git_crates
 test_manifest_validator_cargo_crates
+test_manifest_validator_src_uri_and_orphans
 test_validator_cli_and_errors
 echo "All lint validator tests passed."

@@ -419,6 +419,11 @@ declare -A GIT_CRATES=(
 )
 
 inherit cargo
+SRC_URI="
+	https://example.invalid/\${PV}.tar.gz -> \${P}.tar.gz
+	https://example.invalid/\${P}-crates.tar.xz -> \${P}-deps.tar.xz
+	\${CARGO_CRATE_URIS}
+"
 EOF
 }
 

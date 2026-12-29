@@ -34,8 +34,11 @@ setup_vaultwarden_web_work() {
     install_mock_curl "${work}/bin"
     install_mock_git "${work}/bin" "${REAL_GIT}"
 
-    printf 'EAPI=8\n# vaultwarden-web template\n' \
-        > "${pkg_dir}/vaultwarden-web-2026.10.1.ebuild"
+    cat > "${pkg_dir}/vaultwarden-web-2026.10.1.ebuild" << 'EOF'
+EAPI=8
+# vaultwarden-web template
+SRC_URI="https://example.invalid/bw_web_v${PV}.tar.gz -> ${P}.tar.gz"
+EOF
     printf 'DIST vaultwarden-web-2026.10.1.tar.gz 10 BLAKE2B aa SHA512 bb\n' \
         > "${pkg_dir}/Manifest"
     printf 'bw-web-tarball-payload\n' \
