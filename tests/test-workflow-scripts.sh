@@ -412,7 +412,7 @@ test_install_validation_tools() {
         "${bin_no_flake8}" "${bin_no_mypy}"
 
     local tool
-    for tool in flake8 mypy shellcheck python3; do
+    for tool in flake8 mypy shellcheck systemd-analyze python3; do
         cat > "${bin_present}/${tool}" << 'EOF'
 #!/bin/bash
 exit 0
@@ -468,7 +468,8 @@ EOF
         )"
         assert_contains "${help_out}" "Usage: install-validation-tools.sh" \
             "install-validation-tools.sh ${flag} prints usage"
-        assert_contains "${help_out}" "flake8, mypy, python3-yaml, and" \
+        assert_contains "${help_out}" \
+            "flake8, mypy, python3-yaml, shellcheck, and systemd" \
             "install-validation-tools.sh ${flag} lists installed tools"
         assert_contains "${help_out}" "Options:" \
             "install-validation-tools.sh ${flag} prints Options section"
@@ -518,8 +519,9 @@ EOF
     assert_contains "${log_text}" \
         "DEBIAN_FRONTEND=noninteractive apt-get install" \
         "install-validation-tools.sh runs noninteractive apt-get install"
-    assert_contains "${log_text}" "flake8 mypy python3-yaml shellcheck" \
-        "install-validation-tools.sh installs all four validation packages"
+    assert_contains "${log_text}" \
+        "flake8 mypy python3-yaml shellcheck systemd" \
+        "install-validation-tools.sh installs all five validation packages"
 }
 
 test_workflow_scripts_source_guard() {

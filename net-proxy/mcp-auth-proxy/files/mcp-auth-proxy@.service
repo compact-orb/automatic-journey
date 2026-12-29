@@ -1,19 +1,26 @@
 [Unit]
 After=network.target
+# Skip startup cleanly until per-instance config and 0600 secrets exist.
+ConditionPathExists=/etc/mcp-auth-proxy/%i.env
+ConditionPathExists=/etc/mcp-auth-proxy/%i.secrets.env
 Description=OAuth2/OIDC and password authenticating reverse proxy for MCP (%i)
 Documentation=https://github.com/sigbit/mcp-auth-proxy
+StartLimitBurst=5
+StartLimitIntervalSec=60s
 
 [Service]
 CapabilityBoundingSet=
 DynamicUser=yes
-Environment=DATA_PATH=/var/lib/mcp-auth-proxy/%i
-Environment=LISTEN=127.0.0.1:8002
+Environment=DATA_PATH=/var/lib/mcp-auth-proxy-%i
 Environment=NO_AUTO_TLS=true
+# Set a unique LISTEN in %i.env (no default port 8002); optional prefixes let
+# ConditionPathExists handle missing files while systemd reads 0600 secrets.
 EnvironmentFile=-/etc/mcp-auth-proxy/%i.env
 EnvironmentFile=-/etc/mcp-auth-proxy/%i.secrets.env
 ExecStart=/usr/bin/mcp-auth-proxy -- ${MCP_AUTH_PROXY_TARGET}
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
+# Cap per-instance memory and prefer evicting proxies under memory pressure.
 MemoryHigh=64M
 MemoryMax=96M
 NoNewPrivileges=yes
@@ -35,14 +42,15 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
-StateDirectory=mcp-auth-proxy/%i
+# Flat sibling state dir avoids 0700 DynamicUser UID collisions with base unit.
+StateDirectory=mcp-auth-proxy-%i
 StateDirectoryMode=0700
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 Type=exec
 UMask=0077
-WorkingDirectory=/var/lib/mcp-auth-proxy/%i
+WorkingDirectory=/var/lib/mcp-auth-proxy-%i
 
 [Install]
 WantedBy=multi-user.target

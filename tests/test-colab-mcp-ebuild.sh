@@ -18,6 +18,8 @@ _metadata_probe_cb() {
     local inherited=""
     local python_compat_at_inherit=""
     # shellcheck disable=SC2034
+    WORKDIR="/var/tmp/work"
+    # shellcheck disable=SC2034
     PYTHON_USEDEP="python_targets_python3_14(-)"
     inherit() {
         inherited="${*}"
@@ -32,6 +34,8 @@ _metadata_probe_cb() {
     printf 'INHERITED=%s\n' "${inherited}"
     printf 'PYTHON_COMPAT_AT_INHERIT=%s\n' "${python_compat_at_inherit}"
     printf 'PEP517=%s\n' "${DISTUTILS_USE_PEP517-}"
+    printf 'S=%s\n' "${S-}"
+    printf 'SRC_URI=%s\n' "${SRC_URI-}"
     printf 'LICENSE=%s\n' "${LICENSE-}"
     printf 'RDEPEND=%s\n' "${RDEPEND-}"
 }
@@ -52,6 +56,15 @@ test_metadata_and_dependencies() {
         "PYTHON_COMPAT is set before inherit distutils-r1"
     assert_contains "${out}" "PEP517=setuptools" \
         "colab-mcp uses setuptools PEP517 backend"
+    assert_contains "${out}" \
+        "S=/var/tmp/work/laughing-octo-spork-${EBUILD_PV}" \
+        "colab-mcp sets S to laughing-octo-spork-\${PV}"
+    local expected_uri="compact-orb/laughing-octo-spork"
+    expected_uri+="/archive/refs/tags/v${EBUILD_PV}.tar.gz"
+    assert_contains "${out}" "${expected_uri}" \
+        "colab-mcp SRC_URI targets laughing-octo-spork tag archive"
+    assert_contains "${out}" "-> colab-mcp-${EBUILD_PV}.tar.gz" \
+        "colab-mcp SRC_URI renames archive to \${P}.tar.gz"
     assert_contains "${out}" "LICENSE=Unlicense" \
         "colab-mcp ebuild uses Unlicense"
     assert_contains "${out}" "RDEPEND=dev-python/cryptography[" \
@@ -60,38 +73,45 @@ test_metadata_and_dependencies() {
         "colab-mcp enables unittest suite"
 }
 
-_src_install_cb() {
+_python_install_all_cb() {
     distutils_enable_tests() { :; }
-    distutils-r1_src_install() { printf 'DISTUTILS_SRC_INSTALL\n'; }
+    distutils-r1_python_install_all() {
+        printf 'DISTUTILS_PYTHON_INSTALL_ALL\n'
+    }
     systemd_dounit() { printf 'SYSTEMD_DOUNIT:%s\n' "${*}"; }
     keepdir() { printf 'KEEPDIR:%s\n' "${*}"; }
     fperms() { printf 'FPERMS:%s\n' "${*}"; }
     fowners() { printf 'FOWNERS:%s\n' "${*}"; }
     # shellcheck disable=SC1090
     source "${EBUILD}"
-    src_install
+    if declare -F src_install >/dev/null 2>&1; then
+        printf 'UNEXPECTED_SRC_INSTALL\n'
+    fi
+    python_install_all
 }
 
-test_src_install() {
+test_python_install_all() {
     local out rc=0
 
     out="$(
         run_ebuild_subshell "colab-mcp" "${EBUILD_PV}" \
-            "${EBUILD_DIR}/files" _src_install_cb
+            "${EBUILD_DIR}/files" _python_install_all_cb
     )" || rc="${?}"
 
-    assert_eq "0" "${rc}" "src_install exits 0"
-    assert_contains "${out}" "DISTUTILS_SRC_INSTALL" \
-        "src_install invokes distutils-r1_src_install"
+    assert_eq "0" "${rc}" "python_install_all exits 0"
+    assert_not_contains "${out}" "UNEXPECTED_SRC_INSTALL" \
+        "colab-mcp ebuild does not override src_install"
+    assert_contains "${out}" "DISTUTILS_PYTHON_INSTALL_ALL" \
+        "python_install_all invokes distutils-r1_python_install_all"
     assert_contains "${out}" \
         "SYSTEMD_DOUNIT:${EBUILD_DIR}/files/colab-mcp.service" \
-        "src_install installs colab-mcp.service"
+        "python_install_all installs colab-mcp.service"
     assert_contains "${out}" "KEEPDIR:/etc/colab-mcp" \
-        "src_install creates /etc/colab-mcp"
+        "python_install_all creates /etc/colab-mcp"
     assert_contains "${out}" "FPERMS:0700 /etc/colab-mcp" \
-        "src_install sets /etc/colab-mcp mode to 0700"
+        "python_install_all sets /etc/colab-mcp mode to 0700"
     assert_contains "${out}" "FOWNERS:root:root /etc/colab-mcp" \
-        "src_install sets /etc/colab-mcp owner to root:root"
+        "python_install_all sets /etc/colab-mcp owner to root:root"
 }
 
 _run_pkg_postinst_cb() {
@@ -115,6 +135,10 @@ test_pkg_postinst() {
     assert_eq "0" "${rc}" "pkg_postinst exits 0 on fresh install"
     assert_contains "${out}" "ELOG:Create /etc/colab-mcp/colab_adc.json" \
         "fresh install prints colab_adc.json notice"
+    assert_contains "${out}" "ConditionPathExists=" \
+        "fresh install documents ConditionPathExists startup guard"
+    assert_contains "${out}" "/etc/colab-mcp/colab-mcp.env" \
+        "fresh install documents optional colab-mcp.env"
     assert_contains "${out}" "systemctl enable --now colab-mcp.service" \
         "fresh install prints systemctl enable instruction"
 
@@ -139,11 +163,17 @@ test_systemd_unit_invariants() {
     assert_contains "${content}" \
         "ConditionPathExists=/etc/colab-mcp/colab_adc.json" \
         "colab-mcp.service checks colab_adc.json"
+    assert_contains "${content}" "StartLimitIntervalSec=60s" \
+        "colab-mcp.service sets StartLimitIntervalSec=60s"
+    assert_contains "${content}" "StartLimitBurst=5" \
+        "colab-mcp.service sets StartLimitBurst=5"
     assert_contains "${content}" "DynamicUser=yes" \
         "colab-mcp.service runs with DynamicUser=yes"
     assert_contains "${content}" \
         "EnvironmentFile=-/etc/colab-mcp/colab-mcp.env" \
         "colab-mcp.service loads colab-mcp.env"
+    assert_contains "${content}" "ExecStart=/usr/bin/colab-mcp" \
+        "colab-mcp.service sets ExecStart=/usr/bin/colab-mcp"
     assert_contains "${content}" \
         "LoadCredential=colab-mcp:/etc/colab-mcp" \
         "colab-mcp.service uses LoadCredential"
@@ -164,10 +194,12 @@ test_systemd_unit_invariants() {
         "colab-mcp.service declares StateDirectory"
     assert_contains "${content}" "TasksMax=32" \
         "colab-mcp.service sets TasksMax=32"
+    assert_contains "${content}" "WorkingDirectory=/var/lib/colab-mcp" \
+        "colab-mcp.service sets WorkingDirectory=/var/lib/colab-mcp"
 }
 
 test_metadata_and_dependencies
-test_src_install
+test_python_install_all
 test_pkg_postinst
 assert_filesdir_entries_exist "${EBUILD}" "${EBUILD_DIR}" "colab-mcp"
 assert_metadata_maintainer "${EBUILD_DIR}"

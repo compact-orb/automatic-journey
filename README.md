@@ -155,11 +155,16 @@ The overlay maintains 17 packages across 11 categories:
   - `net-misc/colab-mcp`: Single-user Python MCP broker for Google Colab,
     short-lived GCP/GitHub token injection, Bunny Storage S3 presigning, and
     scrubbed audit logging (with `colab-mcp.service` loading
-    `/etc/colab-mcp` via `LoadCredential=`).
+    `/etc/colab-mcp` via `LoadCredential=`, reading optional non-secret
+    settings from `/etc/colab-mcp/colab-mcp.env`, and guarding startup with
+    `ConditionPathExists=/etc/colab-mcp/colab_adc.json`).
 - **`net-proxy`**:
   - `net-proxy/mcp-auth-proxy`: OAuth/auth reverse proxy for MCP servers
-    (pre-vendored Go module deps release tarball, plus templated
-    `mcp-auth-proxy@.service`).
+    (pre-vendored Go module deps release tarball, base
+    `mcp-auth-proxy.service` guarded by `ConditionPathExists=` on
+    `secrets.env`, and templated `mcp-auth-proxy@.service` using
+    `<instance>.env` with a unique per-instance `LISTEN` address plus
+    `<instance>.secrets.env`).
 - **`net-vpn`**:
   - `net-vpn/amneziawg-modules`: AmneziaWG Linux kernel module.
   - `net-vpn/glowing-computing-machine`: Windscribe WireGuard split-tunneler,
@@ -178,9 +183,9 @@ The overlay maintains 17 packages across 11 categories:
 ## Validation and Testing
 
 Run `./lint.sh` locally before opening a pull request. It requires `flake8`,
-`mypy`, `shellcheck`, `python3-yaml` (`PyYAML`), `jq`, `gpg`, and `gpgconf`
-(GnuPG). `.github/workflows/ci.yml` runs the same script on pull requests and
-pushes to `main`, installing missing tools via
+`mypy`, `shellcheck`, `python3-yaml` (`PyYAML`), `systemd-analyze` (`systemd`),
+`jq`, `gpg`, and `gpgconf` (GnuPG). `.github/workflows/ci.yml` runs the same
+script on pull requests and pushes to `main`, installing missing tools via
 `.github/actions/install-validation-tools`.
 
 `./lint.sh` performs these offline checks:
@@ -198,12 +203,16 @@ pushes to `main`, installing missing tools via
   `mypy --strict` across `.scripts/*.py`, `tests/*.py`, and
   `www-client/google-chrome/files/*.py`.
 - Profile `package.env` atom syntax and target resolution under
-  `profiles/features/optimize/` via `lib-package-env.sh` (`check_profile_env`).
+  `profiles/features/optimize/` via `lib-package-env.sh` (`check_profile_env`),
+  plus `package.accept_keywords` coverage for testing-keyworded overlay ebuilds
+  (`check_profile_accept_keywords`).
 - Workflow YAML hardening via `.scripts/check-workflow-yaml.py`.
 - Ebuild syntax (`bash -n`) across all `*.ebuild` files.
 - Package `metadata.xml` XML well-formedness (`check_metadata_xml`).
 - Manifest integrity (`SRC_URI`, `GIT_CRATES`, `CRATES`, missing `Manifest`,
   and orphaned `DIST` entries) via `.scripts/check-manifests.py`.
+- Systemd unit verification via `systemd-analyze verify`
+  (`check_systemd_units`).
 - Offline unit test suites (`tests/test-*.sh` and `tests/test_*.py`),
   auto-discovered and run in parallel across up to `LINT_JOBS` workers
   (defaulting to `nproc`) with deterministic `LC_ALL=C` sorted output:
@@ -254,6 +263,7 @@ pushes to `main`, installing missing tools via
   - `tests/test-update-amneziawg-modules.sh`:
     `.scripts/update-amneziawg-modules.sh`.
   - `tests/test-update-chrome.sh`: `.scripts/update-chrome.sh`.
+  - `tests/test-update-colab-mcp.sh`: `.scripts/update-colab-mcp.sh`.
   - `tests/test-update-mail-mcp.sh`: `.scripts/update-mail-mcp.sh`.
   - `tests/test-update-mcp-auth-proxy.sh`: `.scripts/update-mcp-auth-proxy.sh`.
   - `tests/test-update-mcpelauncher.sh`: `.scripts/update-mcpelauncher.sh`.
@@ -284,8 +294,8 @@ pushes to `main`, installing missing tools via
 
 ## Automated Update Workflows
 
-Nine workflows under `.github/workflows/` run daily at `20:00 UTC` and
-support manual `workflow_dispatch`. All nine delegate to
+Ten workflows under `.github/workflows/` run daily at `20:00 UTC` and
+support manual `workflow_dispatch`. All ten delegate to
 `reusable-package-update.yml`, which splits execution into two jobs:
 
 - **`update`** (read-only permissions): Optionally installs Go (`go-version`),
@@ -316,6 +326,8 @@ Workflows:
   `.scripts/update-chrome.sh`. Scheduled runs also verify `libwidevinecdm.so`
   when ebuild filenames match, while manual `workflow_dispatch` runs skip the
   upstream pre-check to force a full sync.
+- **`update-colab-mcp.yml`**: Updates `net-misc/colab-mcp` via
+  `.scripts/update-colab-mcp.sh` and `reusable-package-update.yml`.
 - **`update-mail-mcp.yml`**: Updates `net-mail/mail-mcp` via
   `.scripts/update-mail-mcp.sh` and `reusable-package-update.yml`.
 - **`update-mcp-auth-proxy.yml`**: Updates `net-proxy/mcp-auth-proxy` via

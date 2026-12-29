@@ -1015,9 +1015,117 @@ EOF
     cd "${saved_pwd}"
 }
 
+test_check_profile_accept_keywords() {
+    local ok_repo="${TMP_DIR}/kw-ok"
+    local bad_repo="${TMP_DIR}/kw-bad"
+    local output=""
+    local rc=0
+
+    mkdir --parents "${ok_repo}/profiles/features/optimize" \
+        "${ok_repo}/net-misc/demo" \
+        "${ok_repo}/app-misc/stable"
+    printf 'net-misc/demo ~amd64 ~arm64\n' \
+        > "${ok_repo}/profiles/features/optimize/package.accept_keywords"
+    printf 'EAPI=8\nKEYWORDS="~amd64 ~arm64"\n' \
+        > "${ok_repo}/net-misc/demo/demo-1.0.ebuild"
+    printf 'EAPI=8\nKEYWORDS="-* amd64"\n' \
+        > "${ok_repo}/app-misc/stable/stable-1.0.ebuild"
+
+    output="$(
+        check_profile_accept_keywords \
+            "${ok_repo}/profiles/features/optimize" "${ok_repo}" 2>&1
+    )" || rc="${?}"
+    assert_eq "0" "${rc}" "check_profile_accept_keywords passes when covered"
+    assert_contains "${output}" \
+        "Checked 1 testing-keyworded ebuilds against package.accept_keywords." \
+        "check_profile_accept_keywords reports checked ebuild count"
+
+    mkdir --parents "${bad_repo}/profiles/features/optimize" \
+        "${bad_repo}/net-misc/unlisted"
+    printf 'net-misc/other ~amd64\n' \
+        > "${bad_repo}/profiles/features/optimize/package.accept_keywords"
+    printf 'EAPI=8\nKEYWORDS="~amd64 ~arm64"\n' \
+        > "${bad_repo}/net-misc/unlisted/unlisted-1.0.ebuild"
+
+    rc=0
+    output="$(
+        check_profile_accept_keywords \
+            "${bad_repo}/profiles/features/optimize" "${bad_repo}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_profile_accept_keywords fails on missing testing keyword"
+    assert_contains "${output}" \
+        "net-misc/unlisted missing keyword ~amd64" \
+        "check_profile_accept_keywords reports missing ~amd64"
+    assert_contains "${output}" \
+        "net-misc/unlisted missing keyword ~arm64" \
+        "check_profile_accept_keywords reports missing ~arm64"
+}
+
+test_check_systemd_units() {
+    local ok_dir="${TMP_DIR}/units-ok"
+    local bad_dir="${TMP_DIR}/units-bad"
+    local output=""
+    local rc=0
+
+    mkdir --parents "${ok_dir}/net-misc/colab-mcp/files" \
+        "${ok_dir}/app-admin/vaultwarden/files"
+    cat > "${ok_dir}/net-misc/colab-mcp/files/colab-mcp.service" <<'EOF'
+[Unit]
+Description=Valid test unit
+StartLimitBurst=5
+StartLimitIntervalSec=60s
+
+[Service]
+ExecStart=/usr/bin/colab-mcp
+Type=simple
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    cat > "${ok_dir}/app-admin/vaultwarden/files/vaultwarden-1.33.2.service" \
+        <<'EOF'
+[Unit]
+Description=Versioned unit test
+
+[Service]
+ExecStart=/usr/bin/%N
+User=%N
+Group=%N
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+    output="$(check_systemd_units "${ok_dir}" 2>&1)" || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "check_systemd_units passes valid and versioned systemd units"
+    assert_contains "${output}" "Verified 2 systemd unit files." \
+        "check_systemd_units reports verified unit count"
+
+    mkdir --parents "${bad_dir}/net-misc/broken/files"
+    cat > "${bad_dir}/net-misc/broken/files/broken.service" <<'EOF'
+[Unit]
+Description=Broken test unit
+
+[Service]
+BogusDirective=yes
+ExecStart=/bin/true
+EOF
+
+    rc=0
+    output="$(check_systemd_units "${bad_dir}" 2>&1)" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_systemd_units fails on unknown systemd directive"
+    assert_contains "${output}" "BogusDirective" \
+        "check_systemd_units reports unknown directive"
+}
+
 test_find_yaml_python
 test_check_profile_env_valid_and_ifs
 test_check_profile_env_errors
+test_check_profile_accept_keywords
+test_check_systemd_units
 test_lint_cli_flags
 test_lint_missing_shellcheck
 test_run_shellcheck_parallel_concurrent_and_ordered

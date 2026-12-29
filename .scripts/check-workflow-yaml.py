@@ -134,9 +134,11 @@ def validate_workflow_concurrency(path: Path, data: dict[Any, Any]) -> None:
                 f"ERROR: {path} has unexpected concurrency group "
                 f"{actual_group!r} (expected {CI_GROUP!r})"
             )
-        if concurrency.get("cancel-in-progress") != CI_CANCEL:
+        actual_cancel = concurrency.get("cancel-in-progress")
+        if actual_cancel != CI_CANCEL:
             raise WorkflowValidationError(
-                f"ERROR: {path} must cancel only pull_request runs"
+                f"ERROR: {path} must cancel only pull_request runs "
+                f"(got {actual_cancel!r}, expected {CI_CANCEL!r})"
             )
     elif not is_reusable:
         if not isinstance(concurrency, dict):

@@ -454,7 +454,6 @@ def main(argv: list[str]) -> int:
                     f"duplicate Manifest entry: {key[0]} {key[1]}"
                 )
             seen.add(key)
-
         required = expected_by_dir.get(manifest.parent, [])
         for ebuild_name, source_label, dist_name in required:
             if ("DIST", dist_name) not in seen:

@@ -186,9 +186,20 @@ jobs:
     steps:
       - run: echo ok
 EOF
-    assert_workflow_check_fails "${py_bin}" "${root}" \
-        "must cancel only pull_request runs" \
-        "ci.yml with unconditional cancel-in-progress fails"
+    local bad_cancel_out=""
+    local bad_cancel_rc=0
+    bad_cancel_out="$(
+        "${py_bin}" "${WORKFLOW_CHECK}" "${root}" 2>&1
+    )" || bad_cancel_rc="${?}"
+    if (( bad_cancel_rc == 0 )); then
+        fail "ci.yml with unconditional cancel-in-progress should fail"
+    fi
+    assert_contains "${bad_cancel_out}" "must cancel only pull_request runs" \
+        "ci.yml bad cancel prints rule message"
+    assert_contains "${bad_cancel_out}" "got True" \
+        "ci.yml bad cancel prints actual value"
+    assert_contains "${bad_cancel_out}" "github.event_name == 'pull_request'" \
+        "ci.yml bad cancel prints expected CI_CANCEL expression"
 
     root="${TMP_DIR}/wf-sched-cancel-true"
     mkdir --parents "${root}/.github/workflows"
@@ -560,7 +571,7 @@ test_validator_cli_and_errors() {
 
 test_manifest_validator_src_uri_and_orphans() {
     local output
-    local ok_root="${TMP_DIR}/mf-src-uri-ok"
+    local ok_root="${TMP_DIR}/mf-src-uri-orphans-ok"
     mkdir --parents "${ok_root}/net-misc/demo" "${ok_root}/acct-user/no-src"
     cat > "${ok_root}/acct-user/no-src/no-src-0.ebuild" <<'EOF'
 EAPI=8
@@ -620,10 +631,53 @@ EOF
         "SRC_URI without Manifest fails"
 }
 
+test_manifest_validator_src_uri() {
+    local output
+    local su_ok="${TMP_DIR}/mf-src-uri-ok"
+    mkdir --parents "${su_ok}/app-misc/demo"
+    cat > "${su_ok}/app-misc/demo/demo-1.0_p1.ebuild" <<'EOF'
+EAPI=8
+MY_PN="upstream-demo"
+MY_P="${MY_PN}-${PV/_p/-}"
+SRC_URI="
+	https://example.invalid/${MY_PN}/archive/v${PV/_p/-}.tar.gz -> ${P}.tar.gz
+	amd64? ( https://example.invalid/${MY_P}_amd64.deb )
+	arm64? (
+		https://example.invalid/raw.bin
+			-> ${PN}-arm64-${PV}.bin
+	)
+	${CARGO_CRATE_URIS}
+"
+EOF
+    cat > "${su_ok}/app-misc/demo/Manifest" <<'EOF'
+DIST demo-1.0_p1.tar.gz 100 BLAKE2B 0123abcd SHA512 4567ef89
+DIST demo-arm64-1.0_p1.bin 300 BLAKE2B 11223344 SHA512 55667788
+DIST upstream-demo-1.0-1_amd64.deb 200 BLAKE2B deadbeef SHA512 cafebabe
+EOF
+    output="$(python3 "${MANIFEST_CHECK}" "${su_ok}")"
+    assert_contains "${output}" "Validated 1 Manifest files." \
+        "Manifest covering SRC_URI renames, USE conditionals, and vars passes"
+
+    local su_missing="${TMP_DIR}/mf-src-uri-missing"
+    mkdir --parents "${su_missing}/app-misc/demo"
+    cp "${su_ok}/app-misc/demo/demo-1.0_p1.ebuild" \
+        "${su_missing}/app-misc/demo/demo-1.0_p1.ebuild"
+    cat > "${su_missing}/app-misc/demo/Manifest" <<'EOF'
+DIST demo-1.0_p1.tar.gz 100 BLAKE2B 0123abcd SHA512 4567ef89
+DIST upstream-demo-1.0-1_amd64.deb 200 BLAKE2B deadbeef SHA512 cafebabe
+EOF
+    local expected_err="missing DIST entry demo-arm64-1.0_p1.bin"
+    expected_err+=" required by demo-1.0_p1.ebuild SRC_URI"
+    assert_manifest_check_fails "${su_missing}" \
+        "${expected_err}" \
+        "missing SRC_URI renamed distfile fails"
+}
+
 test_workflow_validator_valid_and_empty
 test_workflow_validator_concurrency_rules
 test_workflow_validator_timeout_and_apt_rules
 test_manifest_validator_basic_and_errors
+test_manifest_validator_src_uri
 test_manifest_validator_git_crates
 test_manifest_validator_cargo_crates
 test_manifest_validator_src_uri_and_orphans

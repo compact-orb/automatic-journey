@@ -468,6 +468,153 @@ EOF
     echo "Checked ${#files[@]} metadata.xml files."
 }
 
+# shellcheck disable=SC2120
+check_profile_accept_keywords() {
+    local profile_dir="${1:-profiles/features/optimize}"
+    local repo_dir="${2:-.}"
+    local kw_file="${profile_dir}/package.accept_keywords"
+
+    if [[ ! -f "${kw_file}" ]]; then
+        echo "ERROR: Missing package.accept_keywords at ${kw_file}" >&2
+        return 1
+    fi
+
+    local -A accepted=()
+    local line atom kws
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        line="${line%%#*}"
+        atom=""
+        kws=""
+        read -r atom kws <<< "${line}" || true
+        [[ -z "${atom}" ]] && continue
+        accepted["${atom}"]="${accepted[${atom}]:+${accepted[${atom}]} }${kws}"
+    done < "${kw_file}"
+
+    local ebuild rel_path cat_pkg kw_line kw entry
+    local -a kws_arr=()
+    local -a testing_kws=()
+    local count=0
+    local failed=0
+    while IFS= read -r -d '' ebuild; do
+        kw_line="$(
+            sed --quiet \
+                's/^[[:space:]]*KEYWORDS=["'\'']\([^"'\'']*\)["'\''].*/\1/p' \
+                "${ebuild}" | head --lines=1
+        )"
+        [[ -n "${kw_line}" ]] || continue
+        kws_arr=()
+        testing_kws=()
+        read -r -a kws_arr <<< "${kw_line}"
+        for kw in "${kws_arr[@]}"; do
+            if [[ "${kw}" == ~* ]]; then
+                testing_kws+=("${kw}")
+            fi
+        done
+        (( ${#testing_kws[@]} > 0 )) || continue
+
+        count=$(( count + 1 ))
+        rel_path="${ebuild#"${repo_dir%/}/"}"
+        cat_pkg="$(dirname "${rel_path}")"
+        entry=" ${accepted[${cat_pkg}]:-} "
+        for kw in "${testing_kws[@]}"; do
+            if [[ "${entry}" != *" ${kw} "* &&
+                "${entry}" != *" ** "* ]]; then
+                printf 'ERROR: %s: %s missing keyword %s in %s\n' \
+                    "${rel_path}" "${cat_pkg}" "${kw}" "${kw_file}" >&2
+                failed=1
+            fi
+        done
+    done < <(
+        find "${repo_dir}" -name '*.ebuild' -not -path '*/.git/*' -print0 |
+            LC_ALL=C sort --zero-terminated
+    )
+
+    if (( failed != 0 )); then
+        return 1
+    fi
+    echo "Checked ${count} testing-keyworded ebuilds against" \
+        "package.accept_keywords."
+}
+
+# shellcheck disable=SC2120
+check_systemd_units() {
+    local search_dir="${1:-.}"
+    if ! command -v systemd-analyze >/dev/null 2>&1; then
+        echo "ERROR: systemd-analyze is required" >&2
+        return 1
+    fi
+
+    local -a units=()
+    local candidate
+    while IFS= read -r -d '' candidate; do
+        units+=("${candidate}")
+    done < <(
+        find "${search_dir}" -type f -not -path '*/.git/*' \( \
+            -name '*.service' -o \
+            -name '*.timer' -o \
+            -name '*.path' -o \
+            -name '*.socket' \
+        \) -print0 | LC_ALL=C sort --zero-terminated
+    )
+    if (( ${#units[@]} == 0 )); then
+        echo "ERROR: No systemd unit files found under ${search_dir}" >&2
+        return 1
+    fi
+
+    (
+        stage_dir="$(mktemp --directory)"
+        trap 'rm --force --recursive "${stage_dir}"' EXIT
+        staged_units=()
+        for candidate in "${units[@]}"; do
+            base="$(basename "${candidate}")"
+            staged_name="$(
+                sed -E \
+                    's/-[0-9]+(\.[0-9]+)*(\.(service|timer|path|socket))$/\2/' \
+                    <<< "${base}"
+            )"
+            cp "${candidate}" "${stage_dir}/${staged_name}"
+            staged_units+=("${stage_dir}/${staged_name}")
+        done
+
+        output=""
+        rc=0
+        output="$(
+            systemd-analyze verify \
+                --man=no \
+                --recursive-errors=no \
+                "${staged_units[@]}" 2>&1
+        )" || rc="${?}"
+
+        allowed_re='^[^:]+: Command ('
+        allowed_re+='/usr/bin/colab-mcp|'
+        allowed_re+='/usr/bin/mail-mcp|'
+        allowed_re+='/usr/bin/mcp-auth-proxy|'
+        allowed_re+='/usr/bin/vaultwarden'
+        allowed_re+=') is not executable: No such file or directory$'
+
+        unexpected=""
+        matched_expected=0
+        while IFS= read -r line; do
+            [[ -z "${line}" ]] && continue
+            if [[ "${line}" =~ ${allowed_re} ]]; then
+                matched_expected=1
+                continue
+            fi
+            unexpected+="${line}"$'\n'
+        done <<< "${output}"
+
+        if [[ -n "${unexpected}" ]]; then
+            printf '%s' "${unexpected}" >&2
+            exit 1
+        fi
+        if (( rc != 0 && (rc != 1 || matched_expected == 0) )); then
+            echo "ERROR: systemd-analyze verify failed (exit ${rc})" >&2
+            exit 1
+        fi
+    ) || return 1
+    echo "Verified ${#units[@]} systemd unit files."
+}
+
 check_manifests() {
     python3 .scripts/check-manifests.py
 }
@@ -679,10 +826,12 @@ main() {
     check_shell_scripts
     check_python_scripts
     check_profile_env
+    check_profile_accept_keywords
     check_workflow_yaml
     check_ebuild_syntax
     check_metadata_xml
     check_manifests
+    check_systemd_units
     run_offline_tests
     echo "All checks passed."
 }

@@ -162,6 +162,10 @@ test_systemd_unit_invariants() {
     assert_contains "${content}" \
         "ConditionPathExists=/etc/mail-mcp/config.toml" \
         "mail-mcp.service keeps ConditionPathExists invariant"
+    assert_contains "${content}" "StartLimitIntervalSec=60s" \
+        "mail-mcp.service sets StartLimitIntervalSec=60s"
+    assert_contains "${content}" "StartLimitBurst=5" \
+        "mail-mcp.service sets StartLimitBurst=5"
     assert_contains "${content}" \
         "EnvironmentFile=-/etc/mail-mcp/mail-mcp.env" \
         "mail-mcp.service keeps EnvironmentFile invariant"
