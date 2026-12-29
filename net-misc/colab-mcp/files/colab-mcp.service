@@ -1,14 +1,19 @@
 [Unit]
 After=network-online.target
+# Skip startup cleanly until /etc/colab-mcp/colab_adc.json is provisioned.
 ConditionPathExists=/etc/colab-mcp/colab_adc.json
 Description=Colab Broker MCP Server
+StartLimitBurst=5
+StartLimitIntervalSec=60s
 Wants=network-online.target
 
 [Service]
 CapabilityBoundingSet=
 DynamicUser=yes
+# Optional non-secret overrides (bind address, logging, timeouts).
 EnvironmentFile=-/etc/colab-mcp/colab-mcp.env
 ExecStart=/usr/bin/colab-mcp
+# Pass /etc/colab-mcp read-only into $CREDENTIALS_DIRECTORY under DynamicUser.
 LoadCredential=colab-mcp:/etc/colab-mcp
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
@@ -35,6 +40,7 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
+# Private writable state directory under /var/lib/private/colab-mcp (0700).
 StateDirectory=colab-mcp
 StateDirectoryMode=0700
 SystemCallArchitectures=native

@@ -23,8 +23,8 @@ RDEPEND="dev-python/cryptography[${PYTHON_USEDEP}]"
 
 distutils_enable_tests unittest
 
-src_install() {
-	distutils-r1_src_install
+python_install_all() {
+	distutils-r1_python_install_all
 	systemd_dounit "${FILESDIR}/${PN}.service"
 
 	keepdir "/etc/${PN}"
@@ -35,9 +35,13 @@ src_install() {
 pkg_postinst() {
 	if [[ -z ${REPLACING_VERSIONS} ]]; then
 		elog "Create /etc/${PN}/colab_adc.json (root:root, mode 0600) with"
-		elog "type=authorized_user and quota_project_id."
+		elog "type=authorized_user and quota_project_id before starting"
+		elog "${PN}.service (startup is skipped via ConditionPathExists="
+		elog "when colab_adc.json is missing)."
 		elog "Optional providers: gcp_sa.json, github_app.{json,pem},"
 		elog "and bunny_s3.json in /etc/${PN}/ (root:root, mode 0600)."
+		elog "Optionally configure non-secret settings in"
+		elog "/etc/${PN}/${PN}.env."
 		elog "Then enable the service:"
 		elog "  systemctl enable --now ${PN}.service"
 	fi

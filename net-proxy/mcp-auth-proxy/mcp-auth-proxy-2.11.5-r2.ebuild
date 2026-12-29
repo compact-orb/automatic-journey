@@ -29,6 +29,7 @@ src_install() {
 	dobin "${PN}"
 	einstalldocs
 	systemd_dounit "${FILESDIR}/${PN}.service"
+	systemd_dounit "${FILESDIR}/${PN}@.service"
 
 	keepdir "/etc/${PN}"
 	fperms 0750 "/etc/${PN}"
@@ -40,8 +41,15 @@ pkg_postinst() {
 		elog "Configure non-secret settings in /etc/${PN}/${PN}.env"
 		elog "(including MCP_AUTH_PROXY_TARGET=http://127.0.0.1:8001)"
 		elog "and secrets (for example PASSWORD_HASH) in /etc/${PN}/secrets.env"
-		elog "with mode 0600, owned by root:root."
+		elog "with mode 0600, owned by root:root (required by"
+		elog "ConditionPathExists= on ${PN}.service)."
 		elog "Then enable the service:"
 		elog "  systemctl enable --now ${PN}.service"
+		elog "For additional instances use ${PN}@<instance>.service with"
+		elog "/etc/${PN}/<instance>.env and /etc/${PN}/<instance>.secrets.env"
+		elog "(both required by ConditionPathExists=; secrets must be"
+		elog "root:root, mode 0600)."
+		elog "Each <instance>.env must set a unique LISTEN address to avoid"
+		elog "colliding with port 8002 on ${PN}.service."
 	fi
 }

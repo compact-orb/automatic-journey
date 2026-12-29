@@ -266,6 +266,7 @@ for token in (
     "mypy",
     "python3-yaml",
     "shellcheck",
+    "systemd",
 ):
     assert token in script_text, f"missing {token}"
 
