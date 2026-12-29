@@ -157,7 +157,7 @@ The overlay maintains 17 packages across 11 categories:
     short-lived GCP/GitHub token injection, Bunny Storage S3 presigning, and
     scrubbed audit logging (with `colab-mcp.service` loading
     `/etc/colab-mcp` via `LoadCredential=`, reading optional non-secret
-    settings from `/etc/colab-mcp/colab-mcp.env`, and guarding startup with
+    settings from `/etc/colab-mcp.env`, and guarding startup with
     `ConditionPathExists=/etc/colab-mcp/colab_adc.json`).
 - **`net-proxy`**:
   - `net-proxy/mcp-auth-proxy`: OAuth/auth reverse proxy for MCP servers
