@@ -45,5 +45,16 @@ pkg_postinst() {
 		elog "Optionally configure non-secret settings in /etc/${PN}.env."
 		elog "Then enable the service:"
 		elog "  systemctl enable --now ${PN}.service"
+	else
+		local v
+		for v in ${REPLACING_VERSIONS}; do
+			if ver_test "${v}" -lt 0.1.0-r2; then
+				ewarn "Upgrading ${PN} to 0.1.0-r2 moves the optional"
+				ewarn "EnvironmentFile path from /etc/${PN}/${PN}.env"
+				ewarn "to /etc/${PN}.env. Move any existing env file"
+				ewarn "before restarting ${PN}.service."
+				break
+			fi
+		done
 	fi
 }

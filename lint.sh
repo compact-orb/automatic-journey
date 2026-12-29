@@ -623,6 +623,18 @@ check_manifests() {
     python3 .scripts/check-manifests.py
 }
 
+# shellcheck disable=SC2120
+check_ebuild_revisions() {
+    local base_ref="${1:-${EBUILD_REVISION_BASE_REF:-}}"
+    local repo_dir="${2:-.}"
+    if [[ -z "${base_ref}" ]]; then
+        echo "Skipped ebuild revision check (no base ref configured)."
+        return 0
+    fi
+    python3 "${REPO_ROOT}/.scripts/check-ebuild-revisions.py" \
+        --base-ref "${base_ref}" "${repo_dir}"
+}
+
 _resolve_lint_jobs() {
     local jobs=""
     if [[ -n "${LINT_JOBS+x}" ]]; then
@@ -791,6 +803,9 @@ Options:
   --help, -h  Show this help message and exit
 
 Environment:
+  EBUILD_REVISION_BASE_REF
+             Optional git ref to check ebuild revision bumps against when
+             files/ assets change (skipped when unset)
   LINT_JOBS  Positive integer worker limit for shellcheck and offline test
              suites (default: nproc or 1)
 
@@ -835,6 +850,7 @@ main() {
     check_ebuild_syntax
     check_metadata_xml
     check_manifests
+    check_ebuild_revisions
     check_systemd_units
     run_offline_tests
     echo "All checks passed."
