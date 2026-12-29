@@ -209,10 +209,26 @@ test_systemd_unit_invariants() {
         "colab-mcp.service sets WorkingDirectory=/var/lib/colab-mcp"
 }
 
+test_readme_env_file_path() {
+    local readme_file="${REPO_ROOT}/README.md"
+    local content
+
+    if [[ ! -f "${readme_file}" ]]; then
+        fail "missing README at ${readme_file}"
+    fi
+    content="$(cat "${readme_file}")"
+
+    assert_contains "${content}" "/etc/colab-mcp.env" \
+        "README.md documents /etc/colab-mcp.env"
+    assert_not_contains "${content}" "/etc/colab-mcp/colab-mcp.env" \
+        "README.md omits old /etc/colab-mcp/colab-mcp.env path"
+}
+
 test_metadata_and_dependencies
 test_python_install_all
 test_pkg_postinst
 assert_filesdir_entries_exist "${EBUILD}" "${EBUILD_DIR}" "colab-mcp"
 assert_metadata_maintainer "${EBUILD_DIR}"
 test_systemd_unit_invariants
+test_readme_env_file_path
 echo "All colab-mcp ebuild tests passed."
