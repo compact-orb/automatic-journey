@@ -17,6 +17,7 @@ resolve_package_ebuild "${EBUILD_DIR}" "colab-mcp"
 _metadata_probe_cb() {
     local inherited=""
     local python_compat_at_inherit=""
+    # shellcheck disable=SC2034
     PYTHON_USEDEP="python_targets_python3_14(-)"
     inherit() {
         inherited="${*}"
