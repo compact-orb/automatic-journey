@@ -132,7 +132,7 @@ For the full list of PlayStation 4 graphics patches and their origins, see
 
 ## Packages
 
-The overlay maintains 16 packages across 10 categories:
+The overlay maintains 17 packages across 11 categories:
 
 - **`acct-group`**:
   - `acct-group/gcm-control`: Group for `net-vpn/glowing-computing-machine`.
@@ -151,9 +151,15 @@ The overlay maintains 16 packages across 10 categories:
   - `net-mail/mail-mcp`: IMAP/SMTP/EWS/Graph API MCP server in Rust (with
     `mail-mcp.service` loading `/etc/mail-mcp/config.toml` via
     `LoadCredential=` and non-secret transport vars from `mail-mcp.env`).
+- **`net-misc`**:
+  - `net-misc/colab-mcp`: Single-user Python MCP broker for Google Colab,
+    short-lived GCP/GitHub token injection, Bunny Storage S3 presigning, and
+    scrubbed audit logging (with `colab-mcp.service` loading
+    `/etc/colab-mcp` via `LoadCredential=`).
 - **`net-proxy`**:
   - `net-proxy/mcp-auth-proxy`: OAuth/auth reverse proxy for MCP servers
-    (pre-vendored Go module deps release tarball).
+    (pre-vendored Go module deps release tarball, plus templated
+    `mcp-auth-proxy@.service`).
 - **`net-vpn`**:
   - `net-vpn/amneziawg-modules`: AmneziaWG Linux kernel module.
   - `net-vpn/glowing-computing-machine`: Windscribe WireGuard split-tunneler,
@@ -205,6 +211,8 @@ pushes to `main`, installing missing tools via
   - `tests/test-check-chrome-upstream-helpers.sh`: direct unit tests for
     `.scripts/check-chrome-upstream.sh` helpers.
   - `tests/test-check-chrome-upstream.sh`: `.scripts/check-chrome-upstream.sh`.
+  - `tests/test-colab-mcp-ebuild.sh`: `net-misc/colab-mcp` ebuild metadata and
+    hook tests.
   - `tests/test-doc-consistency.sh`: `README.md` test inventory parity and
     package version checks.
   - `tests/test-ebuild-common.sh`: `ebuild-common.sh` helpers.

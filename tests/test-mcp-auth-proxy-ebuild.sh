@@ -101,6 +101,9 @@ test_src_install() {
     assert_contains "${out}" \
         "SYSTEMD_DOUNIT:${EBUILD_DIR}/files/mcp-auth-proxy.service" \
         "src_install installs mcp-auth-proxy.service"
+    assert_contains "${out}" \
+        "SYSTEMD_DOUNIT:${EBUILD_DIR}/files/mcp-auth-proxy@.service" \
+        "src_install installs mcp-auth-proxy@.service"
     assert_contains "${out}" "KEEPDIR:/etc/mcp-auth-proxy" \
         "src_install creates /etc/mcp-auth-proxy"
     assert_contains "${out}" "FPERMS:0750 /etc/mcp-auth-proxy" \
@@ -148,12 +151,17 @@ test_pkg_postinst() {
 
 test_systemd_unit_invariants() {
     local unit_file="${EBUILD_DIR}/files/mcp-auth-proxy.service"
-    local content
+    local tmpl_file="${EBUILD_DIR}/files/mcp-auth-proxy@.service"
+    local content tmpl_content
 
     if [[ ! -f "${unit_file}" ]]; then
         fail "missing systemd unit at ${unit_file}"
     fi
+    if [[ ! -f "${tmpl_file}" ]]; then
+        fail "missing templated systemd unit at ${tmpl_file}"
+    fi
     content="$(cat "${unit_file}")"
+    tmpl_content="$(cat "${tmpl_file}")"
 
     assert_contains "${content}" \
         "EnvironmentFile=-/etc/mcp-auth-proxy/mcp-auth-proxy.env" \
@@ -166,6 +174,27 @@ test_systemd_unit_invariants() {
         "mcp-auth-proxy.service keeps ExecStart invariant"
     assert_contains "${content}" "StateDirectory=mcp-auth-proxy" \
         "mcp-auth-proxy.service keeps StateDirectory invariant"
+
+    assert_contains "${tmpl_content}" \
+        "Environment=DATA_PATH=/var/lib/mcp-auth-proxy/%i" \
+        "mcp-auth-proxy@.service sets instance DATA_PATH"
+    assert_contains "${tmpl_content}" \
+        "EnvironmentFile=-/etc/mcp-auth-proxy/%i.env" \
+        "mcp-auth-proxy@.service sets instance env EnvironmentFile"
+    assert_contains "${tmpl_content}" \
+        "EnvironmentFile=-/etc/mcp-auth-proxy/%i.secrets.env" \
+        "mcp-auth-proxy@.service sets instance secrets EnvironmentFile"
+    assert_contains "${tmpl_content}" "MemoryHigh=64M" \
+        "mcp-auth-proxy@.service sets MemoryHigh=64M"
+    assert_contains "${tmpl_content}" "MemoryMax=96M" \
+        "mcp-auth-proxy@.service sets MemoryMax=96M"
+    assert_contains "${tmpl_content}" "OOMScoreAdjust=200" \
+        "mcp-auth-proxy@.service sets OOMScoreAdjust=200"
+    assert_contains "${tmpl_content}" "StateDirectory=mcp-auth-proxy/%i" \
+        "mcp-auth-proxy@.service sets instance StateDirectory"
+    assert_contains "${tmpl_content}" \
+        "WorkingDirectory=/var/lib/mcp-auth-proxy/%i" \
+        "mcp-auth-proxy@.service sets instance WorkingDirectory"
 }
 
 test_metadata_and_dependencies
