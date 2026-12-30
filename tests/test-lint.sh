@@ -705,9 +705,22 @@ test_run_offline_tests_python_discovery_and_replay() {
 
     mkdir --parents "${suite_dir}"
 
+    cat > "${suite_dir}/helper_mod.py" << 'EOF'
+MSG = "alpha-ok"
+EOF
+
     cat > "${suite_dir}/test-alpha.sh" << 'EOF'
 #!/usr/bin/env bash
-echo "alpha-ok"
+set -euo pipefail
+dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+python3 - "${dir}" << 'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import helper_mod
+
+print(helper_mod.MSG)
+PY
 EOF
     chmod +x "${suite_dir}/test-alpha.sh"
 
@@ -733,15 +746,17 @@ class GammaTest(unittest.TestCase):
 EOF
     chmod -x "${suite_dir}/test_gamma.py"
 
-    LINT_JOBS=2 run_offline_tests "${suite_dir}" \
-        >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    (
+        unset PYTHONDONTWRITEBYTECODE
+        LINT_JOBS=2 run_offline_tests "${suite_dir}"
+    ) >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
     assert_eq "0" "${rc}" \
         "run_offline_tests passes with mixed shell and non-exec Python suites"
     assert_eq "$(printf 'alpha-ok\nbeta-ok\ngamma-ok')" \
         "$(cat "${stdout_file}")" \
         "run_offline_tests replays mixed shell and Python stdout in C order"
     if [[ -d "${suite_dir}/__pycache__" ]]; then
-        fail "run_offline_tests created __pycache__ in Python test directory"
+        fail "run_offline_tests created __pycache__ in test directory"
     fi
 
     cat > "${suite_dir}/test_fail.py" << 'EOF'
@@ -755,8 +770,10 @@ EOF
     chmod -x "${suite_dir}/test_fail.py"
 
     rc=0
-    LINT_JOBS=2 run_offline_tests "${suite_dir}" \
-        >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
+    (
+        unset PYTHONDONTWRITEBYTECODE
+        LINT_JOBS=2 run_offline_tests "${suite_dir}"
+    ) >"${stdout_file}" 2>"${stderr_file}" || rc="${?}"
     assert_eq "1" "${rc}" \
         "run_offline_tests propagates failing Python unittest suite"
     assert_contains "$(cat "${stderr_file}")" "AssertionError: py-boom" \
