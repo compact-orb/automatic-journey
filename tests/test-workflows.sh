@@ -279,9 +279,13 @@ for token in (
 ci_path = root / ".github/workflows/ci.yml"
 ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
 ci_steps = {s["name"]: s for s in ci["jobs"]["ci"]["steps"]}
+assert ci_steps["Checkout Repository"]["with"].get("fetch-depth") == 0
 assert ci_steps["Install Validation Tools"]["uses"] == (
     "./.github/actions/install-validation-tools"
 )
+assert ci_steps["Run Lint & Offline Tests"]["env"].get(
+    "EBUILD_REVISION_BASE_REF"
+) == "${{ github.event.pull_request.base.sha }}"
 
 for wf in sorted((root / ".github/workflows").glob("*.yml")):
     text = wf.read_text(encoding="utf-8")

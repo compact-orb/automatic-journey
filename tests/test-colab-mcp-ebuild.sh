@@ -120,18 +120,34 @@ _run_pkg_postinst_cb() {
     export REPLACING_VERSIONS="${replacing}"
     distutils_enable_tests() { :; }
     elog() { printf 'ELOG:%s\n' "${*}"; }
+    ewarn() { printf 'EWARN:%s\n' "${*}"; }
+    ver_test() {
+        local lhs="${1}" op="${2}" rhs="${3}"
+        if [[ "${op}" != "-lt" ]]; then
+            return 1
+        fi
+        [[ "${lhs}" == *-r[0-9]* ]] || lhs="${lhs}-r0"
+        [[ "${rhs}" == *-r[0-9]* ]] || rhs="${rhs}-r0"
+        [[ "${lhs}" != "${rhs}" &&
+            "$(printf '%s\n%s\n' "${lhs}" "${rhs}" |
+                sort --version-sort | head --lines=1)" == "${lhs}" ]]
+    }
     # shellcheck disable=SC1090
     source "${EBUILD}"
     pkg_postinst
 }
 
-test_pkg_postinst() {
-    local out rc=0
+run_pkg_postinst() {
+    local replacing="${1}"
 
-    out="$(
-        run_ebuild_subshell "colab-mcp" "${EBUILD_PV}" \
-            "${EBUILD_DIR}/files" _run_pkg_postinst_cb ""
-    )" || rc="${?}"
+    run_ebuild_subshell "colab-mcp" "${EBUILD_PV}" \
+        "${EBUILD_DIR}/files" _run_pkg_postinst_cb "${replacing}"
+}
+
+test_pkg_postinst() {
+    local out rc=0 v count
+
+    out="$(run_pkg_postinst "")" || rc="${?}"
     assert_eq "0" "${rc}" "pkg_postinst exits 0 on fresh install"
     assert_contains "${out}" "ELOG:Create /etc/colab-mcp/colab_adc.json" \
         "fresh install prints colab_adc.json notice"
@@ -147,14 +163,37 @@ test_pkg_postinst() {
         "fresh install notes LoadCredential ignores symlinks"
     assert_contains "${out}" "systemctl enable --now colab-mcp.service" \
         "fresh install prints systemctl enable instruction"
+    assert_not_contains "${out}" "EWARN:" \
+        "fresh install does not emit upgrade warning"
+
+    for v in "0.0.9" "0.1.0" "0.1.0-r1"; do
+        rc=0
+        out="$(run_pkg_postinst "${v}")" || rc="${?}"
+        assert_eq "0" "${rc}" "pkg_postinst exits 0 on upgrade from ${v}"
+        assert_not_contains "${out}" "ELOG:" \
+            "upgrade from ${v} omits fresh-install elog"
+        assert_contains "${out}" "EWARN:" \
+            "upgrade from ${v} emits ewarn migration notice"
+        assert_contains "${out}" "/etc/colab-mcp/colab-mcp.env" \
+            "upgrade from ${v} mentions old env file path"
+        assert_contains "${out}" "/etc/colab-mcp.env" \
+            "upgrade from ${v} mentions new env file path"
+    done
 
     rc=0
-    out="$(
-        run_ebuild_subshell "colab-mcp" "${EBUILD_PV}" \
-            "${EBUILD_DIR}/files" _run_pkg_postinst_cb "0.0.9"
-    )" || rc="${?}"
-    assert_eq "0" "${rc}" "pkg_postinst exits 0 on upgrade"
-    assert_eq "" "${out}" "upgrade stays silent when REPLACING_VERSIONS is set"
+    out="$(run_pkg_postinst "0.0.9 0.1.0-r1")" || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "pkg_postinst exits 0 on multi-version REPLACING_VERSIONS"
+    count="$(grep --count 'EWARN:Upgrading colab-mcp' <<< "${out}")"
+    assert_eq "1" "${count}" \
+        "multi-version REPLACING_VERSIONS prints migration notice once"
+
+    for v in "0.1.0-r2" "0.2.0"; do
+        rc=0
+        out="$(run_pkg_postinst "${v}")" || rc="${?}"
+        assert_eq "0" "${rc}" "pkg_postinst exits 0 on upgrade from ${v}"
+        assert_eq "" "${out}" "upgrade from ${v} stays silent"
+    done
 }
 
 test_systemd_unit_invariants() {

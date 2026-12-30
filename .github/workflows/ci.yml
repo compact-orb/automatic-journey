@@ -22,10 +22,13 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install Validation Tools
         uses: ./.github/actions/install-validation-tools
 
       - name: Run Lint & Offline Tests
+        env:
+          EBUILD_REVISION_BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: ./lint.sh

@@ -177,6 +177,8 @@ assert_lint_cli_help() {
         "lint.sh ${flag} prints Environment section"
     assert_contains "${out}" "LINT_JOBS" \
         "lint.sh ${flag} documents LINT_JOBS"
+    assert_contains "${out}" "EBUILD_REVISION_BASE_REF" \
+        "lint.sh ${flag} documents EBUILD_REVISION_BASE_REF"
     assert_eq "" "$(cat "${stderr_file}")" \
         "lint.sh ${flag} writes nothing to stderr"
 }
@@ -1143,11 +1145,61 @@ EOF
         "check_systemd_units does not expose unversioned staged filename"
 }
 
+test_check_ebuild_revisions() {
+    local output=""
+    local rc=0
+
+    output="$(
+        EBUILD_REVISION_BASE_REF="" check_ebuild_revisions "" 2>&1
+    )" || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "check_ebuild_revisions skips cleanly when no base ref is set"
+    assert_contains "${output}" "Skipped ebuild revision check" \
+        "check_ebuild_revisions reports skip when base ref is empty"
+
+    local repo="${TMP_DIR}/rev-check-repo"
+    mkdir --parents "${repo}/net-misc/demo/files"
+    git -C "${repo}" init --initial-branch=main >/dev/null 2>&1
+    printf 'EAPI=8\n' > "${repo}/net-misc/demo/demo-1.0.0.ebuild"
+    printf 'v1\n' > "${repo}/net-misc/demo/files/demo.service"
+    git -C "${repo}" add --all
+    git -C "${repo}" \
+        -c user.name=Test \
+        -c user.email=test@example.invalid \
+        -c commit.gpgsign=false \
+        commit -m "init" >/dev/null 2>&1
+    git -C "${repo}" checkout -b feature >/dev/null 2>&1
+    printf 'v2\n' > "${repo}/net-misc/demo/files/demo.service"
+
+    rc=0
+    output="$(
+        EBUILD_REVISION_BASE_REF="main" \
+            check_ebuild_revisions "" "${repo}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_ebuild_revisions fails when files/ changes without bump"
+    assert_contains "${output}" "net-misc/demo" \
+        "check_ebuild_revisions reports unbumped package"
+
+    mv "${repo}/net-misc/demo/demo-1.0.0.ebuild" \
+        "${repo}/net-misc/demo/demo-1.0.0-r1.ebuild"
+    rc=0
+    output="$(
+        EBUILD_REVISION_BASE_REF="main" \
+            check_ebuild_revisions "" "${repo}" 2>&1
+    )" || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "check_ebuild_revisions passes when revision is bumped"
+    assert_contains "${output}" "Checked ebuild revisions for 1 package(s)" \
+        "check_ebuild_revisions reports checked package count"
+}
+
 test_find_yaml_python
 test_check_profile_env_valid_and_ifs
 test_check_profile_env_errors
 test_check_profile_accept_keywords
 test_check_systemd_units
+test_check_ebuild_revisions
 test_lint_cli_flags
 test_lint_missing_shellcheck
 test_run_shellcheck_parallel_concurrent_and_ordered
