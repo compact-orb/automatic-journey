@@ -163,7 +163,9 @@ assert (
     install_step["if"] == "steps.check-changes.outputs.has-changes == 'true'"
 )
 assert install_step["uses"] == "./.github/actions/install-validation-tools"
-assert "GH_TOKEN" not in (u_steps["Validate Changes"].get("env") or {})
+validate_env = u_steps["Validate Changes"].get("env") or {}
+assert "GH_TOKEN" not in validate_env
+assert validate_env.get("EBUILD_REVISION_BASE_REF") == "HEAD"
 assert u_steps["Validate Changes"]["run"].strip() == "./lint.sh"
 assert "apt-get" not in u_steps["Validate Changes"]["run"]
 assert u_steps["Upload Updated Package"]["uses"] == (

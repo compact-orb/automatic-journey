@@ -232,6 +232,8 @@ def check_revisions(
         base_names = {name for _, name in base_non_live}
         head_names = {name for _, name in head_non_live}
         surviving = sorted(base_names & head_names)
+        # Avoid a duplicate error when a single-ebuild package already failed
+        # highest_regressed above.
         if surviving and (
             not highest_regressed
             or len(surviving) > 1
@@ -251,7 +253,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         prog="check-ebuild-revisions.py",
         description=(
             "Verify that packages with files/ edits relative to a base ref "
-            "bump their highest ebuild version or revision."
+            "bump every surviving non-live ebuild."
         ),
     )
     parser.add_argument(

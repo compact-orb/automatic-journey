@@ -176,6 +176,40 @@ class TestAptAndRunSteps(unittest.TestCase):
             str(ctx.exception),
         )
 
+    def test_check_run_steps_lint_base_ref(self) -> None:
+        for cmd in ("./lint.sh", "lint.sh", "bash ./lint.sh"):
+            validator.check_run_steps(
+                [{"run": cmd, "env": {"EBUILD_REVISION_BASE_REF": "HEAD"}}],
+                "wf job",
+                self.tmp_dir,
+            )
+            validator.check_run_steps(
+                [{"run": cmd}],
+                "wf job",
+                self.tmp_dir,
+                {"EBUILD_REVISION_BASE_REF": "origin/main"},
+            )
+
+            with self.assertRaises(WorkflowValidationError) as ctx:
+                validator.check_run_steps(
+                    [{"run": cmd}], "wf job", self.tmp_dir
+                )
+            self.assertIn("EBUILD_REVISION_BASE_REF", str(ctx.exception))
+
+            for bad_val in ("", "   ", None):
+                step = {
+                    "run": cmd,
+                    "env": {"EBUILD_REVISION_BASE_REF": bad_val},
+                }
+                with self.assertRaises(WorkflowValidationError) as ctx:
+                    validator.check_run_steps(
+                        [step],
+                        "wf job",
+                        self.tmp_dir,
+                        {"EBUILD_REVISION_BASE_REF": "HEAD"},
+                    )
+                self.assertIn("EBUILD_REVISION_BASE_REF", str(ctx.exception))
+
 
 class TestWorkflowAndActionValidators(unittest.TestCase):
     def setUp(self) -> None:
@@ -314,6 +348,48 @@ class TestWorkflowAndActionValidators(unittest.TestCase):
                 "must set timeout-minutes to a positive integer",
                 str(ctx.exception),
             )
+
+        # Workflow-level and job-level env satisfy lint.sh base ref check.
+        validator.validate_workflow_jobs(
+            wf_path,
+            {
+                "env": {"EBUILD_REVISION_BASE_REF": "HEAD"},
+                "jobs": {
+                    "build": {
+                        "timeout-minutes": 15,
+                        "steps": [{"run": "./lint.sh"}],
+                    }
+                },
+            },
+            self.tmp_dir,
+        )
+        validator.validate_workflow_jobs(
+            wf_path,
+            {
+                "jobs": {
+                    "build": {
+                        "timeout-minutes": 15,
+                        "env": {"EBUILD_REVISION_BASE_REF": "origin/main"},
+                        "steps": [{"run": "./lint.sh"}],
+                    }
+                }
+            },
+            self.tmp_dir,
+        )
+        with self.assertRaises(WorkflowValidationError) as ctx:
+            validator.validate_workflow_jobs(
+                wf_path,
+                {
+                    "jobs": {
+                        "build": {
+                            "timeout-minutes": 15,
+                            "steps": [{"run": "./lint.sh"}],
+                        }
+                    }
+                },
+                self.tmp_dir,
+            )
+        self.assertIn("EBUILD_REVISION_BASE_REF", str(ctx.exception))
 
     def test_validate_workflows_and_actions_files(self) -> None:
         wf_dir = self.tmp_dir / ".github" / "workflows"

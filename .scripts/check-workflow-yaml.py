@@ -78,7 +78,12 @@ def check_apt_text(text: str, label: str) -> None:
             )
 
 
-def check_run_steps(steps: object, label: str, root: Path) -> None:
+def check_run_steps(
+    steps: object,
+    label: str,
+    root: Path,
+    inherited_env: dict[Any, Any] | None = None,
+) -> None:
     if not isinstance(steps, list):
         raise WorkflowValidationError(
             f"ERROR: {label} steps must be a YAML list"
@@ -105,6 +110,23 @@ def check_run_steps(steps: object, label: str, root: Path) -> None:
         if not tokens:
             continue
         cmd = tokens[0]
+        if cmd in ("./lint.sh", "lint.sh") or (
+            cmd in ("bash", "sh")
+            and len(tokens) > 1
+            and tokens[1] in ("./lint.sh", "lint.sh")
+        ):
+            effective_env: dict[Any, Any] = {}
+            if isinstance(inherited_env, dict):
+                effective_env.update(inherited_env)
+            step_env = step.get("env")
+            if isinstance(step_env, dict):
+                effective_env.update(step_env)
+            base_ref = effective_env.get("EBUILD_REVISION_BASE_REF")
+            if not isinstance(base_ref, str) or not base_ref.strip():
+                raise WorkflowValidationError(
+                    f"ERROR: {label} lint.sh step must set non-empty "
+                    "EBUILD_REVISION_BASE_REF"
+                )
         if cmd.startswith("./.scripts/") or cmd.startswith(".scripts/"):
             rel = cmd[2:] if cmd.startswith("./") else cmd
             script_path = root / rel
@@ -159,6 +181,7 @@ def validate_workflow_jobs(
         raise WorkflowValidationError(
             f"ERROR: {path} jobs must be a YAML mapping"
         )
+    workflow_env = data.get("env")
     for job_id, job in jobs.items():
         if not isinstance(job, dict) or "uses" in job:
             continue
@@ -170,7 +193,18 @@ def validate_workflow_jobs(
                 f"ERROR: {path} job {job_id} must set timeout-minutes "
                 "to a positive integer"
             )
-        check_run_steps(job.get("steps", []), f"{path} job {job_id}", root)
+        inherited_env: dict[Any, Any] = {}
+        if isinstance(workflow_env, dict):
+            inherited_env.update(workflow_env)
+        job_env = job.get("env")
+        if isinstance(job_env, dict):
+            inherited_env.update(job_env)
+        check_run_steps(
+            job.get("steps", []),
+            f"{path} job {job_id}",
+            root,
+            inherited_env,
+        )
 
 
 def validate_workflow_file(path: Path, yaml_mod: Any, root: Path) -> None:
