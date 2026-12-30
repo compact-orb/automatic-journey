@@ -128,10 +128,12 @@ _run_pkg_postinst_cb() {
         if [[ "${op}" != "-lt" ]]; then
             return 1
         fi
-        python3 - "${REPO_ROOT}/.scripts/select-latest-ebuild.py" \
+        python3 -B - "${REPO_ROOT}/.scripts/select-latest-ebuild.py" \
             "${lhs}" "${rhs}" << 'PY'
 import importlib.util
 import sys
+
+sys.dont_write_bytecode = True
 
 spec = importlib.util.spec_from_file_location("sle", sys.argv[1])
 assert spec is not None and spec.loader is not None
@@ -151,12 +153,21 @@ PY
 run_pkg_postinst() {
     local replacing="${1}"
 
-    run_ebuild_subshell "${PKG}" "${EBUILD_PV}" \
-        "${EBUILD_DIR}/files" _run_pkg_postinst_cb "${replacing}"
+    (
+        unset PYTHONDONTWRITEBYTECODE
+        run_ebuild_subshell "${PKG}" "${EBUILD_PV}" \
+            "${EBUILD_DIR}/files" _run_pkg_postinst_cb "${replacing}"
+    )
 }
 
 test_pkg_postinst() {
     local out rc=0 v count
+    local pycache_dir="${REPO_ROOT}/.scripts/__pycache__"
+    local had_pycache=0
+
+    if [[ -d "${pycache_dir}" ]]; then
+        had_pycache=1
+    fi
 
     out="$(run_pkg_postinst "")" || rc="${?}"
     assert_eq "0" "${rc}" "pkg_postinst exits 0 on fresh install"
@@ -264,6 +275,10 @@ test_pkg_postinst() {
     )"
     assert_eq "1" "${count}" \
         "multi-version '0.1.0-r3 0.1.1' prints S3 notice once"
+
+    if (( ! had_pycache )) && [[ -d "${pycache_dir}" ]]; then
+        fail "test_pkg_postinst created ${pycache_dir}"
+    fi
 }
 
 test_systemd_unit_invariants() {

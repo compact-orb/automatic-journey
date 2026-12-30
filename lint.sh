@@ -742,7 +742,7 @@ _execute_offline_tests() {
                     >"${log_dir}/${i}.out" \
                     2>"${log_dir}/${i}.err" || rc="${?}"
             else
-                "${script}" \
+                PYTHONDONTWRITEBYTECODE=1 "${script}" \
                     >"${log_dir}/${i}.out" \
                     2>"${log_dir}/${i}.err" || rc="${?}"
             fi
