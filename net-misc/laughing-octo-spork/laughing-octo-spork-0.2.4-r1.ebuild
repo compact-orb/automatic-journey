@@ -49,15 +49,25 @@ pkg_postinst() {
 		elog "Then enable the service:"
 		elog "  systemctl enable --now ${PN}.service"
 	else
-		local v
+		local v warn_rename=0 warn_s3=0
 		for v in ${REPLACING_VERSIONS}; do
 			if ver_test "${v}" -lt 0.1.0-r3; then
-				ewarn "net-misc/colab-mcp was renamed to net-misc/${PN}."
-				ewarn "Migrate /etc/colab-mcp to /etc/${PN},"
-				ewarn "/etc/colab-mcp.env to /etc/${PN}.env, and"
-				ewarn "colab-mcp.service to ${PN}.service."
-				break
+				warn_rename=1
+			fi
+			if ver_test "${v}" -lt 0.2.0; then
+				warn_s3=1
 			fi
 		done
+		if [[ ${warn_rename} -eq 1 ]]; then
+			ewarn "net-misc/colab-mcp was renamed to net-misc/${PN}."
+			ewarn "Migrate /etc/colab-mcp to /etc/${PN},"
+			ewarn "/etc/colab-mcp.env to /etc/${PN}.env, and"
+			ewarn "colab-mcp.service to ${PN}.service."
+		fi
+		if [[ ${warn_s3} -eq 1 ]]; then
+			ewarn "${PN} 0.2.0 replaced bunny_s3.json with s3.json."
+			ewarn "Rename /etc/${PN}/bunny_s3.json to /etc/${PN}/s3.json"
+			ewarn "and add the required endpoint_url field."
+		fi
 	fi
 }

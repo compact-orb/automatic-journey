@@ -203,22 +203,67 @@ test_pkg_postinst() {
             "upgrade from ${v} references /etc/${PKG}.env"
         assert_contains "${out}" "${PKG}.service" \
             "upgrade from ${v} references ${PKG}.service"
+        assert_contains "${out}" "/etc/${PKG}/bunny_s3.json" \
+            "upgrade from ${v} references /etc/${PKG}/bunny_s3.json"
+        assert_contains "${out}" "/etc/${PKG}/s3.json" \
+            "upgrade from ${v} references /etc/${PKG}/s3.json"
+        assert_contains "${out}" "endpoint_url" \
+            "upgrade from ${v} documents required endpoint_url field"
     done
-
-    rc=0
-    out="$(run_pkg_postinst "0.1.0 0.1.0-r2")" || rc="${?}"
-    assert_eq "0" "${rc}" \
-        "pkg_postinst exits 0 on multi-version REPLACING_VERSIONS"
-    count="$(grep --count 'EWARN:net-misc/colab-mcp was renamed' <<< "${out}")"
-    assert_eq "1" "${count}" \
-        "multi-version REPLACING_VERSIONS prints migration notice once"
 
     for v in "0.1.0-r3" "0.1.1"; do
         rc=0
         out="$(run_pkg_postinst "${v}")" || rc="${?}"
         assert_eq "0" "${rc}" "pkg_postinst exits 0 on upgrade from ${v}"
+        assert_not_contains "${out}" "ELOG:" \
+            "upgrade from ${v} omits fresh-install elog"
+        assert_contains "${out}" "EWARN:" \
+            "upgrade from ${v} emits S3 migration ewarn"
+        assert_not_contains "${out}" "colab-mcp" \
+            "upgrade from ${v} omits colab-mcp rename notice"
+        assert_contains "${out}" "/etc/${PKG}/bunny_s3.json" \
+            "upgrade from ${v} references /etc/${PKG}/bunny_s3.json"
+        assert_contains "${out}" "/etc/${PKG}/s3.json" \
+            "upgrade from ${v} references /etc/${PKG}/s3.json"
+        assert_contains "${out}" "endpoint_url" \
+            "upgrade from ${v} documents required endpoint_url field"
+    done
+
+    for v in "0.2.0" "0.2.4"; do
+        rc=0
+        out="$(run_pkg_postinst "${v}")" || rc="${?}"
+        assert_eq "0" "${rc}" "pkg_postinst exits 0 on upgrade from ${v}"
         assert_eq "" "${out}" "upgrade from ${v} stays silent"
     done
+
+    for v in "0.1.0 0.1.0-r2" "0.1.0 0.2.0"; do
+        rc=0
+        out="$(run_pkg_postinst "${v}")" || rc="${?}"
+        assert_eq "0" "${rc}" \
+            "pkg_postinst exits 0 on multi-version '${v}'"
+        count="$(
+            grep --count 'EWARN:net-misc/colab-mcp was renamed' <<< "${out}"
+        )"
+        assert_eq "1" "${count}" \
+            "multi-version '${v}' prints rename notice once"
+        count="$(
+            grep --count 'replaced bunny_s3.json with s3.json' <<< "${out}"
+        )"
+        assert_eq "1" "${count}" \
+            "multi-version '${v}' prints S3 notice once"
+    done
+
+    rc=0
+    out="$(run_pkg_postinst "0.1.0-r3 0.1.1")" || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "pkg_postinst exits 0 on multi-version '0.1.0-r3 0.1.1'"
+    assert_not_contains "${out}" "colab-mcp" \
+        "multi-version '0.1.0-r3 0.1.1' omits colab-mcp rename notice"
+    count="$(
+        grep --count 'replaced bunny_s3.json with s3.json' <<< "${out}"
+    )"
+    assert_eq "1" "${count}" \
+        "multi-version '0.1.0-r3 0.1.1' prints S3 notice once"
 }
 
 test_systemd_unit_invariants() {
