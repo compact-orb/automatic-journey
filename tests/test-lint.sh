@@ -1070,16 +1070,17 @@ test_check_systemd_units() {
     local output=""
     local rc=0
 
-    mkdir --parents "${ok_dir}/net-misc/colab-mcp/files" \
+    mkdir --parents "${ok_dir}/net-misc/laughing-octo-spork/files" \
         "${ok_dir}/app-admin/vaultwarden/files"
-    cat > "${ok_dir}/net-misc/colab-mcp/files/colab-mcp.service" <<'EOF'
+    cat > "${ok_dir}/net-misc/laughing-octo-spork/files/"\
+"laughing-octo-spork.service" <<'EOF'
 [Unit]
 Description=Valid test unit
 StartLimitBurst=5
 StartLimitIntervalSec=60s
 
 [Service]
-ExecStart=/usr/bin/colab-mcp
+ExecStart=/usr/bin/laughing-octo-spork
 Type=simple
 
 [Install]

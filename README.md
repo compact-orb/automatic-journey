@@ -153,12 +153,14 @@ The overlay maintains 17 packages across 11 categories:
     `mail-mcp.service` loading `/etc/mail-mcp/config.toml` via
     `LoadCredential=` and non-secret transport vars from `mail-mcp.env`).
 - **`net-misc`**:
-  - `net-misc/colab-mcp`: Single-user Python MCP broker for Google Colab,
-    short-lived GCP/GitHub token injection, Bunny Storage S3 presigning, and
-    scrubbed audit logging (with `colab-mcp.service` loading
-    `/etc/colab-mcp` via `LoadCredential=`, reading optional non-secret
-    settings from `/etc/colab-mcp.env`, and guarding startup with
-    `ConditionPathExists=/etc/colab-mcp/colab_adc.json`).
+  - `net-misc/laughing-octo-spork`: Single-user Python MCP broker for Google
+    Colab, short-lived GCP/GitHub token injection, Bunny Storage S3 presigning,
+    and scrubbed audit logging (with `laughing-octo-spork.service` loading
+    `/etc/laughing-octo-spork` via `LoadCredential=`, reading optional
+    non-secret settings from `/etc/laughing-octo-spork.env`, and guarding
+    startup with `ConditionPathExists=/etc/laughing-octo-spork/colab_adc.json`).
+    On profiles using `--getbinpkgonly`, pass `emerge --getbinpkg=n` until
+    binary packages are built.
 - **`net-proxy`**:
   - `net-proxy/mcp-auth-proxy`: OAuth/auth reverse proxy for MCP servers
     (pre-vendored Go module deps release tarball, base
@@ -232,8 +234,6 @@ requires `flake8`, `mypy`, `shellcheck`, `python3-yaml` (`PyYAML`),
   - `tests/test-check-chrome-upstream-helpers.sh`: direct unit tests for
     `.scripts/check-chrome-upstream.sh` helpers.
   - `tests/test-check-chrome-upstream.sh`: `.scripts/check-chrome-upstream.sh`.
-  - `tests/test-colab-mcp-ebuild.sh`: `net-misc/colab-mcp` ebuild metadata and
-    hook tests.
   - `tests/test-doc-consistency.sh`: `README.md` test inventory parity and
     package version checks.
   - `tests/test-ebuild-common.sh`: `ebuild-common.sh` helpers.
@@ -252,6 +252,8 @@ requires `flake8`, `mypy`, `shellcheck`, `python3-yaml` (`PyYAML`),
     and timeout handling.
   - `tests/test-glowing-computing-machine-ebuild.sh`:
     `net-vpn/glowing-computing-machine` ebuild hook tests.
+  - `tests/test-laughing-octo-spork-ebuild.sh`: `net-misc/laughing-octo-spork`
+    ebuild metadata and hook tests.
   - `tests/test-lib-net.sh`: `.scripts/lib-net.sh` retry and timeout helpers.
   - `tests/test-lint-validators.sh`: workflow YAML and Manifest validators.
   - `tests/test-lint.sh`: `lint.sh` CLI flags, `find_yaml_python`, Python
@@ -275,7 +277,8 @@ requires `flake8`, `mypy`, `shellcheck`, `python3-yaml` (`PyYAML`),
   - `tests/test-update-amneziawg-modules.sh`:
     `.scripts/update-amneziawg-modules.sh`.
   - `tests/test-update-chrome.sh`: `.scripts/update-chrome.sh`.
-  - `tests/test-update-colab-mcp.sh`: `.scripts/update-colab-mcp.sh`.
+  - `tests/test-update-laughing-octo-spork.sh`:
+    `.scripts/update-laughing-octo-spork.sh`.
   - `tests/test-update-mail-mcp.sh`: `.scripts/update-mail-mcp.sh`.
   - `tests/test-update-mcp-auth-proxy.sh`: `.scripts/update-mcp-auth-proxy.sh`.
   - `tests/test-update-mcpelauncher.sh`: `.scripts/update-mcpelauncher.sh`.
@@ -341,8 +344,9 @@ Workflows:
   `.scripts/update-chrome.sh`. Scheduled runs also verify `libwidevinecdm.so`
   when ebuild filenames match, while manual `workflow_dispatch` runs skip the
   upstream pre-check to force a full sync.
-- **`update-colab-mcp.yml`**: Updates `net-misc/colab-mcp` via
-  `.scripts/update-colab-mcp.sh` and `reusable-package-update.yml`.
+- **`update-laughing-octo-spork.yml`**: Updates `net-misc/laughing-octo-spork`
+  via `.scripts/update-laughing-octo-spork.sh` and
+  `reusable-package-update.yml`.
 - **`update-mail-mcp.yml`**: Updates `net-mail/mail-mcp` via
   `.scripts/update-mail-mcp.sh` and `reusable-package-update.yml`.
 - **`update-mcp-auth-proxy.yml`**: Updates `net-proxy/mcp-auth-proxy` via
