@@ -213,8 +213,9 @@ script on pull requests and pushes to `main`, installing missing tools via
 - Manifest integrity (`SRC_URI`, `GIT_CRATES`, `CRATES`, missing `Manifest`,
   and orphaned `DIST` entries) via `.scripts/check-manifests.py`.
 - Ebuild revision bump guard via `.scripts/check-ebuild-revisions.py` when
-  `EBUILD_REVISION_BASE_REF` is set (automatically populated on pull requests
-  in `.github/workflows/ci.yml`; skipped cleanly when unset locally).
+  `EBUILD_REVISION_BASE_REF` is set (`.github/workflows/ci.yml` sets it on pull
+  requests and pushes to `main`; `lint.sh` fails when `CI=true` with no base
+  ref, resolves all-zero refs to `HEAD^`, and skips locally).
 - Systemd unit verification via `systemd-analyze verify`
   (`check_systemd_units`).
 - Offline unit test suites (`tests/test-*.sh` and `tests/test_*.py`),

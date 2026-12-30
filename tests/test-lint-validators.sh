@@ -32,7 +32,9 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
-      - run: ./lint.sh
+      - env:
+          EBUILD_REVISION_BASE_REF: HEAD
+        run: ./lint.sh
 EOF
 }
 

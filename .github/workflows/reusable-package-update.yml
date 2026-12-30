@@ -86,6 +86,8 @@ jobs:
 
       - name: Validate Changes
         if: steps.check-changes.outputs.has-changes == 'true'
+        env:
+          EBUILD_REVISION_BASE_REF: HEAD
         run: ./lint.sh
 
       - name: Upload Updated Package

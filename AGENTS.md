@@ -22,11 +22,13 @@ All profiles in this overlay target LLVM/Clang with Polly, ThinLTO, and LLD.
 
 - Keep shell scripts, Python scripts, and config files within 80 columns.
 - Generate profile patches with `diff -u` rather than hand-writing hunks.
-- When editing package `files/` assets, bump the highest ebuild version or
-  revision (CI enforces this via `.scripts/check-ebuild-revisions.py`).
+- When editing package `files/` assets, bump every surviving non-live ebuild,
+  not only the highest version or revision (CI enforces this via
+  `.scripts/check-ebuild-revisions.py`).
 - Run `EBUILD_REVISION_BASE_REF=origin/main ./lint.sh` before opening or
-  updating any pull request (or substitute another base ref; bare `./lint.sh`
-  skips the revision guard).
+  updating any pull request (or substitute another base ref; CI requires
+  `EBUILD_REVISION_BASE_REF` and fails when unset, while bare `./lint.sh`
+  skips the revision guard locally).
 
 ## Gentoo Development Guide
 
