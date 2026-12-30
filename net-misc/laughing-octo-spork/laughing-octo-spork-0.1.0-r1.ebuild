@@ -18,7 +18,10 @@ LICENSE="Unlicense"
 SLOT="0"
 KEYWORDS="~amd64 ~arm64"
 
-RDEPEND="dev-python/cryptography[${PYTHON_USEDEP}]"
+RDEPEND="
+	!net-misc/colab-mcp
+	dev-python/cryptography[${PYTHON_USEDEP}]
+"
 
 distutils_enable_tests unittest
 
@@ -41,7 +44,8 @@ pkg_postinst() {
 		elog "and bunny_s3.json in /etc/${PN}/ (root:root, mode 0600)."
 		elog "Credential files in /etc/${PN}/ must be regular files"
 		elog "(systemd LoadCredential=ID:DIR ignores symlinks)."
-		elog "Optionally configure non-secret settings in /etc/${PN}.env."
+		elog "Optionally configure LAUGHING_OCTO_SPORK_HOST and"
+		elog "LAUGHING_OCTO_SPORK_PORT in /etc/${PN}.env."
 		elog "Then enable the service:"
 		elog "  systemctl enable --now ${PN}.service"
 	fi

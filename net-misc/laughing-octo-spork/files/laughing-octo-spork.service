@@ -10,7 +10,7 @@ Wants=network-online.target
 [Service]
 CapabilityBoundingSet=
 DynamicUser=yes
-# Optional non-secret overrides (bind address, logging, timeouts).
+# Optional overrides: LAUGHING_OCTO_SPORK_HOST, LAUGHING_OCTO_SPORK_PORT.
 EnvironmentFile=-/etc/laughing-octo-spork.env
 ExecStart=/usr/bin/laughing-octo-spork
 # Pass credentials read-only into $CREDENTIALS_DIRECTORY under DynamicUser.
