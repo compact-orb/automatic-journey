@@ -154,7 +154,7 @@ The overlay maintains 17 packages across 11 categories:
     `LoadCredential=` and non-secret transport vars from `mail-mcp.env`).
 - **`net-misc`**:
   - `net-misc/laughing-octo-spork`: Single-user Python MCP broker for Google
-    Colab, short-lived GCP/GitHub token injection, Bunny Storage S3 presigning,
+    Colab, short-lived GCP/GitHub token injection, S3-compatible presigning,
     and scrubbed audit logging (with `laughing-octo-spork.service` loading
     `/etc/laughing-octo-spork` via `LoadCredential=`, reading optional
     non-secret settings from `/etc/laughing-octo-spork.env`, and guarding

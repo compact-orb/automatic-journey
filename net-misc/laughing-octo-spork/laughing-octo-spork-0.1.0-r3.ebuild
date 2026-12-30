@@ -8,7 +8,7 @@ PYTHON_COMPAT=( python3_{11..14} )
 
 inherit distutils-r1 systemd
 
-DESCRIPTION="Single-user MCP broker for Google Colab, tokens, and Bunny S3"
+DESCRIPTION="Single-user MCP broker for Google Colab, tokens, and S3"
 HOMEPAGE="https://github.com/compact-orb/laughing-octo-spork"
 SRC_URI="
 	https://github.com/compact-orb/${PN}/archive/refs/tags/v${PV}.tar.gz
@@ -41,7 +41,7 @@ pkg_postinst() {
 		elog "${PN}.service (startup is skipped via ConditionPathExists="
 		elog "when colab_adc.json is missing)."
 		elog "Optional providers: gcp_sa.json, github_app.{json,pem},"
-		elog "and bunny_s3.json in /etc/${PN}/ (root:root, mode 0600)."
+		elog "and s3.json in /etc/${PN}/ (root:root, mode 0600)."
 		elog "Credential files in /etc/${PN}/ must be regular files"
 		elog "(systemd LoadCredential=ID:DIR ignores symlinks)."
 		elog "Optionally configure LAUGHING_OCTO_SPORK_HOST and"
