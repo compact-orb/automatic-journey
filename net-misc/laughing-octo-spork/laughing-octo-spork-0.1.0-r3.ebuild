@@ -11,7 +11,8 @@ inherit distutils-r1 systemd
 DESCRIPTION="Single-user MCP broker for Google Colab, tokens, and Bunny S3"
 HOMEPAGE="https://github.com/compact-orb/laughing-octo-spork"
 SRC_URI="
-	https://github.com/compact-orb/${PN}/archive/refs/tags/v${PV}.tar.gz -> ${P}.tar.gz
+	https://github.com/compact-orb/${PN}/archive/refs/tags/v${PV}.tar.gz
+		-> ${P}.tar.gz
 "
 
 LICENSE="Unlicense"

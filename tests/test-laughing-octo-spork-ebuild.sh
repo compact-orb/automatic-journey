@@ -128,11 +128,20 @@ _run_pkg_postinst_cb() {
         if [[ "${op}" != "-lt" ]]; then
             return 1
         fi
-        [[ "${lhs}" == *-r[0-9]* ]] || lhs="${lhs}-r0"
-        [[ "${rhs}" == *-r[0-9]* ]] || rhs="${rhs}-r0"
-        [[ "${lhs}" != "${rhs}" &&
-            "$(printf '%s\n%s\n' "${lhs}" "${rhs}" |
-                sort --version-sort | head --lines=1)" == "${lhs}" ]]
+        python3 - "${REPO_ROOT}/.scripts/select-latest-ebuild.py" \
+            "${lhs}" "${rhs}" << 'PY'
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("sle", sys.argv[1])
+assert spec is not None and spec.loader is not None
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+a = mod.parse_ver(sys.argv[2])
+b = mod.parse_ver(sys.argv[3])
+assert a is not None and b is not None
+raise SystemExit(0 if mod.cmp_pms(a, b) < 0 else 1)
+PY
     }
     # shellcheck disable=SC1090
     source "${EBUILD}"
