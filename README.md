@@ -183,11 +183,12 @@ The overlay maintains 17 packages across 11 categories:
 
 ## Validation and Testing
 
-Run `./lint.sh` locally before opening a pull request. It requires `flake8`,
-`mypy`, `shellcheck`, `python3-yaml` (`PyYAML`), `systemd-analyze` (`systemd`),
-`jq`, `gpg`, and `gpgconf` (GnuPG). `.github/workflows/ci.yml` runs the same
-script on pull requests and pushes to `main`, installing missing tools via
-`.github/actions/install-validation-tools`.
+Run `EBUILD_REVISION_BASE_REF=origin/main ./lint.sh` locally before opening a
+pull request (bare `./lint.sh` skips ebuild revision checks locally). It
+requires `flake8`, `mypy`, `shellcheck`, `python3-yaml` (`PyYAML`),
+`systemd-analyze` (`systemd`), `jq`, `gpg`, and `gpgconf` (GnuPG).
+`.github/workflows/ci.yml` runs the same script on pull requests and pushes to
+`main`, installing missing tools via `.github/actions/install-validation-tools`.
 
 `./lint.sh` performs these offline checks:
 
@@ -214,8 +215,11 @@ script on pull requests and pushes to `main`, installing missing tools via
   and orphaned `DIST` entries) via `.scripts/check-manifests.py`.
 - Ebuild revision bump guard via `.scripts/check-ebuild-revisions.py` when
   `EBUILD_REVISION_BASE_REF` is set (`.github/workflows/ci.yml` sets it on pull
-  requests and pushes to `main`; `lint.sh` fails when `CI=true` with no base
-  ref, resolves all-zero refs to `HEAD^`, and skips locally).
+  requests and pushes to `main`, `.github/workflows/reusable-package-update.yml`
+  sets `EBUILD_REVISION_BASE_REF: HEAD`, and `.scripts/check-workflow-yaml.py`
+  enforces that workflow `./lint.sh` steps set a non-empty value; `lint.sh`
+  fails when `CI=true` with no base ref, resolves all-zero refs to `HEAD^`, and
+  skips locally).
 - Systemd unit verification via `systemd-analyze verify`
   (`check_systemd_units`).
 - Offline unit test suites (`tests/test-*.sh` and `tests/test_*.py`),
@@ -252,8 +256,9 @@ script on pull requests and pushes to `main`, installing missing tools via
   - `tests/test-lint-validators.sh`: workflow YAML and Manifest validators.
   - `tests/test-lint.sh`: `lint.sh` CLI flags, `find_yaml_python`, Python
     static analysis, `check_profile_env`, `check_profile_accept_keywords`,
-    `check_systemd_units`, `check_metadata_xml`, `_run_shellcheck_parallel`,
-    offline test scheduling, and source guard checks.
+    `check_ebuild_revisions`, `check_systemd_units`, `check_metadata_xml`,
+    `_run_shellcheck_parallel`, offline test scheduling, and source guard
+    checks.
   - `tests/test-mail-mcp-ebuild.sh`: `net-mail/mail-mcp` ebuild metadata and
     hook tests.
   - `tests/test-mcp-auth-proxy-ebuild.sh`: `net-proxy/mcp-auth-proxy` ebuild
@@ -310,8 +315,9 @@ support manual `workflow_dispatch`. All ten delegate to
 - **`update`** (read-only permissions): Optionally installs Go (`go-version`),
   runs the updater script, checks for changes in the target package directory
   (and optional staged release assets under `RELEASE_ASSETS_DIR`), runs
-  `./lint.sh` only when changes exist, and uploads the updated directory (plus
-  any `-release` artifact) as workflow artifacts.
+  `./lint.sh` with `EBUILD_REVISION_BASE_REF: HEAD` (enforced by
+  `.scripts/check-workflow-yaml.py`) only when changes exist, and uploads the
+  updated directory (plus any `-release` artifact) as workflow artifacts.
 - **`open-pr`** (write permissions): Downloads and restores the artifact,
   idempotently creates/uploads any staged `deps/<pn>-<pv>` GitHub Release asset
   via `publish-release`, then opens or updates a pull request on
