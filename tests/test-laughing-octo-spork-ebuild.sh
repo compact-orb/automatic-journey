@@ -37,11 +37,11 @@ _metadata_probe_cb() {
     printf 'PEP517=%s\n' "${DISTUTILS_USE_PEP517-}"
     printf 'SRC_URI=%s\n' "${SRC_URI-}"
     printf 'LICENSE=%s\n' "${LICENSE-}"
-    printf 'RDEPEND=%s\n' "${RDEPEND-}"
+    printf 'BEGIN_RDEPEND\n%s\nEND_RDEPEND\n' "${RDEPEND-}"
 }
 
 test_metadata_and_dependencies() {
-    local out rc=0
+    local out rdepend rc=0
 
     out="$(
         run_ebuild_subshell "${PKG}" "${EBUILD_PV}" \
@@ -64,7 +64,12 @@ test_metadata_and_dependencies() {
         "${PKG} SRC_URI renames archive to \${P}.tar.gz"
     assert_contains "${out}" "LICENSE=Unlicense" \
         "${PKG} ebuild uses Unlicense"
-    assert_contains "${out}" "RDEPEND=dev-python/cryptography[" \
+    rdepend="$(
+        sed --quiet '/^BEGIN_RDEPEND$/,/^END_RDEPEND$/p' <<< "${out}"
+    )"
+    assert_contains "${rdepend}" "!net-misc/colab-mcp" \
+        "RDEPEND blocks net-misc/colab-mcp"
+    assert_contains "${rdepend}" "dev-python/cryptography[" \
         "RDEPEND includes dev-python/cryptography"
     assert_contains "${out}" "ENABLE_TESTS=unittest" \
         "${PKG} enables unittest suite"
@@ -141,6 +146,14 @@ test_pkg_postinst() {
         "fresh install documents ConditionPathExists startup guard"
     assert_contains "${out}" "/etc/${PKG}.env" \
         "fresh install documents optional /etc/${PKG}.env"
+    assert_contains "${out}" "LAUGHING_OCTO_SPORK_HOST" \
+        "fresh install documents LAUGHING_OCTO_SPORK_HOST"
+    assert_contains "${out}" "LAUGHING_OCTO_SPORK_PORT" \
+        "fresh install documents LAUGHING_OCTO_SPORK_PORT"
+    assert_not_contains "${out}" "LAUGHING_OCTO_SPORK_CREDENTIALS_DIR" \
+        "fresh install omits LAUGHING_OCTO_SPORK_CREDENTIALS_DIR"
+    assert_not_contains "${out}" "LAUGHING_OCTO_SPORK_STATE_DIR" \
+        "fresh install omits LAUGHING_OCTO_SPORK_STATE_DIR"
     assert_contains "${out}" "regular files" \
         "fresh install notes credential files must be regular files"
     assert_contains "${out}" "ignores symlinks" \
@@ -174,6 +187,12 @@ test_systemd_unit_invariants() {
         "${PKG}.service runs with DynamicUser=yes"
     assert_contains "${content}" "EnvironmentFile=-/etc/${PKG}.env" \
         "${PKG}.service loads /etc/${PKG}.env"
+    assert_contains "${content}" "LAUGHING_OCTO_SPORK_HOST" \
+        "${PKG}.service documents LAUGHING_OCTO_SPORK_HOST"
+    assert_contains "${content}" "LAUGHING_OCTO_SPORK_PORT" \
+        "${PKG}.service documents LAUGHING_OCTO_SPORK_PORT"
+    assert_not_contains "${content}" "logging, timeouts" \
+        "${PKG}.service omits unsupported logging, timeouts comment"
     assert_contains "${content}" "ExecStart=/usr/bin/${PKG}" \
         "${PKG}.service sets ExecStart=/usr/bin/${PKG}"
     assert_contains "${content}" "LoadCredential=${PKG}:/etc/${PKG}" \
@@ -214,6 +233,29 @@ test_readme_env_file_path() {
         "README.md documents /etc/${PKG}.env"
 }
 
+test_package_move_entry() {
+    local updates_dir="${REPO_ROOT}/profiles/updates"
+    local move_line="move net-misc/colab-mcp net-misc/${PKG}"
+    local had_nullglob=0
+    local -a quarter_files=()
+
+    if [[ ! -d "${updates_dir}" ]]; then
+        fail "missing updates directory at ${updates_dir}"
+    fi
+    shopt -q nullglob && had_nullglob=1
+    shopt -s nullglob
+    quarter_files=("${updates_dir}"/[1-4]Q-[0-9][0-9][0-9][0-9])
+    (( had_nullglob )) || shopt -u nullglob
+
+    if (( ${#quarter_files[@]} == 0 )); then
+        fail "no quarterly update files found under ${updates_dir}"
+    fi
+    if ! grep --fixed-strings --line-regexp --quiet \
+        -- "${move_line}" "${quarter_files[@]}"; then
+        fail "profiles/updates/ missing '${move_line}'"
+    fi
+}
+
 test_metadata_and_dependencies
 test_python_install_all
 test_pkg_postinst
@@ -221,4 +263,5 @@ assert_filesdir_entries_exist "${EBUILD}" "${EBUILD_DIR}" "${PKG}"
 assert_metadata_maintainer "${EBUILD_DIR}"
 test_systemd_unit_invariants
 test_readme_env_file_path
+test_package_move_entry
 echo "All ${PKG} ebuild tests passed."
