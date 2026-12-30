@@ -1070,10 +1070,11 @@ test_check_systemd_units() {
     local output=""
     local rc=0
 
+    local los_unit="${ok_dir}/net-misc/laughing-octo-spork/files"
+    los_unit+="/laughing-octo-spork.service"
     mkdir --parents "${ok_dir}/net-misc/laughing-octo-spork/files" \
         "${ok_dir}/app-admin/vaultwarden/files"
-    cat > "${ok_dir}/net-misc/laughing-octo-spork/files/"\
-"laughing-octo-spork.service" <<'EOF'
+    cat > "${los_unit}" <<'EOF'
 [Unit]
 Description=Valid test unit
 StartLimitBurst=5
