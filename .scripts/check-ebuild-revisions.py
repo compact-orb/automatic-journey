@@ -75,6 +75,8 @@ def resolve_compare_ref(
         repo_root, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"]
     ).strip()
     target = head_ref if head_ref is not None else "HEAD"
+    # Diff from the merge-base so changes already on base_ref do not look like
+    # branch edits; fall back to verified_base on shallow/unrelated histories.
     proc = subprocess.run(
         ["git", "-C", str(repo_root), "merge-base", verified_base, target],
         capture_output=True,
@@ -133,6 +135,8 @@ def highest_ebuild(ebuild_names: list[str], pkg_name: str) -> Entry | None:
             candidates.append((parsed, name))
     if not candidates:
         return None
+    # c[0][0][-1] is the final numeric component from parse_ver() in
+    # select-latest-ebuild.py; skip live *9999 ebuilds unless only live exist.
     non_live = [c for c in candidates if c[0][0][-1] != "9999"]
     pool = non_live if non_live else candidates
     return max(pool, key=cmp_to_key(cmp_entry))
