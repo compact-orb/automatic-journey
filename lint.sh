@@ -627,9 +627,26 @@ check_manifests() {
 check_ebuild_revisions() {
     local base_ref="${1:-${EBUILD_REVISION_BASE_REF:-}}"
     local repo_dir="${2:-.}"
+    local zero_sha="0000000000000000000000000000000000000000"
     if [[ -z "${base_ref}" ]]; then
+        if [[ "${CI:-}" == "true" ]]; then
+            echo "ERROR: EBUILD_REVISION_BASE_REF is required in CI." >&2
+            return 1
+        fi
         echo "Skipped ebuild revision check (no base ref configured)."
         return 0
+    fi
+    if [[ "${base_ref}" == "${zero_sha}" ]]; then
+        if base_ref="$(
+            git -C "${repo_dir}" rev-parse --verify --quiet \
+                'HEAD^^{commit}' 2>/dev/null
+        )"; then
+            echo "Resolved all-zero base ref to parent commit ${base_ref}."
+        else
+            echo "Skipped ebuild revision check (all-zero base ref has no" \
+                "parent commit)."
+            return 0
+        fi
     fi
     python3 "${REPO_ROOT}/.scripts/check-ebuild-revisions.py" \
         --base-ref "${base_ref}" "${repo_dir}"
@@ -805,7 +822,7 @@ Options:
 Environment:
   EBUILD_REVISION_BASE_REF
              Optional git ref to check ebuild revision bumps against when
-             files/ assets change (skipped when unset)
+             files/ assets change (required in CI; skipped locally when unset)
   LINT_JOBS  Positive integer worker limit for shellcheck and offline test
              suites (default: nproc or 1)
 

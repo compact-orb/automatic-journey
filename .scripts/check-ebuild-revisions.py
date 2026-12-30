@@ -88,6 +88,20 @@ def resolve_compare_ref(
     return verified_base
 
 
+def _record_files_path(
+    affected: dict[str, set[str]], path: str
+) -> None:
+    parts = path.split("/")
+    if (
+        len(parts) >= 4
+        and parts[2] == "files"
+        and not parts[0].startswith(".")
+        and parts[0] not in NON_CATEGORY_DIRS
+    ):
+        pkg_key = f"{parts[0]}/{parts[1]}"
+        affected.setdefault(pkg_key, set()).add(path)
+
+
 def changed_files_packages(
     repo_root: Path, compare_ref: str, head_ref: str | None
 ) -> dict[str, list[str]]:
@@ -95,49 +109,60 @@ def changed_files_packages(
     if head_ref is not None:
         diff_args.append(head_ref)
     raw = run_git(repo_root, diff_args)
-    if not raw:
-        return {}
 
-    tokens = raw.split("\0")
-    if tokens and tokens[-1] == "":
-        tokens.pop()
+    affected_sets: dict[str, set[str]] = {}
+    if raw:
+        tokens = raw.split("\0")
+        if tokens and tokens[-1] == "":
+            tokens.pop()
+        idx = 0
+        while idx + 1 < len(tokens):
+            _record_files_path(affected_sets, tokens[idx + 1])
+            idx += 2
 
-    affected: dict[str, list[str]] = {}
-    idx = 0
-    while idx + 1 < len(tokens):
-        path = tokens[idx + 1]
-        idx += 2
-        parts = path.split("/")
-        if (
-            len(parts) >= 4
-            and parts[2] == "files"
-            and not parts[0].startswith(".")
-            and parts[0] not in NON_CATEGORY_DIRS
-        ):
-            pkg_key = f"{parts[0]}/{parts[1]}"
-            affected.setdefault(pkg_key, []).append(path)
+    if head_ref is None:
+        untracked = run_git(
+            repo_root,
+            ["ls-files", "--others", "--exclude-standard", "-z"],
+        )
+        if untracked:
+            for path in untracked.split("\0"):
+                if path:
+                    _record_files_path(affected_sets, path)
 
-    for pkg_key in affected:
-        affected[pkg_key].sort()
-    return affected
+    return {
+        pkg_key: sorted(paths)
+        for pkg_key, paths in affected_sets.items()
+    }
 
 
-def highest_ebuild(ebuild_names: list[str], pkg_name: str) -> Entry | None:
+def parse_ebuild_entries(
+    ebuild_names: list[str], pkg_name: str
+) -> list[Entry]:
     prefix = f"{pkg_name}-"
     suffix = ".ebuild"
-    candidates: list[Entry] = []
+    entries: list[Entry] = []
     for name in ebuild_names:
         if not (name.startswith(prefix) and name.endswith(suffix)):
             continue
         ver = name[len(prefix):-len(suffix)]
         parsed = parse_ver(ver)
         if parsed is not None:
-            candidates.append((parsed, name))
+            entries.append((parsed, name))
+    return entries
+
+
+def is_live_ebuild(entry: Entry) -> bool:
+    # entry[0][0][-1] is the final numeric component from parse_ver() in
+    # select-latest-ebuild.py; *9999 identifies live ebuilds.
+    return entry[0][0][-1] == "9999"
+
+
+def highest_ebuild(ebuild_names: list[str], pkg_name: str) -> Entry | None:
+    candidates = parse_ebuild_entries(ebuild_names, pkg_name)
     if not candidates:
         return None
-    # c[0][0][-1] is the final numeric component from parse_ver() in
-    # select-latest-ebuild.py; skip live *9999 ebuilds unless only live exist.
-    non_live = [c for c in candidates if c[0][0][-1] != "9999"]
+    non_live = [c for c in candidates if not is_live_ebuild(c)]
     pool = non_live if non_live else candidates
     return max(pool, key=cmp_to_key(cmp_entry))
 
@@ -181,18 +206,41 @@ def check_revisions(
         else:
             head_ebuilds = ebuilds_in_worktree(repo_root, pkg_key)
 
-        base_best = highest_ebuild(base_ebuilds, pkg_name)
-        head_best = highest_ebuild(head_ebuilds, pkg_name)
-        if base_best is None or head_best is None:
+        base_non_live = [
+            e for e in parse_ebuild_entries(base_ebuilds, pkg_name)
+            if not is_live_ebuild(e)
+        ]
+        head_non_live = [
+            e for e in parse_ebuild_entries(head_ebuilds, pkg_name)
+            if not is_live_ebuild(e)
+        ]
+        if not base_non_live or not head_non_live:
             continue
 
         checked += 1
-        if cmp_pms(head_best[0], base_best[0]) <= 0:
-            changed_list = ", ".join(affected[pkg_key])
+        changed_list = ", ".join(affected[pkg_key])
+        base_best = max(base_non_live, key=cmp_to_key(cmp_entry))
+        head_best = max(head_non_live, key=cmp_to_key(cmp_entry))
+        highest_regressed = cmp_pms(head_best[0], base_best[0]) <= 0
+        if highest_regressed:
             errors.append(
                 f"ERROR: {pkg_key}: files/ changed ({changed_list}) without "
                 f"bumping highest ebuild version/revision "
                 f"(base: {base_best[1]}, current: {head_best[1]})"
+            )
+
+        base_names = {name for _, name in base_non_live}
+        head_names = {name for _, name in head_non_live}
+        surviving = sorted(base_names & head_names)
+        if surviving and (
+            not highest_regressed
+            or len(surviving) > 1
+            or surviving != [base_best[1]]
+        ):
+            surviving_list = ", ".join(surviving)
+            errors.append(
+                f"ERROR: {pkg_key}: files/ changed ({changed_list}) with "
+                f"unbumped surviving ebuild(s): {surviving_list}"
             )
 
     return (checked, errors)

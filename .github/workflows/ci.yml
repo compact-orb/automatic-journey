@@ -10,7 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -30,5 +31,6 @@ jobs:
 
       - name: Run Lint & Offline Tests
         env:
-          EBUILD_REVISION_BASE_REF: ${{ github.event.pull_request.base.sha }}
+          EBUILD_REVISION_BASE_REF: >-
+            ${{ github.event.pull_request.base.sha || github.event.before }}
         run: ./lint.sh

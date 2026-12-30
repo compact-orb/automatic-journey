@@ -277,7 +277,11 @@ for token in (
     assert token in script_text, f"missing {token}"
 
 ci_path = root / ".github/workflows/ci.yml"
-ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
+ci_lines = ci_path.read_text(encoding="utf-8").splitlines()
+for lineno, line in enumerate(ci_lines, start=1):
+    if len(line) > 80:
+        sys.exit(f"{ci_path}:{lineno} exceeds 80 columns ({len(line)})")
+ci = yaml.safe_load("\n".join(ci_lines))
 ci_steps = {s["name"]: s for s in ci["jobs"]["ci"]["steps"]}
 assert ci_steps["Checkout Repository"]["with"].get("fetch-depth") == 0
 assert ci_steps["Install Validation Tools"]["uses"] == (
@@ -285,7 +289,7 @@ assert ci_steps["Install Validation Tools"]["uses"] == (
 )
 assert ci_steps["Run Lint & Offline Tests"]["env"].get(
     "EBUILD_REVISION_BASE_REF"
-) == "${{ github.event.pull_request.base.sha }}"
+) == "${{ github.event.pull_request.base.sha || github.event.before }}"
 
 for wf in sorted((root / ".github/workflows").glob("*.yml")):
     text = wf.read_text(encoding="utf-8")

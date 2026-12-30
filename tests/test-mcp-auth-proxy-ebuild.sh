@@ -241,8 +241,16 @@ test_systemd_unit_invariants() {
         "mcp-auth-proxy.service sets MemoryMax=96M"
     assert_contains "${content}" "OOMScoreAdjust=200" \
         "mcp-auth-proxy.service sets OOMScoreAdjust=200"
+    assert_contains "${content}" "PrivateUsers=yes" \
+        "mcp-auth-proxy.service sets PrivateUsers=yes"
+    assert_contains "${content}" "ProcSubset=pid" \
+        "mcp-auth-proxy.service sets ProcSubset=pid"
     assert_contains "${content}" "StateDirectory=mcp-auth-proxy" \
         "mcp-auth-proxy.service keeps StateDirectory invariant"
+    assert_contains "${content}" "TasksMax=64" \
+        "mcp-auth-proxy.service sets TasksMax=64"
+    assert_contains "${content}" "TimeoutStopSec=30s" \
+        "mcp-auth-proxy.service sets TimeoutStopSec=30s"
     assert_contains "${content}" "WorkingDirectory=/var/lib/mcp-auth-proxy" \
         "mcp-auth-proxy.service keeps base WorkingDirectory"
 
@@ -274,8 +282,16 @@ test_systemd_unit_invariants() {
         "mcp-auth-proxy@.service sets MemoryMax=96M"
     assert_contains "${tmpl_content}" "OOMScoreAdjust=200" \
         "mcp-auth-proxy@.service sets OOMScoreAdjust=200"
+    assert_contains "${tmpl_content}" "PrivateUsers=yes" \
+        "mcp-auth-proxy@.service sets PrivateUsers=yes"
+    assert_contains "${tmpl_content}" "ProcSubset=pid" \
+        "mcp-auth-proxy@.service sets ProcSubset=pid"
     assert_contains "${tmpl_content}" "StateDirectory=mcp-auth-proxy-%i" \
         "mcp-auth-proxy@.service sets flat sibling StateDirectory"
+    assert_contains "${tmpl_content}" "TasksMax=64" \
+        "mcp-auth-proxy@.service sets TasksMax=64"
+    assert_contains "${tmpl_content}" "TimeoutStopSec=30s" \
+        "mcp-auth-proxy@.service sets TimeoutStopSec=30s"
     assert_contains "${tmpl_content}" \
         "WorkingDirectory=/var/lib/mcp-auth-proxy-%i" \
         "mcp-auth-proxy@.service sets flat sibling WorkingDirectory"

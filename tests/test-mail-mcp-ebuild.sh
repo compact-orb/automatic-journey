@@ -159,6 +159,10 @@ test_systemd_unit_invariants() {
     fi
     content="$(cat "${unit_file}")"
 
+    assert_contains "${content}" "After=network-online.target" \
+        "mail-mcp.service orders after network-online.target"
+    assert_contains "${content}" "Wants=network-online.target" \
+        "mail-mcp.service wants network-online.target"
     assert_contains "${content}" \
         "ConditionPathExists=/etc/mail-mcp/config.toml" \
         "mail-mcp.service keeps ConditionPathExists invariant"
@@ -172,9 +176,25 @@ test_systemd_unit_invariants() {
     assert_contains "${content}" \
         "LoadCredential=config.toml:/etc/mail-mcp/config.toml" \
         "mail-mcp.service keeps LoadCredential invariant"
+    assert_contains "${content}" "MemoryHigh=128M" \
+        "mail-mcp.service sets MemoryHigh=128M"
+    assert_contains "${content}" "MemoryMax=256M" \
+        "mail-mcp.service sets MemoryMax=256M"
+    assert_contains "${content}" "OOMScoreAdjust=200" \
+        "mail-mcp.service sets OOMScoreAdjust=200"
+    assert_contains "${content}" "PrivateUsers=yes" \
+        "mail-mcp.service sets PrivateUsers=yes"
+    assert_contains "${content}" "ProcSubset=pid" \
+        "mail-mcp.service sets ProcSubset=pid"
     assert_contains "${content}" \
         "StateDirectory=mail-mcp mail-mcp/attachments" \
         "mail-mcp.service keeps StateDirectory invariant"
+    assert_contains "${content}" "TasksMax=64" \
+        "mail-mcp.service sets TasksMax=64"
+    assert_contains "${content}" "TimeoutStopSec=30s" \
+        "mail-mcp.service sets TimeoutStopSec=30s"
+    assert_contains "${content}" "Type=exec" \
+        "mail-mcp.service sets Type=exec"
 }
 
 test_metadata_and_rust_min_ver_ordering

@@ -1148,14 +1148,25 @@ EOF
 test_check_ebuild_revisions() {
     local output=""
     local rc=0
+    local zero_sha="0000000000000000000000000000000000000000"
 
     output="$(
-        EBUILD_REVISION_BASE_REF="" check_ebuild_revisions "" 2>&1
+        CI="" EBUILD_REVISION_BASE_REF="" check_ebuild_revisions "" 2>&1
     )" || rc="${?}"
     assert_eq "0" "${rc}" \
-        "check_ebuild_revisions skips cleanly when no base ref is set"
+        "check_ebuild_revisions skips cleanly locally when no base ref is set"
     assert_contains "${output}" "Skipped ebuild revision check" \
-        "check_ebuild_revisions reports skip when base ref is empty"
+        "check_ebuild_revisions reports skip when base ref is empty locally"
+
+    rc=0
+    output="$(
+        CI="true" EBUILD_REVISION_BASE_REF="" check_ebuild_revisions "" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_ebuild_revisions fails closed in CI when base ref is empty"
+    assert_contains "${output}" \
+        "ERROR: EBUILD_REVISION_BASE_REF is required in CI." \
+        "check_ebuild_revisions prints clear CI error when base ref is empty"
 
     local repo="${TMP_DIR}/rev-check-repo"
     mkdir --parents "${repo}/net-misc/demo/files"
@@ -1168,6 +1179,17 @@ test_check_ebuild_revisions() {
         -c user.email=test@example.invalid \
         -c commit.gpgsign=false \
         commit -m "init" >/dev/null 2>&1
+
+    rc=0
+    output="$(
+        CI="true" EBUILD_REVISION_BASE_REF="${zero_sha}" \
+            check_ebuild_revisions "" "${repo}" 2>&1
+    )" || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "check_ebuild_revisions skips cleanly on all-zero ref without parent"
+    assert_contains "${output}" "all-zero base ref has no parent commit" \
+        "check_ebuild_revisions logs diagnostic for root all-zero base ref"
+
     git -C "${repo}" checkout -b feature >/dev/null 2>&1
     printf 'v2\n' > "${repo}/net-misc/demo/files/demo.service"
 
@@ -1180,6 +1202,25 @@ test_check_ebuild_revisions() {
         "check_ebuild_revisions fails when files/ changes without bump"
     assert_contains "${output}" "net-misc/demo" \
         "check_ebuild_revisions reports unbumped package"
+
+    git -C "${repo}" add --all
+    git -C "${repo}" \
+        -c user.name=Test \
+        -c user.email=test@example.invalid \
+        -c commit.gpgsign=false \
+        commit -m "edit files without bump" >/dev/null 2>&1
+
+    rc=0
+    output="$(
+        CI="true" EBUILD_REVISION_BASE_REF="${zero_sha}" \
+            check_ebuild_revisions "" "${repo}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_ebuild_revisions resolves all-zero ref to parent and fails"
+    assert_contains "${output}" "Resolved all-zero base ref to parent commit" \
+        "check_ebuild_revisions logs parent resolution for all-zero base ref"
+    assert_contains "${output}" "net-misc/demo" \
+        "all-zero base ref check reports unbumped package"
 
     mv "${repo}/net-misc/demo/demo-1.0.0.ebuild" \
         "${repo}/net-misc/demo/demo-1.0.0-r1.ebuild"
