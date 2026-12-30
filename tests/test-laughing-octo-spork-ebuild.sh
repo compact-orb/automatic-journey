@@ -67,8 +67,8 @@ test_metadata_and_dependencies() {
     rdepend="$(
         sed --quiet '/^BEGIN_RDEPEND$/,/^END_RDEPEND$/p' <<< "${out}"
     )"
-    assert_contains "${rdepend}" "!net-misc/colab-mcp" \
-        "RDEPEND blocks net-misc/colab-mcp"
+    assert_not_contains "${rdepend}" "!net-misc/colab-mcp" \
+        "RDEPEND does not reference moved net-misc/colab-mcp"
     assert_contains "${rdepend}" "dev-python/cryptography[" \
         "RDEPEND includes dev-python/cryptography"
     assert_contains "${out}" "ENABLE_TESTS=unittest" \
@@ -123,6 +123,17 @@ _run_pkg_postinst_cb() {
     distutils_enable_tests() { :; }
     elog() { printf 'ELOG:%s\n' "${*}"; }
     ewarn() { printf 'EWARN:%s\n' "${*}"; }
+    ver_test() {
+        local lhs="${1}" op="${2}" rhs="${3}"
+        if [[ "${op}" != "-lt" ]]; then
+            return 1
+        fi
+        [[ "${lhs}" == *-r[0-9]* ]] || lhs="${lhs}-r0"
+        [[ "${rhs}" == *-r[0-9]* ]] || rhs="${rhs}-r0"
+        [[ "${lhs}" != "${rhs}" &&
+            "$(printf '%s\n%s\n' "${lhs}" "${rhs}" |
+                sort --version-sort | head --lines=1)" == "${lhs}" ]]
+    }
     # shellcheck disable=SC1090
     source "${EBUILD}"
     pkg_postinst
@@ -136,7 +147,7 @@ run_pkg_postinst() {
 }
 
 test_pkg_postinst() {
-    local out rc=0
+    local out rc=0 v count
 
     out="$(run_pkg_postinst "")" || rc="${?}"
     assert_eq "0" "${rc}" "pkg_postinst exits 0 on fresh install"
@@ -160,11 +171,45 @@ test_pkg_postinst() {
         "fresh install notes LoadCredential ignores symlinks"
     assert_contains "${out}" "systemctl enable --now ${PKG}.service" \
         "fresh install prints systemctl enable instruction"
+    assert_not_contains "${out}" "EWARN:" \
+        "fresh install does not emit upgrade warning"
+
+    for v in "0.1.0" "0.1.0-r2"; do
+        rc=0
+        out="$(run_pkg_postinst "${v}")" || rc="${?}"
+        assert_eq "0" "${rc}" "pkg_postinst exits 0 on upgrade from ${v}"
+        assert_not_contains "${out}" "ELOG:" \
+            "upgrade from ${v} omits fresh-install elog"
+        assert_contains "${out}" "EWARN:" \
+            "upgrade from ${v} emits ewarn migration notice"
+        assert_contains "${out}" "/etc/colab-mcp" \
+            "upgrade from ${v} references /etc/colab-mcp"
+        assert_contains "${out}" "/etc/colab-mcp.env" \
+            "upgrade from ${v} references /etc/colab-mcp.env"
+        assert_contains "${out}" "colab-mcp.service" \
+            "upgrade from ${v} references colab-mcp.service"
+        assert_contains "${out}" "/etc/${PKG}" \
+            "upgrade from ${v} references /etc/${PKG}"
+        assert_contains "${out}" "/etc/${PKG}.env" \
+            "upgrade from ${v} references /etc/${PKG}.env"
+        assert_contains "${out}" "${PKG}.service" \
+            "upgrade from ${v} references ${PKG}.service"
+    done
 
     rc=0
-    out="$(run_pkg_postinst "0.1.0")" || rc="${?}"
-    assert_eq "0" "${rc}" "pkg_postinst exits 0 on upgrade"
-    assert_eq "" "${out}" "upgrade stays silent when REPLACING_VERSIONS set"
+    out="$(run_pkg_postinst "0.1.0 0.1.0-r2")" || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "pkg_postinst exits 0 on multi-version REPLACING_VERSIONS"
+    count="$(grep --count 'EWARN:net-misc/colab-mcp was renamed' <<< "${out}")"
+    assert_eq "1" "${count}" \
+        "multi-version REPLACING_VERSIONS prints migration notice once"
+
+    for v in "0.1.0-r3" "0.1.1"; do
+        rc=0
+        out="$(run_pkg_postinst "${v}")" || rc="${?}"
+        assert_eq "0" "${rc}" "pkg_postinst exits 0 on upgrade from ${v}"
+        assert_eq "" "${out}" "upgrade from ${v} stays silent"
+    done
 }
 
 test_systemd_unit_invariants() {

@@ -19,7 +19,6 @@ SLOT="0"
 KEYWORDS="~amd64 ~arm64"
 
 RDEPEND="
-	!net-misc/colab-mcp
 	dev-python/cryptography[${PYTHON_USEDEP}]
 "
 
@@ -48,5 +47,16 @@ pkg_postinst() {
 		elog "LAUGHING_OCTO_SPORK_PORT in /etc/${PN}.env."
 		elog "Then enable the service:"
 		elog "  systemctl enable --now ${PN}.service"
+	else
+		local v
+		for v in ${REPLACING_VERSIONS}; do
+			if ver_test "${v}" -lt 0.1.0-r3; then
+				ewarn "net-misc/colab-mcp was renamed to net-misc/${PN}."
+				ewarn "Migrate /etc/colab-mcp to /etc/${PN},"
+				ewarn "/etc/colab-mcp.env to /etc/${PN}.env, and"
+				ewarn "colab-mcp.service to ${PN}.service."
+				break
+			fi
+		done
 	fi
 }
