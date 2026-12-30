@@ -198,6 +198,138 @@ class TestCheckEbuildRevisions(unittest.TestCase):
         self.assertEqual(err, "")
         self.assertIn("0 package(s)", out)
 
+    def test_multi_ebuild_bumping_only_highest_fails(self) -> None:
+        self._git("checkout", "main")
+        self._write(
+            "www-client/browser/browser-158.0.1.ebuild",
+            "EAPI=8\n",
+        )
+        self._write(
+            "www-client/browser/browser-159.0.1.ebuild",
+            "EAPI=8\n",
+        )
+        self._write(
+            "www-client/browser/browser-159.0.2.ebuild",
+            "EAPI=8\n",
+        )
+        self._write(
+            "www-client/browser/files/patch.py",
+            "print('v1')\n",
+        )
+        self._commit("add multi-ebuild package")
+        self._git("checkout", "-B", "feature")
+
+        self._write(
+            "www-client/browser/files/patch.py",
+            "print('v2')\n",
+        )
+        self._git(
+            "mv",
+            "www-client/browser/browser-159.0.2.ebuild",
+            "www-client/browser/browser-159.0.2-r1.ebuild",
+        )
+        self._commit("bump only highest ebuild")
+
+        rc, _, err = self._run_main()
+        self.assertEqual(rc, 1)
+        self.assertIn("www-client/browser", err)
+        self.assertIn("unbumped surviving ebuild(s)", err)
+        self.assertIn("browser-158.0.1.ebuild", err)
+        self.assertIn("browser-159.0.1.ebuild", err)
+        self.assertNotIn("browser-159.0.2-r1.ebuild", err)
+
+        self._git(
+            "mv",
+            "www-client/browser/browser-158.0.1.ebuild",
+            "www-client/browser/browser-158.0.1-r1.ebuild",
+        )
+        self._git(
+            "mv",
+            "www-client/browser/browser-159.0.1.ebuild",
+            "www-client/browser/browser-159.0.1-r1.ebuild",
+        )
+        self._commit("bump remaining surviving ebuilds")
+
+        rc, out, err = self._run_main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertIn("1 package(s)", out)
+
+    def test_highest_version_regression_fails_even_without_survivors(
+        self,
+    ) -> None:
+        self._write(
+            "net-misc/demo/files/demo.service",
+            "[Unit]\nDescription=Updated\n",
+        )
+        self._git(
+            "mv",
+            "net-misc/demo/demo-1.0.0.ebuild",
+            "net-misc/demo/demo-0.9.0.ebuild",
+        )
+        self._commit("downgrade ebuild while editing files/")
+
+        rc, _, err = self._run_main()
+        self.assertEqual(rc, 1)
+        self.assertIn("base: demo-1.0.0.ebuild", err)
+        self.assertIn("current: demo-0.9.0.ebuild", err)
+
+    def test_live_9999_ebuilds_remain_exempt(self) -> None:
+        self._git("checkout", "main")
+        self._write("net-misc/demo/demo-9999.ebuild", "EAPI=8\n")
+        self._write("net-misc/liveonly/liveonly-9999.ebuild", "EAPI=8\n")
+        self._write("net-misc/liveonly/files/live.conf", "v=1\n")
+        self._commit("add live 9999 ebuilds")
+        self._git("checkout", "-B", "feature")
+
+        self._write("net-misc/demo/files/demo.service", "v2\n")
+        self._git(
+            "mv",
+            "net-misc/demo/demo-1.0.0.ebuild",
+            "net-misc/demo/demo-1.0.0-r1.ebuild",
+        )
+        self._write("net-misc/liveonly/files/live.conf", "v=2\n")
+        self._commit("edit files with live ebuilds")
+
+        rc, out, err = self._run_main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertIn("1 package(s)", out)
+
+    def test_untracked_files_addition_detected_locally(self) -> None:
+        self._write(".gitignore", "*.ignored\n")
+        self._commit("add gitignore")
+
+        self._write(
+            "net-misc/demo/files/ignored.ignored",
+            "ignored\n",
+        )
+        rc, out, err = self._run_main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertIn("0 package(s)", out)
+
+        self._write(
+            "net-misc/demo/files/untracked.conf",
+            "key=val\n",
+        )
+        rc, _, err = self._run_main()
+        self.assertEqual(rc, 1)
+        self.assertIn("net-misc/demo/files/untracked.conf", err)
+
+        rc, out, err = self._run_main(head_ref="HEAD")
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertIn("0 package(s)", out)
+
+        (self.repo / "net-misc/demo/demo-1.0.0.ebuild").rename(
+            self.repo / "net-misc/demo/demo-1.0.0-r1.ebuild"
+        )
+        rc, out, err = self._run_main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertIn("1 package(s)", out)
+
     def test_invalid_base_ref_exits_with_error(self) -> None:
         with self.assertRaises(SystemExit) as ctx:
             self._run_main(base_ref="refs/heads/does-not-exist")

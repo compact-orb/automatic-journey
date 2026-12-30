@@ -1,9 +1,10 @@
 [Unit]
-After=network.target
+After=network-online.target
 ConditionPathExists=/etc/mail-mcp/config.toml
 Description=Secure IMAP/SMTP/EWS/Graph API MCP server
 StartLimitBurst=5
 StartLimitIntervalSec=60s
+Wants=network-online.target
 
 [Service]
 CapabilityBoundingSet=
@@ -15,9 +16,14 @@ ExecStart=/usr/bin/mail-mcp --config %d/config.toml
 LoadCredential=config.toml:/etc/mail-mcp/config.toml
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
+MemoryHigh=128M
+MemoryMax=256M
 NoNewPrivileges=yes
+OOMScoreAdjust=200
 PrivateDevices=yes
 PrivateTmp=yes
+PrivateUsers=yes
+ProcSubset=pid
 ProtectClock=yes
 ProtectControlGroups=yes
 ProtectHome=yes
@@ -38,7 +44,9 @@ StateDirectoryMode=0700
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
-Type=simple
+TasksMax=64
+TimeoutStopSec=30s
+Type=exec
 UMask=0077
 WorkingDirectory=/var/lib/mail-mcp
 
