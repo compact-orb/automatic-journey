@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+# Offline unit tests for net-misc/laughing-octo-spork ebuild and unit hooks.
+
+set -euo pipefail
+
+TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${TESTS_DIR}/.." && pwd)"
+EBUILD_DIR="${REPO_ROOT}/net-misc/laughing-octo-spork"
+PKG="laughing-octo-spork"
+
+# shellcheck source=tests/lib/assert.sh
+source "${TESTS_DIR}/lib/assert.sh"
+# shellcheck source=tests/lib/ebuild-helpers.sh
+source "${TESTS_DIR}/lib/ebuild-helpers.sh"
+
+resolve_package_ebuild "${EBUILD_DIR}" "${PKG}"
+
+_metadata_probe_cb() {
+    local inherited=""
+    local python_compat_at_inherit=""
+    # shellcheck disable=SC2034
+    WORKDIR="/var/tmp/work"
+    # shellcheck disable=SC2034
+    PYTHON_USEDEP="python_targets_python3_14(-)"
+    inherit() {
+        inherited="${*}"
+        python_compat_at_inherit="${PYTHON_COMPAT[*]-}"
+    }
+    distutils_enable_tests() {
+        printf 'ENABLE_TESTS=%s\n' "${*}"
+    }
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    printf 'EAPI=%s\n' "${EAPI-}"
+    printf 'INHERITED=%s\n' "${inherited}"
+    printf 'PYTHON_COMPAT_AT_INHERIT=%s\n' "${python_compat_at_inherit}"
+    printf 'PEP517=%s\n' "${DISTUTILS_USE_PEP517-}"
+    printf 'SRC_URI=%s\n' "${SRC_URI-}"
+    printf 'LICENSE=%s\n' "${LICENSE-}"
+    printf 'RDEPEND=%s\n' "${RDEPEND-}"
+}
+
+test_metadata_and_dependencies() {
+    local out rc=0
+
+    out="$(
+        run_ebuild_subshell "${PKG}" "${EBUILD_PV}" \
+            "${EBUILD_DIR}/files" _metadata_probe_cb
+    )" || rc="${?}"
+
+    assert_eq "0" "${rc}" "sourcing ${PKG} ebuild succeeds"
+    assert_contains "${out}" "EAPI=8" "${PKG} ebuild uses EAPI=8"
+    assert_contains "${out}" "INHERITED=distutils-r1 systemd" \
+        "${PKG} ebuild inherits distutils-r1 and systemd"
+    assert_contains "${out}" "PYTHON_COMPAT_AT_INHERIT=python3_" \
+        "PYTHON_COMPAT is set before inherit distutils-r1"
+    assert_contains "${out}" "PEP517=setuptools" \
+        "${PKG} uses setuptools PEP517 backend"
+    local expected_uri="compact-orb/${PKG}"
+    expected_uri+="/archive/refs/tags/v${EBUILD_PV}.tar.gz"
+    assert_contains "${out}" "${expected_uri}" \
+        "${PKG} SRC_URI targets ${PKG} tag archive"
+    assert_contains "${out}" "-> ${PKG}-${EBUILD_PV}.tar.gz" \
+        "${PKG} SRC_URI renames archive to \${P}.tar.gz"
+    assert_contains "${out}" "LICENSE=Unlicense" \
+        "${PKG} ebuild uses Unlicense"
+    assert_contains "${out}" "RDEPEND=dev-python/cryptography[" \
+        "RDEPEND includes dev-python/cryptography"
+    assert_contains "${out}" "ENABLE_TESTS=unittest" \
+        "${PKG} enables unittest suite"
+}
+
+_python_install_all_cb() {
+    distutils_enable_tests() { :; }
+    distutils-r1_python_install_all() {
+        printf 'DISTUTILS_PYTHON_INSTALL_ALL\n'
+    }
+    systemd_dounit() { printf 'SYSTEMD_DOUNIT:%s\n' "${*}"; }
+    keepdir() { printf 'KEEPDIR:%s\n' "${*}"; }
+    fperms() { printf 'FPERMS:%s\n' "${*}"; }
+    fowners() { printf 'FOWNERS:%s\n' "${*}"; }
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    if declare -F src_install >/dev/null 2>&1; then
+        printf 'UNEXPECTED_SRC_INSTALL\n'
+    fi
+    python_install_all
+}
+
+test_python_install_all() {
+    local out rc=0
+
+    out="$(
+        run_ebuild_subshell "${PKG}" "${EBUILD_PV}" \
+            "${EBUILD_DIR}/files" _python_install_all_cb
+    )" || rc="${?}"
+
+    assert_eq "0" "${rc}" "python_install_all exits 0"
+    assert_not_contains "${out}" "UNEXPECTED_SRC_INSTALL" \
+        "${PKG} ebuild does not override src_install"
+    assert_contains "${out}" "DISTUTILS_PYTHON_INSTALL_ALL" \
+        "python_install_all invokes distutils-r1_python_install_all"
+    assert_contains "${out}" \
+        "SYSTEMD_DOUNIT:${EBUILD_DIR}/files/${PKG}.service" \
+        "python_install_all installs ${PKG}.service"
+    assert_contains "${out}" "KEEPDIR:/etc/${PKG}" \
+        "python_install_all creates /etc/${PKG}"
+    assert_contains "${out}" "FPERMS:0700 /etc/${PKG}" \
+        "python_install_all sets /etc/${PKG} mode to 0700"
+    assert_contains "${out}" "FOWNERS:root:root /etc/${PKG}" \
+        "python_install_all sets /etc/${PKG} owner to root:root"
+}
+
+_run_pkg_postinst_cb() {
+    local replacing="${1}"
+
+    export REPLACING_VERSIONS="${replacing}"
+    distutils_enable_tests() { :; }
+    elog() { printf 'ELOG:%s\n' "${*}"; }
+    ewarn() { printf 'EWARN:%s\n' "${*}"; }
+    # shellcheck disable=SC1090
+    source "${EBUILD}"
+    pkg_postinst
+}
+
+run_pkg_postinst() {
+    local replacing="${1}"
+
+    run_ebuild_subshell "${PKG}" "${EBUILD_PV}" \
+        "${EBUILD_DIR}/files" _run_pkg_postinst_cb "${replacing}"
+}
+
+test_pkg_postinst() {
+    local out rc=0
+
+    out="$(run_pkg_postinst "")" || rc="${?}"
+    assert_eq "0" "${rc}" "pkg_postinst exits 0 on fresh install"
+    assert_contains "${out}" "ELOG:Create /etc/${PKG}/colab_adc.json" \
+        "fresh install prints colab_adc.json notice"
+    assert_contains "${out}" "ConditionPathExists=" \
+        "fresh install documents ConditionPathExists startup guard"
+    assert_contains "${out}" "/etc/${PKG}.env" \
+        "fresh install documents optional /etc/${PKG}.env"
+    assert_contains "${out}" "regular files" \
+        "fresh install notes credential files must be regular files"
+    assert_contains "${out}" "ignores symlinks" \
+        "fresh install notes LoadCredential ignores symlinks"
+    assert_contains "${out}" "systemctl enable --now ${PKG}.service" \
+        "fresh install prints systemctl enable instruction"
+
+    rc=0
+    out="$(run_pkg_postinst "0.1.0")" || rc="${?}"
+    assert_eq "0" "${rc}" "pkg_postinst exits 0 on upgrade"
+    assert_eq "" "${out}" "upgrade stays silent when REPLACING_VERSIONS set"
+}
+
+test_systemd_unit_invariants() {
+    local unit_file="${EBUILD_DIR}/files/${PKG}.service"
+    local content
+
+    if [[ ! -f "${unit_file}" ]]; then
+        fail "missing systemd unit at ${unit_file}"
+    fi
+    content="$(cat "${unit_file}")"
+
+    assert_contains "${content}" \
+        "ConditionPathExists=/etc/${PKG}/colab_adc.json" \
+        "${PKG}.service checks colab_adc.json"
+    assert_contains "${content}" "StartLimitIntervalSec=60s" \
+        "${PKG}.service sets StartLimitIntervalSec=60s"
+    assert_contains "${content}" "StartLimitBurst=5" \
+        "${PKG}.service sets StartLimitBurst=5"
+    assert_contains "${content}" "DynamicUser=yes" \
+        "${PKG}.service runs with DynamicUser=yes"
+    assert_contains "${content}" "EnvironmentFile=-/etc/${PKG}.env" \
+        "${PKG}.service loads /etc/${PKG}.env"
+    assert_contains "${content}" "ExecStart=/usr/bin/${PKG}" \
+        "${PKG}.service sets ExecStart=/usr/bin/${PKG}"
+    assert_contains "${content}" "LoadCredential=${PKG}:/etc/${PKG}" \
+        "${PKG}.service uses LoadCredential"
+    assert_contains "${content}" "MemoryDenyWriteExecute=yes" \
+        "${PKG}.service sets MemoryDenyWriteExecute=yes"
+    assert_contains "${content}" "MemoryHigh=96M" \
+        "${PKG}.service sets MemoryHigh=96M"
+    assert_contains "${content}" "MemoryMax=160M" \
+        "${PKG}.service sets MemoryMax=160M"
+    assert_contains "${content}" "OOMScoreAdjust=200" \
+        "${PKG}.service sets OOMScoreAdjust=200"
+    assert_contains "${content}" "PrivateUsers=yes" \
+        "${PKG}.service sets PrivateUsers=yes"
+    assert_contains "${content}" \
+        "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX" \
+        "${PKG}.service restricts address families"
+    assert_contains "${content}" "StateDirectory=${PKG}" \
+        "${PKG}.service declares StateDirectory"
+    assert_contains "${content}" "TasksMax=32" \
+        "${PKG}.service sets TasksMax=32"
+    assert_contains "${content}" "Type=exec" \
+        "${PKG}.service uses Type=exec"
+    assert_contains "${content}" "WorkingDirectory=/var/lib/${PKG}" \
+        "${PKG}.service sets WorkingDirectory=/var/lib/${PKG}"
+}
+
+test_readme_env_file_path() {
+    local readme_file="${REPO_ROOT}/README.md"
+    local content
+
+    if [[ ! -f "${readme_file}" ]]; then
+        fail "missing README at ${readme_file}"
+    fi
+    content="$(cat "${readme_file}")"
+
+    assert_contains "${content}" "/etc/${PKG}.env" \
+        "README.md documents /etc/${PKG}.env"
+}
+
+test_metadata_and_dependencies
+test_python_install_all
+test_pkg_postinst
+assert_filesdir_entries_exist "${EBUILD}" "${EBUILD_DIR}" "${PKG}"
+assert_metadata_maintainer "${EBUILD_DIR}"
+test_systemd_unit_invariants
+test_readme_env_file_path
+echo "All ${PKG} ebuild tests passed."

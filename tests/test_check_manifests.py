@@ -43,19 +43,19 @@ class TestSrcUriParsing(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_derive_ebuild_vars_with_and_without_revision(self) -> None:
-        eb_plain = self.tmp_dir / "net-misc" / "colab-mcp" / (
-            "colab-mcp-0.1.0.ebuild"
+        eb_plain = self.tmp_dir / "net-misc" / "laughing-octo-spork" / (
+            "laughing-octo-spork-0.1.0.ebuild"
         )
         self.assertEqual(
             manifests.derive_ebuild_vars(eb_plain),
             {
                 "CATEGORY": "net-misc",
-                "PN": "colab-mcp",
+                "PN": "laughing-octo-spork",
                 "PV": "0.1.0",
                 "PR": "r0",
                 "PVR": "0.1.0",
-                "P": "colab-mcp-0.1.0",
-                "PF": "colab-mcp-0.1.0",
+                "P": "laughing-octo-spork-0.1.0",
+                "PF": "laughing-octo-spork-0.1.0",
             },
         )
 
@@ -158,9 +158,10 @@ class TestSrcUriParsing(unittest.TestCase):
         self.assertEqual(err_msg.count(eb.name), 1)
 
     def test_main_missing_manifest_dist_and_orphan(self) -> None:
-        pkg_dir = self.tmp_dir / "net-misc" / "colab-mcp"
+        pkg = "laughing-octo-spork"
+        pkg_dir = self.tmp_dir / "net-misc" / pkg
         pkg_dir.mkdir(parents=True)
-        eb = pkg_dir / "colab-mcp-0.1.0.ebuild"
+        eb = pkg_dir / f"{pkg}-0.1.0.ebuild"
         eb.write_text(
             'EAPI=8\n'
             'SRC_URI="https://example.invalid/v${PV}.tar.gz -> ${P}.tar.gz"\n',
@@ -175,7 +176,7 @@ class TestSrcUriParsing(unittest.TestCase):
         # Matching Manifest passes.
         mf = pkg_dir / "Manifest"
         mf.write_text(
-            "DIST colab-mcp-0.1.0.tar.gz 100 BLAKE2B abcd SHA512 ef01\n",
+            f"DIST {pkg}-0.1.0.tar.gz 100 BLAKE2B abcd SHA512 ef01\n",
             encoding="utf-8",
         )
         out = io.StringIO()
@@ -186,14 +187,14 @@ class TestSrcUriParsing(unittest.TestCase):
 
         # Extra orphaned DIST fails.
         mf.write_text(
-            "DIST colab-mcp-0.1.0.tar.gz 100 BLAKE2B abcd SHA512 ef01\n"
-            "DIST colab-mcp-0.0.9.tar.gz 100 BLAKE2B abcd SHA512 ef01\n",
+            f"DIST {pkg}-0.1.0.tar.gz 100 BLAKE2B abcd SHA512 ef01\n"
+            f"DIST {pkg}-0.0.9.tar.gz 100 BLAKE2B abcd SHA512 ef01\n",
             encoding="utf-8",
         )
         with self.assertRaises(SystemExit) as ctx:
             manifests.main(["check-manifests.py", str(self.tmp_dir)])
         self.assertIn(
-            "orphaned DIST entry colab-mcp-0.0.9.tar.gz", str(ctx.exception)
+            f"orphaned DIST entry {pkg}-0.0.9.tar.gz", str(ctx.exception)
         )
 
 

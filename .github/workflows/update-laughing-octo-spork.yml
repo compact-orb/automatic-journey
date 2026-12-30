@@ -1,4 +1,4 @@
-name: Update colab-mcp
+name: Update laughing-octo-spork
 
 on:
   workflow_dispatch:
@@ -9,16 +9,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: auto-update/colab-mcp
+  group: auto-update/laughing-octo-spork
   cancel-in-progress: false
 
 jobs:
-  update-colab-mcp:
-    name: Update colab-mcp
+  update-laughing-octo-spork:
+    name: Update laughing-octo-spork
     permissions:
       contents: write
       pull-requests: write
     uses: ./.github/workflows/reusable-package-update.yml
     with:
-      script: ./.scripts/update-colab-mcp.sh
-      target: net-misc/colab-mcp
+      script: ./.scripts/update-laughing-octo-spork.sh
+      target: net-misc/laughing-octo-spork

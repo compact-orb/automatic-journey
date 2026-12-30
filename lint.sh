@@ -586,7 +586,7 @@ check_systemd_units() {
         )" || rc="${?}"
 
         allowed_re='^[^:]+: Command ('
-        allowed_re+='/usr/bin/colab-mcp|'
+        allowed_re+='/usr/bin/laughing-octo-spork|'
         allowed_re+='/usr/bin/mail-mcp|'
         allowed_re+='/usr/bin/mcp-auth-proxy|'
         allowed_re+='/usr/bin/vaultwarden'
