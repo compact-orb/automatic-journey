@@ -14,8 +14,9 @@ Environment=DATA_PATH=/var/lib/mcp-auth-proxy
 # Default listen address for the base unit; override in mcp-auth-proxy.env.
 Environment=LISTEN=127.0.0.1:8002
 Environment=NO_AUTO_TLS=true
-# [Unit] ConditionPathExists= runs before [Service]; the '-' prefix keeps
-# optional files non-fatal while systemd loads 0600 secrets before DynamicUser.
+# [Unit] ConditionPathExists= requires secrets.env before [Service], while
+# mcp-auth-proxy.env is optional; '-' avoids fatal load errors as systemd reads
+# 0600 secrets before DynamicUser=yes.
 EnvironmentFile=-/etc/mcp-auth-proxy/mcp-auth-proxy.env
 EnvironmentFile=-/etc/mcp-auth-proxy/secrets.env
 ExecStart=/usr/bin/mcp-auth-proxy -- ${MCP_AUTH_PROXY_TARGET}
