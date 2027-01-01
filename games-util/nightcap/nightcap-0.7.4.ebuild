@@ -8,7 +8,7 @@ inherit cmake git-r3 xdg
 DESCRIPTION="Android x86-64 Roblox compatibility runtime for Linux"
 HOMEPAGE="https://github.com/CoderDayton/nightcap"
 EGIT_REPO_URI="https://github.com/CoderDayton/nightcap.git"
-EGIT_COMMIT="39b34fb6a33993644cedc2f1b935ea06f27365ab"
+EGIT_COMMIT="e635b65576ea76fb6444fe81b893457ef96af010"
 
 LICENSE="Apache-2.0"
 SLOT="0"
