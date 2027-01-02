@@ -83,7 +83,7 @@ _opt_is_gcc() {
     local cc="${CC:-$(tc-getCC 2>/dev/null)}"
     local cxx="${CXX:-$(tc-getCXX 2>/dev/null)}"
     local cc_bin="${cc##*/}"; cc_bin="${cc_bin%% *}"
-    local cxx_bin="${cxx##*/}"; cxx_bin="${cxx##*/}"; cxx_bin="${cxx_bin%% *}"
+    local cxx_bin="${cxx##*/}"; cxx_bin="${cxx_bin%% *}"
 
     [[ "${cc_bin}" =~ (^|-)gcc(-[0-9.]+)?$ ||
        "${cxx_bin}" =~ (^|-)g\+\+(-[0-9.]+)?$ ]]
