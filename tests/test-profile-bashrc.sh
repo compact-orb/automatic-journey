@@ -767,6 +767,43 @@ test_source_profile_package_env_pinned_ifs() {
         "_source_profile_package_env parses entries under custom IFS"
 }
 
+test_no_rust_linker_env_snippet() {
+    local work="${TMP_DIR}/no-rust-linker"
+    local env_src="${REPO_ROOT}/profiles/features/optimize/env"
+    local result
+
+    stage_profile_dir "${work}"
+    mkdir --parents "${work}/env"
+    cp "${env_src}/no-rust-linker.conf" "${work}/env/"
+    printf 'media-libs/mesa no-rust-linker.conf\n' > "${work}/package.env"
+
+    result="$(
+        CATEGORY="media-libs" PN="mesa" P="mesa-26.2.7" PF="mesa-26.2.7"
+        SLOT="0" CC="clang" CXX="clang++"
+        RUSTFLAGS="--codegen linker-plugin-lto --codegen linker=clang"
+        RUSTFLAGS+=" --codegen=linker=clang -C linker=clang"
+        RUSTFLAGS+=" -Clinker=clang-22 -C symbol-mangling-version=v0"
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        printf 'RUSTFLAGS=%s\n' "${RUSTFLAGS}"
+    )"
+    local expected="RUSTFLAGS=--codegen linker-plugin-lto"
+    expected+=" -C symbol-mangling-version=v0"
+    assert_eq "${expected}" "${result}" \
+        "no-rust-linker.conf strips linker=* and keeps linker-plugin-lto"
+
+    result="$(
+        CATEGORY="media-libs" PN="mesa" P="mesa-26.2.7" PF="mesa-26.2.7"
+        SLOT="0" CC="clang" CXX="clang++"
+        unset RUSTFLAGS
+        # shellcheck disable=SC1091
+        source "${work}/profile.bashrc"
+        printf 'RUSTFLAGS=%s\n' "${RUSTFLAGS-unset}"
+    )"
+    assert_eq "RUSTFLAGS=unset" "${result}" \
+        "no-rust-linker.conf skips unset RUSTFLAGS"
+}
+
 test_opt_is_gcc
 test_opt_translate_flag_glob_safe
 test_opt_strip_polly_flags
@@ -775,6 +812,7 @@ test_sanitize_flags_gcc_cgo_and_mllvm
 test_sanitize_flags_clang_noop
 test_sanitize_flags_clang_cgo_noop
 test_env_snippets_cgo_and_polly
+test_no_rust_linker_env_snippet
 test_source_profile_package_env_file
 test_clang_fixes_webkit_gtk_and_openal
 test_source_profile_package_env_dir
