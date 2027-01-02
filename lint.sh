@@ -628,6 +628,8 @@ check_ebuild_revisions() {
     local base_ref="${1:-${EBUILD_REVISION_BASE_REF:-}}"
     local repo_dir="${2:-.}"
     local zero_sha="0000000000000000000000000000000000000000"
+    local sha_re='^[0-9a-fA-F]{40}$'
+    local resolved_ref=""
     if [[ -z "${base_ref}" ]]; then
         if [[ "${CI:-}" == "true" ]]; then
             echo "ERROR: EBUILD_REVISION_BASE_REF is required in CI." >&2
@@ -638,13 +640,29 @@ check_ebuild_revisions() {
     fi
     if [[ "${base_ref}" == "${zero_sha}" ]]; then
         if base_ref="$(
-            git -C "${repo_dir}" rev-parse --verify --quiet \
+            git -C "${repo_dir}" rev-parse --quiet --verify \
                 'HEAD^^{commit}' 2>/dev/null
         )"; then
             echo "Resolved all-zero base ref to parent commit ${base_ref}."
         else
             echo "Skipped ebuild revision check (all-zero base ref has no" \
                 "parent commit)."
+            return 0
+        fi
+    elif [[ "${CI:-}" == "true" && "${GITHUB_EVENT_NAME:-}" == "push" &&
+        "${base_ref}" =~ ${sha_re} ]] &&
+        ! git -C "${repo_dir}" rev-parse --quiet --verify \
+            "${base_ref}^{commit}" >/dev/null 2>&1; then
+        if resolved_ref="$(
+            git -C "${repo_dir}" rev-parse --quiet --verify \
+                'HEAD^^{commit}' 2>/dev/null
+        )"; then
+            echo "Resolved unreachable push base ref ${base_ref} to parent" \
+                "commit ${resolved_ref}."
+            base_ref="${resolved_ref}"
+        else
+            echo "Skipped ebuild revision check (unreachable push base ref" \
+                "${base_ref} has no parent commit)."
             return 0
         fi
     fi
