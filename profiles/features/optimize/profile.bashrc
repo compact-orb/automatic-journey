@@ -48,6 +48,32 @@ _opt_strip_polly_flags() {
     printf -v "${var}" "%s" "${new_val}"
 }
 
+# Remove paired --codegen/-C linker=* and standalone forms without dropping
+# unrelated --codegen/-C arguments (such as --codegen linker-plugin-lto).
+_opt_strip_rust_linker_flags() {
+    local var="$1" new_val="" i=0
+    local -a words=()
+    IFS=$' \t\n' read -r -d '' -a words <<< "${!var-}" || true
+    while (( i < ${#words[@]} )); do
+        local word="${words[i]}"
+        local next="${words[i + 1]-}"
+        if [[ ( "${word}" == "--codegen" || "${word}" == "-C" ) && \
+              "${next}" == linker=* ]]; then
+            i=$(( i + 2 ))
+            continue
+        fi
+        case "${word}" in
+            --codegen=linker=*|-Clinker=*)
+                i=$(( i + 1 ))
+                continue
+                ;;
+        esac
+        new_val="${new_val:+${new_val} }${word}"
+        i=$(( i + 1 ))
+    done
+    printf -v "${var}" "%s" "${new_val}"
+}
+
 # Detect GCC/G++ (via tc-is-gcc or CC/CXX basename) because make.defaults sets
 # Clang/LLD-only flags that GCC rejects.
 _opt_is_gcc() {
@@ -57,7 +83,7 @@ _opt_is_gcc() {
     local cc="${CC:-$(tc-getCC 2>/dev/null)}"
     local cxx="${CXX:-$(tc-getCXX 2>/dev/null)}"
     local cc_bin="${cc##*/}"; cc_bin="${cc_bin%% *}"
-    local cxx_bin="${cxx##*/}"; cxx_bin="${cxx_bin%% *}"
+    local cxx_bin="${cxx##*/}"; cxx_bin="${cxx##*/}"; cxx_bin="${cxx_bin%% *}"
 
     [[ "${cc_bin}" =~ (^|-)gcc(-[0-9.]+)?$ ||
        "${cxx_bin}" =~ (^|-)g\+\+(-[0-9.]+)?$ ]]
