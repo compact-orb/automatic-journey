@@ -220,8 +220,8 @@ requires `flake8`, `mypy`, `shellcheck`, `python3-yaml` (`PyYAML`),
   requests and pushes to `main`, `.github/workflows/reusable-package-update.yml`
   sets `EBUILD_REVISION_BASE_REF: HEAD`, and `.scripts/check-workflow-yaml.py`
   enforces that workflow `./lint.sh` steps set a non-empty value; `lint.sh`
-  fails when `CI=true` with no base ref, resolves all-zero refs to `HEAD^`, and
-  skips locally).
+  fails when `CI=true` with no base ref, resolves all-zero refs and unreachable
+  CI push base SHAs to `HEAD^`, and skips locally).
 - Systemd unit verification via `systemd-analyze verify`
   (`check_systemd_units`).
 - Offline unit test suites (`tests/test-*.sh` and `tests/test_*.py`),

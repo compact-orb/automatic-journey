@@ -1168,9 +1168,11 @@ test_check_ebuild_revisions() {
     local output=""
     local rc=0
     local zero_sha="0000000000000000000000000000000000000000"
+    local missing_sha="1111111111111111111111111111111111111111"
 
     output="$(
-        CI="" EBUILD_REVISION_BASE_REF="" check_ebuild_revisions "" 2>&1
+        CI="" GITHUB_EVENT_NAME="" EBUILD_REVISION_BASE_REF="" \
+            check_ebuild_revisions "" 2>&1
     )" || rc="${?}"
     assert_eq "0" "${rc}" \
         "check_ebuild_revisions skips cleanly locally when no base ref is set"
@@ -1179,7 +1181,8 @@ test_check_ebuild_revisions() {
 
     rc=0
     output="$(
-        CI="true" EBUILD_REVISION_BASE_REF="" check_ebuild_revisions "" 2>&1
+        CI="true" GITHUB_EVENT_NAME="push" EBUILD_REVISION_BASE_REF="" \
+            check_ebuild_revisions "" 2>&1
     )" || rc="${?}"
     assert_eq "1" "${rc}" \
         "check_ebuild_revisions fails closed in CI when base ref is empty"
@@ -1201,7 +1204,8 @@ test_check_ebuild_revisions() {
 
     rc=0
     output="$(
-        CI="true" EBUILD_REVISION_BASE_REF="${zero_sha}" \
+        CI="true" GITHUB_EVENT_NAME="push" \
+            EBUILD_REVISION_BASE_REF="${zero_sha}" \
             check_ebuild_revisions "" "${repo}" 2>&1
     )" || rc="${?}"
     assert_eq "0" "${rc}" \
@@ -1209,12 +1213,24 @@ test_check_ebuild_revisions() {
     assert_contains "${output}" "all-zero base ref has no parent commit" \
         "check_ebuild_revisions logs diagnostic for root all-zero base ref"
 
+    rc=0
+    output="$(
+        CI="true" GITHUB_EVENT_NAME="push" \
+            EBUILD_REVISION_BASE_REF="${missing_sha}" \
+            check_ebuild_revisions "" "${repo}" 2>&1
+    )" || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "check_ebuild_revisions skips unreachable push SHA without parent"
+    assert_contains "${output}" \
+        "unreachable push base ref ${missing_sha} has no parent commit" \
+        "check_ebuild_revisions logs diagnostic for root unreachable push SHA"
+
     git -C "${repo}" checkout -b feature >/dev/null 2>&1
     printf 'v2\n' > "${repo}/net-misc/demo/files/demo.service"
 
     rc=0
     output="$(
-        EBUILD_REVISION_BASE_REF="main" \
+        CI="" GITHUB_EVENT_NAME="" EBUILD_REVISION_BASE_REF="main" \
             check_ebuild_revisions "" "${repo}" 2>&1
     )" || rc="${?}"
     assert_eq "1" "${rc}" \
@@ -1231,7 +1247,8 @@ test_check_ebuild_revisions() {
 
     rc=0
     output="$(
-        CI="true" EBUILD_REVISION_BASE_REF="${zero_sha}" \
+        CI="true" GITHUB_EVENT_NAME="push" \
+            EBUILD_REVISION_BASE_REF="${zero_sha}" \
             check_ebuild_revisions "" "${repo}" 2>&1
     )" || rc="${?}"
     assert_eq "1" "${rc}" \
@@ -1241,17 +1258,78 @@ test_check_ebuild_revisions() {
     assert_contains "${output}" "net-misc/demo" \
         "all-zero base ref check reports unbumped package"
 
+    rc=0
+    output="$(
+        CI="true" GITHUB_EVENT_NAME="push" \
+            EBUILD_REVISION_BASE_REF="${missing_sha}" \
+            check_ebuild_revisions "" "${repo}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_ebuild_revisions resolves unreachable push SHA to parent"
+    assert_contains "${output}" \
+        "Resolved unreachable push base ref ${missing_sha} to parent commit" \
+        "check_ebuild_revisions logs parent fallback for unreachable push SHA"
+    assert_contains "${output}" "net-misc/demo" \
+        "unreachable push SHA check reports unbumped package"
+
+    rc=0
+    output="$(
+        CI="" GITHUB_EVENT_NAME="push" \
+            EBUILD_REVISION_BASE_REF="${missing_sha}" \
+            check_ebuild_revisions "" "${repo}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_ebuild_revisions fails closed on missing SHA when CI is unset"
+    assert_contains "${output}" "rev-parse --verify" \
+        "local missing SHA check reports git rev-parse failure"
+
+    rc=0
+    output="$(
+        CI="true" GITHUB_EVENT_NAME="pull_request" \
+            EBUILD_REVISION_BASE_REF="${missing_sha}" \
+            check_ebuild_revisions "" "${repo}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_ebuild_revisions fails closed on missing pull_request base SHA"
+    assert_contains "${output}" "rev-parse --verify" \
+        "pull_request missing SHA check reports git rev-parse failure"
+
+    rc=0
+    output="$(
+        CI="true" GITHUB_EVENT_NAME="push" \
+            EBUILD_REVISION_BASE_REF="missing-branch" \
+            check_ebuild_revisions "" "${repo}" 2>&1
+    )" || rc="${?}"
+    assert_eq "1" "${rc}" \
+        "check_ebuild_revisions fails closed on missing non-SHA push ref"
+    assert_contains "${output}" "rev-parse --verify" \
+        "non-SHA missing ref check reports git rev-parse failure"
+
     mv "${repo}/net-misc/demo/demo-1.0.0.ebuild" \
         "${repo}/net-misc/demo/demo-1.0.0-r1.ebuild"
     rc=0
     output="$(
-        EBUILD_REVISION_BASE_REF="main" \
+        CI="" GITHUB_EVENT_NAME="" EBUILD_REVISION_BASE_REF="main" \
             check_ebuild_revisions "" "${repo}" 2>&1
     )" || rc="${?}"
     assert_eq "0" "${rc}" \
         "check_ebuild_revisions passes when revision is bumped"
     assert_contains "${output}" "Checked ebuild revisions for 1 package(s)" \
         "check_ebuild_revisions reports checked package count"
+
+    rc=0
+    output="$(
+        CI="true" GITHUB_EVENT_NAME="push" \
+            EBUILD_REVISION_BASE_REF="${missing_sha}" \
+            check_ebuild_revisions "" "${repo}" 2>&1
+    )" || rc="${?}"
+    assert_eq "0" "${rc}" \
+        "check_ebuild_revisions passes after bump on unreachable push SHA"
+    assert_contains "${output}" \
+        "Resolved unreachable push base ref ${missing_sha} to parent commit" \
+        "unreachable push SHA bump check logs parent fallback"
+    assert_contains "${output}" "Checked ebuild revisions for 1 package(s)" \
+        "unreachable push SHA bump check reports checked package count"
 }
 
 test_find_yaml_python
